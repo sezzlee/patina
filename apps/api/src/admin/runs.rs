@@ -1,3 +1,4 @@
+use crate::plans::{admin_detail, admin_list};
 use std::{borrow::Cow, collections::HashMap};
 
 use axum::{
@@ -42,6 +43,8 @@ admin_routes! {
     () {
         post "/applications/{application_id}/executions/{root_id}/resume" => resume_execution;
         get "/applications/{application_id}/executions/{root_id}" => tree;
+        get "/applications/{application_id}/executions/{root_id}/plans" => admin_list;
+        get "/applications/{application_id}/executions/{root_id}/plans/{plan_id}" => admin_detail;
         get "/runs" => list;
         get "/runs/{run_id}" => detail;
         get "/runs/{run_id}/inputs/{input_id}" => get_input;

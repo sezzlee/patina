@@ -344,6 +344,54 @@ export const groups: Group[] = [
             'Bir kökün ve alt görevlerinin yürütme politikasını, deney etiketini, çağrı başına kullanımını ve araç özetlerini döndürür. İstemler ve araç girdileri ile çıktıları yer almaz.',
         },
       },
+      listExecutionPlans: {
+        en: {
+          title: 'List execution plans',
+          description:
+            'Find plans across an execution, ordered by plan ID. Pass nextAfter as after for another page.',
+        },
+        tr: {
+          title: 'Yürütme planlarını listele',
+          description:
+            'Yürütmedeki planları kimlik sırasıyla getirir. Devam etmek için nextAfter değerini after olarak gönderin.',
+        },
+      },
+      getExecutionPlan: {
+        en: {
+          title: 'Get an execution plan',
+          description:
+            'Read the active revision with authored tasks, child attempts and available capacity.',
+        },
+        tr: {
+          title: 'Yürütme planını getir',
+          description:
+            'Etkin revizyonu görev metinleri, alt görev denemeleri ve kalan kapasiteyle getirir.',
+        },
+      },
+      listPlanRevisions: {
+        en: {
+          title: 'List plan revisions',
+          description:
+            'Read revision summaries in order. Pass nextAfter as after for another page.',
+        },
+        tr: {
+          title: 'Plan revizyonlarını listele',
+          description:
+            'Revizyon özetlerini sırayla getirir. Devam etmek için nextAfter değerini after olarak gönderin.',
+        },
+      },
+      getPlanRevision: {
+        en: {
+          title: 'Get a plan revision',
+          description:
+            'Inspect the stages and task text saved in a specific revision, including any frozen stages.',
+        },
+        tr: {
+          title: 'Plan revizyonunu getir',
+          description:
+            'Belirli bir revizyondaki aşamaları ve görev metinlerini, sabitlenmiş aşamalar dahil getirir.',
+        },
+      },
       getExecutionResources: {
         en: {
           title: 'Get execution resources',

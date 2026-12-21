@@ -96,6 +96,14 @@ export function WorkflowNavigation({ run }: { run: AdminRunDetail }) {
                         · {child.id}
                       </Link>
                       {child.status && <RunStatusLabel status={child.status} />}
+                      <Link
+                        className={linkClass}
+                        to="/runs/$runId"
+                        params={{ runId: child.id }}
+                        hash="plans"
+                      >
+                        {m.plans_title()}
+                      </Link>
                     </div>
                   ))
                 : m.runs_workflow_empty()}

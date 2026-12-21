@@ -25,7 +25,11 @@ FILE_GUIDANCE_NONE = HOME / "manifests/ab-file-guidance-none.toml"
 
 @pytest.mark.parametrize(
     "variant,mechanism",
-    [("children", "child_runs"), ("delegation-resources", "model_calls")],
+    [
+        ("planning", "plans_created"),
+        ("children", "child_runs"),
+        ("delegation-resources", "model_calls"),
+    ],
 )
 def test_delegation_pilots_pair_the_same_child_and_require_deployment_pins(
     tmp_path, variant, mechanism
@@ -43,8 +47,11 @@ def test_delegation_pilots_pair_the_same_child_and_require_deployment_pins(
         comparison_apps(manifest, tmp_path)
 
 
-def test_children_comparison_submits_the_same_selector_on_both_revisions(monkeypatch):
-    manifest = Manifest.read(HOME / "manifests/ab-children.toml")
+@pytest.mark.parametrize("variant", ["children", "planning"])
+def test_children_comparison_submits_the_same_selector_on_both_revisions(
+    monkeypatch, variant
+):
+    manifest = Manifest.read(HOME / f"manifests/ab-{variant}.toml")
     agents = []
 
     async def serve(self, req):
@@ -55,7 +62,12 @@ def test_children_comparison_submits_the_same_selector_on_both_revisions(monkeyp
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", serve)
 
     async def submit():
-        client = TrialClient("https://example.invalid", "test", child=manifest.child)
+        client = TrialClient(
+            "https://example.invalid",
+            "test",
+            child=manifest.child,
+            planning=manifest.planning,
+        )
         async with client.http:
             for arm in manifest.arms:
                 await client.session("pilot", arm.profile_revision)
@@ -65,8 +77,37 @@ def test_children_comparison_submits_the_same_selector_on_both_revisions(monkeyp
     assert (
         agents[0]["tools"]
         == agents[1]["tools"]
-        == {"children": [manifest.child.model_dump(mode="json")]}
+        == {
+            "children": [manifest.child.model_dump(mode="json")],
+            **({"planning": True} if variant == "planning" else {}),
+        }
     )
+
+
+def test_planning_mechanism_counts_plans_across_pages(monkeypatch):
+    cursor = "019b372e-38b8-794b-b6e5-c7a8340fe711"
+    queries = []
+
+    async def serve(self, req):
+        assert req.url.path == "/v1/executions/root/plans"
+        queries.append(dict(req.url.params))
+        return httpx.Response(
+            200,
+            json={
+                "plans": [{}, {}] if len(queries) == 1 else [{}],
+                "nextAfter": cursor if len(queries) == 1 else None,
+            },
+        )
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", serve)
+
+    async def count():
+        client = TrialClient("https://example.invalid", "test", planning=True)
+        async with client.http:
+            return await runner.count_plans(client, "root")
+
+    assert asyncio.run(count()) == 3
+    assert queries == [{}, {"after": cursor}]
 
 
 def test_deadline_v2_uses_five_run_medians_and_preserves_serial_limits():

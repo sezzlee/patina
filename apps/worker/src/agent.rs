@@ -64,6 +64,7 @@ mod evidence;
 mod ledger;
 mod manifest;
 mod operator_cost;
+mod plans;
 pub(crate) mod resources;
 pub(crate) use operator_cost::rejected_before_generation;
 mod text_stream;
@@ -508,6 +509,33 @@ impl RemoteTools<'_> {
     }
 }
 
+fn is_child_catalog(message: &Message) -> bool {
+    message.role == Role::User
+        && message.metadata.operation_note("patina", "child_catalog") == Some(&Value::Bool(true))
+}
+
+fn child_catalog_update(
+    agents: &[patina_contracts::v1::ChildAgent],
+    history: &[Vec<Message>],
+) -> Option<Message> {
+    use std::fmt::Write as _;
+    let mut agents: Vec<_> = agents.iter().collect();
+    agents.sort_unstable_by_key(|a| &a.name);
+    let mut list = String::from("Available child agents (application configuration)");
+    for agent in agents {
+        let _ = write!(list, "\n- {} — {}", agent.name, agent.purpose);
+    }
+    let mut metadata = MessageMetadata::agent_only();
+    metadata.set_operation_note("patina", "child_catalog", Value::Bool(true));
+    let message = Message::user()
+        .with_text(escape_run_context_tags(&list))
+        .with_metadata(metadata);
+    let previous = history.iter().flatten().rev().find(|m| is_child_catalog(m));
+    previous
+        .is_none_or(|m| m.content != message.content)
+        .then_some(message)
+}
+
 fn workflow_note(turn: &patina_store::workflows::WorkflowTurn, time: Duration) -> String {
     let budget = turn
         .remaining
@@ -558,8 +586,10 @@ impl AgentRun<'_> {
 
     async fn builtins(&self) -> Result<Vec<patina_tools::Definition>, RunError> {
         let member = patina_store::teams::is_member(self.pool, self.run.fence).await?;
-        let children = !self.run.child_agents.is_empty()
-            && patina_store::execution::split_fleet_ready(self.pool).await?;
+        let planning = self.run.planning.is_some();
+        let children = planning
+            || !self.run.child_agents.is_empty()
+                && patina_store::execution::split_fleet_ready(self.pool).await?;
         [
             self.can_report_problem()
                 .then(patina_tools::problem::definition),
@@ -568,6 +598,9 @@ impl AgentRun<'_> {
             self.can_ask().then(patina_tools::ask_user::definition),
             member.then(patina_tools::team::definition),
             children.then(patina_tools::children::definition),
+            planning.then(patina_tools::plans::read),
+            planning.then(patina_tools::plans::amend),
+            planning.then(patina_tools::plans::start),
             (patina_store::execution::is_ledger(&self.run.execution_policy_version))
                 .then(resources::definition),
         ]
@@ -823,19 +856,11 @@ impl AgentRun<'_> {
                     .with_metadata(MessageMetadata::agent_only().with_run_context()),
             );
         }
-        if catalog.get(patina_tools::children::NAME).is_some() {
-            use std::fmt::Write as _;
-            let mut agents: Vec<_> = self.run.child_agents.iter().collect();
-            agents.sort_unstable_by_key(|a| &a.name);
-            let mut list = String::from("Available child agents (application configuration)");
-            for agent in agents {
-                let _ = write!(list, "\n- {} — {}", agent.name, agent.purpose);
-            }
-            messages.push(
-                Message::user()
-                    .with_text(escape_run_context_tags(&list))
-                    .with_metadata(MessageMetadata::agent_only().with_turn_context()),
-            );
+        if catalog.get(patina_tools::children::NAME).is_some()
+            && let Some(update) =
+                child_catalog_update(&self.run.child_agents, &conversation.history)
+        {
+            messages.push(update);
         }
         let mut usage = UsageTotals::default();
         let mut seen_calls = HashSet::new();
@@ -1015,9 +1040,10 @@ impl AgentRun<'_> {
             let notes = self.control_notes(&controls, validator.is_some())?;
             // A rollback can begin between model calls. Never introduce a
             // new declaration into an already running attempt.
-            if provider_tools
-                .iter()
-                .any(|t| t.name.as_ref() == patina_tools::children::NAME)
+            if self.run.planning.is_none()
+                && provider_tools
+                    .iter()
+                    .any(|t| t.name.as_ref() == patina_tools::children::NAME)
                 && !patina_store::execution::split_fleet_ready(self.pool).await?
             {
                 provider_tools.retain(|t| t.name.as_ref() != patina_tools::children::NAME);
@@ -1418,7 +1444,12 @@ impl AgentRun<'_> {
                     suffix
                 };
                 let reserved = context::messages_tokens(&additions)
-                    .saturating_add(observation.map_or(0, resources::Presentation::reserve));
+                    .saturating_add(observation.map_or(0, resources::Presentation::reserve))
+                    .saturating_add(if observation.is_some() && self.run.planning.is_some() {
+                        384
+                    } else {
+                        0
+                    });
                 budget.input = budget
                     .input
                     .checked_sub(reserved)
@@ -2459,7 +2490,7 @@ fn strip_tool_images_for_history(messages: &mut [Message]) {
 }
 
 fn encode_session_history(mut messages: Vec<Message>) -> Result<Vec<Value>, RunError> {
-    // Workflow limits and the child list belong to this run and its recovery checkpoints.
+    // Workflow limits belong to this run and its recovery checkpoints.
     messages.retain(|message| message.role != Role::User || !message.is_turn_context());
     strip_tool_images_for_history(&mut messages);
     encode_history(messages.into_iter())
@@ -2768,6 +2799,7 @@ mod provider_request_tests {
     pub(super) fn schema_run(model: &str, effort: &str) -> ClaimedRun {
         let id = uuid::Uuid::nil();
         ClaimedRun {
+            planning: None,
             child_agents: vec![],
             split_owner_node_id: None,
             effective_deadline: None,
@@ -3944,7 +3976,7 @@ mod tests {
         worker: &crate::worker::Worker,
         claim: &ClaimedRun,
         gateway: Option<&GatewayTools<'_>>,
-        provider: &RecordingProvider,
+        provider: &dyn Provider,
         expect_platform: bool,
     ) {
         worker

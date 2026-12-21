@@ -121,6 +121,10 @@ def comparison_plan(m, retries=Decimal(0)):
         f"{f.provider}/{arm.model} · {arm.credential} · profile {m.profile} {rev}",
         f"{retries} expected retries per trial · {attempts} estimated attempts · up to {n * (1 + m.retries)} attempts · 0 model grader calls",
     ]
+    if m.planning:
+        lines.append(
+            "Both agents request planning. The pinned profile controls the grant."
+        )
     if m.child:
         lines.append(
             f"Shared child {m.child.name} · {m.child.id} version {m.child.version}"

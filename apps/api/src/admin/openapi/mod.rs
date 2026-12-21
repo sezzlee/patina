@@ -123,6 +123,8 @@ pub(crate) fn operator_operation(id: &str) -> OperationBuilder {
             "Resume any limit wait with optional allowance deltas. An operator can retry a provider before reset. Resuming does not clear shared credit exhaustion."
         }
         "cancelAdminRun" => "Request cancellation and return the current run status.",
+        "listAdminExecutionPlans" => "List execution plans without task text.",
+        "getAdminExecutionPlan" => "Inspect plan history, attempts and capacity without task text.",
         "getAdminExecutionTree" => "Trace an application's execution spans without payloads.",
         "getCostReport" => {
             "Group costs and usage by UTC day or month. Subscription estimates are separate from metered spend."

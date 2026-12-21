@@ -276,15 +276,37 @@ impl Target {
         {
             return Ok(());
         }
-        let targets = query_as::<_, (sqlx::types::Json<patina_contracts::v1::AgentDefinition>,Value)>(
-            "SELECT d.body,jsonb_build_object('type','catalog','id',v.entry_id,'version',v.version,'digest',v.definition_digest)
-             FROM jsonb_to_recordset($2) AS c(id uuid,version int)
+        if !Self::planning_children(conn, app, authority, &agent["tools"]["children"], None)
+            .await?
+            .is_empty()
+        {
+            authority.permissions.rights.insert(Right::AmendOwnPlan);
+        }
+        Ok(())
+    }
+
+    // Granting the right only requires one eligible child. A write checks
+    // every referenced alias under the same authority, after receipt replay.
+    pub(super) async fn planning_children(
+        conn: &mut PgConnection,
+        app: Uuid,
+        authority: &Authority,
+        children: &Value,
+        selected: Option<&std::collections::BTreeSet<&str>>,
+    ) -> Result<std::collections::BTreeMap<String, Subject>, StoreError> {
+        let targets = query_as::<_, (String,sqlx::types::Json<patina_contracts::v1::AgentDefinition>,Value)>(
+            "SELECT c.name,d.body,jsonb_build_object('type','catalog','id',v.entry_id,'version',v.version,'digest',v.definition_digest)
+             FROM jsonb_to_recordset($2) AS c(name text,id uuid,version int)
              JOIN catalog_version v ON (v.application_id,v.entry_id,v.version)=($1,c.id,c.version)
              JOIN catalog_entry e ON (e.application_id,e.id)=(v.application_id,v.entry_id)
              JOIN catalog_definition d ON (d.application_id,d.kind,d.digest)=(v.application_id,v.kind,v.definition_digest)
              WHERE v.kind='agent' AND e.archived_at IS NULL"
-        ).bind(app).bind(&agent["tools"]["children"]).fetch_all(&mut *conn).await?;
-        for (definition, identity) in targets {
+        ).bind(app).bind(children).fetch_all(&mut *conn).await?;
+        let mut allowed = std::collections::BTreeMap::new();
+        for (name, definition, identity) in targets {
+            if selected.is_some_and(|names| !names.contains(name.as_str())) {
+                continue;
+            }
             let digest = identity["digest"]
                 .as_str()
                 .ok_or(StoreError::LedgerInvariant)?;
@@ -305,21 +327,22 @@ impl Target {
             if target.settings["sandboxMode"] == "always" {
                 required.rights.insert(Right::Sandbox);
             }
-            if !authority.subject.repeats(&candidate.subject)
-                && authority
-                    .child(
-                        candidate,
-                        &target.available(),
-                        &required,
-                        &Restrictions::default(),
-                    )
-                    .is_ok()
-            {
-                authority.permissions.rights.insert(Right::AmendOwnPlan);
-                break;
+            if let Ok(child) = authority.child(
+                candidate,
+                &target.available(),
+                &required,
+                &Restrictions::default(),
+            ) {
+                if selected.is_none() && authority.subject.repeats(&child.subject) {
+                    continue;
+                }
+                allowed.insert(name, child.subject);
+                if selected.is_none() {
+                    break;
+                }
             }
         }
-        Ok(())
+        Ok(allowed)
     }
 
     fn allows_gateway(&self, tool: &str, ceiling: &Value) -> bool {

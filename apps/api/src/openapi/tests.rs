@@ -157,7 +157,7 @@ fn openapi_fixture_terminal_discriminator() -> Result<(), Box<dyn std::error::Er
     let mapping = union["discriminator"]["mapping"]
         .as_object()
         .expect("event mapping");
-    assert_eq!(mapping.len(), 24);
+    assert_eq!(mapping.len(), 32);
     assert_eq!(
         mapping["problem.reported"],
         "#/components/schemas/RunEventProblemReported"
@@ -361,5 +361,83 @@ fn openapi_v1_document_is_current() -> Result<(), Box<dyn std::error::Error>> {
         checked_in == exported,
         "openapi.json has drifted. Regenerate it with export-openapi."
     );
+    Ok(())
+}
+
+#[test]
+fn openapi_plan_events_match_run_and_workflow_wire_fixtures()
+-> Result<(), Box<dyn std::error::Error>> {
+    use patina_contracts::v1::WorkflowEventBody;
+    let spec = serde_json::to_value(document()?)?;
+    let schemas = &spec["components"]["schemas"];
+    let mapping = &schemas["RunEvent"]["discriminator"]["mapping"];
+    let workflow = schemas["WorkflowEventBody"]["oneOf"]
+        .as_array()
+        .ok_or("workflow union")?;
+    for (tag, fields) in [
+        ("plan.created", json!({})),
+        (
+            "plan.amended",
+            json!({"previousRevision":1,"affectedStepIds":["read"],"reservedBefore":1,"reservedAfter":2}),
+        ),
+        (
+            "plan.stage.started",
+            json!({"stageId":"research","groupId":ID,"stepIds":["read"]}),
+        ),
+        (
+            "plan.step.completed",
+            json!({"stepId":"read","outcome":"failed","failureCode":"provider_error"}),
+        ),
+        ("plan.completed", json!({"lastSuccessfulRevision":2})),
+        ("plan.abandoned", json!({"reason":"unstarted_stages"})),
+        ("plan.cancelled", json!({"reason":"owner_cancelled"})),
+        (
+            "plan.needs_attention",
+            json!({"stepId":"read","operationId":ID}),
+        ),
+    ] {
+        let mut payload =
+            json!({"ownerNodeId":ID,"planId":ID,"revision":if tag=="plan.created"{1}else{2}});
+        payload
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        let event = RunEvent::from_payload(
+            RunId(ID.parse()?),
+            4,
+            TIMESTAMP.into(),
+            tag,
+            payload.clone(),
+        )?;
+        assert!(!event.is_terminal());
+        let mut wire = payload;
+        wire["type"] = json!(tag);
+        wire["runId"] = json!(ID);
+        let mut run = wire.clone();
+        run["seq"] = json!(4);
+        run["at"] = json!(TIMESTAMP);
+        run["v"] = json!(1);
+        assert_eq!(serde_json::to_value(event)?, run);
+        wire["path"] = json!("/step");
+        let body: WorkflowEventBody = serde_json::from_value(wire.clone())?;
+        assert_eq!(serde_json::to_value(body)?, wire);
+        let reference = mapping[tag].as_str().ok_or("missing event")?;
+        let variant = workflow
+            .iter()
+            .find(|v| v["properties"]["type"]["enum"][0] == tag)
+            .ok_or("missing workflow event")?;
+        for (schema, value) in [
+            (
+                &spec.pointer(&reference[1..]).ok_or("missing branch")?["properties"],
+                run,
+            ),
+            (&variant["properties"], wire),
+        ] {
+            for key in value.as_object().unwrap().keys() {
+                assert!(schema.get(key).is_some(), "{tag}.{key}");
+            }
+            assert!(schema.get("task").is_none());
+        }
+    }
     Ok(())
 }

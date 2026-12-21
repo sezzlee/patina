@@ -37,6 +37,12 @@ pub(crate) const LEGACY_POLICIES: &[&str] = &[LEGACY, NEUTRAL, RESOURCES];
 pub(crate) const MAINTENANCE_POLICIES: &[&str] =
     &[LEGACY, NEUTRAL, RESOURCES, ROOT_LEDGER, AUTHORITY];
 
+pub async fn planning_fleet_ready(pool: &PgPool) -> Result<bool, StoreError> {
+    Ok(query_scalar("SELECT planning_fleet_ready()")
+        .fetch_one(pool)
+        .await?)
+}
+
 pub async fn split_fleet_ready(pool: &PgPool) -> Result<bool, StoreError> {
     Ok(query_scalar("SELECT split_fleet_ready()")
         .fetch_one(pool)
@@ -300,7 +306,15 @@ pub enum ClaimAccess {
     DeliverWorkflowResult,
 }
 
+#[derive(FromRow)]
+pub struct PlanningOwner {
+    pub tenant_id: String,
+    pub actor_id: String,
+    pub snapshot_id: Option<Uuid>,
+}
+
 pub struct ClaimedRun {
+    pub planning: Option<Box<PlanningOwner>>,
     pub child_agents: Vec<patina_contracts::v1::ChildAgent>,
     pub split_owner_node_id: Option<Uuid>,
     pub harness: Option<patina_contracts::admin::HarnessSettings>,
@@ -862,6 +876,22 @@ async fn dispatch_scoped_run(
     .bind(lease_ms)
     .execute(&mut *tx)
     .await?;
+    let planning = if ledger.as_ref().is_some_and(Guard::owns_plan) {
+        Some(Box::new(
+            query_as::<_, PlanningOwner>(
+                "SELECT s.tenant_id,s.actor_id,r.snapshot_id FROM run r JOIN session s
+             ON (s.application_id,s.id)=(r.application_id,r.session_id)
+             WHERE (r.application_id,r.id,r.fence)=($1,$2,$3)",
+            )
+            .bind(fence.application_id.0)
+            .bind(fence.run_id.0)
+            .bind(fence.fence)
+            .fetch_one(&mut *tx)
+            .await?,
+        ))
+    } else {
+        None
+    };
     let child_agents = if ledger
         .as_ref()
         .is_some_and(|g| g.permits_tool(patina_tools::children::NAME, false))
@@ -942,6 +972,7 @@ async fn dispatch_scoped_run(
         }
     }
     Ok(Dispatch::Claimed(Box::new(ClaimedRun {
+        planning,
         child_agents,
         split_owner_node_id: row.split_owner_node_id,
         harness,

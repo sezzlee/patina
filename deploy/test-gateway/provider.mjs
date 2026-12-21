@@ -32,14 +32,16 @@ function json(res, status, value) {
 }
 
 function toolArguments(call, input) {
-  if (!call.refFrom) return call.arguments;
+  if (!call.refFrom && !call.groupFrom) return call.arguments;
   // Discovery references are issued by Patina and must be replayed verbatim.
   const result = input.find(
     (item) =>
-      item.type === 'function_call_output' && item.call_id === call.refFrom,
+      item.type === 'function_call_output' &&
+      item.call_id === (call.groupFrom ?? call.refFrom),
   );
   const output =
     typeof result.output === 'string' ? result.output : result.output[0].text;
+  if (call.groupFrom) return { ...call.arguments, key: JSON.parse(output).key };
   const { tools } = JSON.parse(output);
   const { ref } = tools.find((tool) => tool.name === call.tool);
   return { ref, arguments_json: JSON.stringify(call.arguments) };

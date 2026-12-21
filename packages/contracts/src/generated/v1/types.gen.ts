@@ -329,6 +329,61 @@ export type ErrorResponse = {
 };
 
 export type EventBody = {
+    ownerNodeId: string;
+    planId: string;
+    revision: number;
+    type: 'plan.created';
+} | {
+    affectedStepIds: Array<string>;
+    ownerNodeId: string;
+    planId: string;
+    previousRevision: number;
+    reservedAfter: number;
+    reservedBefore: number;
+    revision: number;
+    type: 'plan.amended';
+} | {
+    groupId: string;
+    ownerNodeId: string;
+    planId: string;
+    revision: number;
+    stageId: string;
+    stepIds: Array<string>;
+    type: 'plan.stage.started';
+} | {
+    failureCode?: FailureCode | null | undefined;
+    outcome: RunStatus;
+    ownerNodeId: string;
+    planId: string;
+    revision: number;
+    stepId: string;
+    type: 'plan.step.completed';
+} | {
+    lastSuccessfulRevision: number;
+    ownerNodeId: string;
+    planId: string;
+    revision: number;
+    type: 'plan.completed';
+} | {
+    ownerNodeId: string;
+    planId: string;
+    reason: string;
+    revision: number;
+    type: 'plan.abandoned';
+} | {
+    ownerNodeId: string;
+    planId: string;
+    reason: string;
+    revision: number;
+    type: 'plan.cancelled';
+} | {
+    operationId?: string | null | undefined;
+    ownerNodeId: string;
+    planId: string;
+    revision: number;
+    stepId: string;
+    type: 'plan.needs_attention';
+} | {
     action: AnomalyAction;
     kind: WorkflowAnomalyKind;
     step: PositiveInt;
@@ -465,6 +520,17 @@ export type EventUsage = {
 export type ExecutionCounter = {
     ceiling: number;
     consumed: number;
+};
+
+export type ExecutionPlan = {
+    progress: PlanProgress;
+    revision: PlanRevision;
+    summary: PlanSummary;
+};
+
+export type ExecutionPlans = {
+    nextAfter: string | null;
+    plans: Array<PlanSummary>;
 };
 
 export type ExecutionPolicy = {
@@ -925,10 +991,35 @@ export type PendingInput = {
     toolCallId: string;
 };
 
+export type PlanAttempt = {
+    childNodeId: string;
+    failureCode: FailureCode | null;
+    groupId: string;
+    logicalWorkId: string;
+    ordinal: number;
+    pendingInputIds: Array<string>;
+    stageId: string;
+    startedRevision: number;
+    status: RunStatus;
+    stepId: string;
+    uncertainOperations: Array<PlanSource>;
+};
+
+export type PlanBalance = {
+    available: number;
+    ceiling: number;
+    consumed: number;
+    dimension: PlanDimension;
+    nodeId: string;
+    reserved: number;
+};
+
 /**
  * Counts outside the safe JavaScript integer range use decimal strings.
  */
 export type PlanBound = number | string;
+
+export type PlanDimension = 'children' | 'descendants' | 'amendments' | 'model_attempts' | 'model_turns';
 
 export type PlanLimitExceeded = {
     bound: PlanBound | null;
@@ -938,6 +1029,71 @@ export type PlanLimitExceeded = {
      * JSON Pointer relative to the resolved workflow definition.
      */
     path: string;
+};
+
+export type PlanProgress = {
+    attempts: Array<PlanAttempt>;
+    capacity: Array<PlanBalance>;
+    lineage: Array<string>;
+    reservedModelCalls: number;
+};
+
+export type PlanRevision = {
+    stages: Array<PlanStage>;
+    summary: PlanRevisionSummary;
+};
+
+export type PlanRevisionSummary = {
+    baseRevision: number;
+    createdAt: string;
+    digest: string;
+    formatVersion: number;
+    planId: string;
+    revision: number;
+    snapshotDigest: string | null;
+    snapshotId: string | null;
+};
+
+export type PlanRevisions = {
+    nextAfter: number | null;
+    revisions: Array<PlanRevisionSummary>;
+};
+
+export type PlanSource = {
+    operationId: string;
+    sourceRunId: string;
+};
+
+export type PlanStage = {
+    id: string;
+    tasks: Array<PlanTask>;
+};
+
+export type PlanState = 'open' | 'closed';
+
+export type PlanSummary = {
+    abandonedStages: Array<string>;
+    activeRevision: number;
+    closedAt: string | null;
+    createdAt: string;
+    ownerNodeId: string;
+    planId: string;
+    rootId: string;
+    startedStages: number;
+    state: PlanState;
+    visibleRunId: string;
+};
+
+export type PlanTarget = {
+    id: string;
+    version: PositiveInt;
+};
+
+export type PlanTask = {
+    agent: string;
+    id: string;
+    target: PlanTarget | null;
+    task: string;
 };
 
 export type PositiveInt = number;
@@ -1228,6 +1384,22 @@ export type RunAnomaly = {
 };
 
 export type RunEvent = ({
+    type: 'plan.created';
+} & RunEventPlanCreated) | ({
+    type: 'plan.amended';
+} & RunEventPlanAmended) | ({
+    type: 'plan.stage.started';
+} & RunEventPlanStageStarted) | ({
+    type: 'plan.step.completed';
+} & RunEventPlanStepCompleted) | ({
+    type: 'plan.completed';
+} & RunEventPlanCompleted) | ({
+    type: 'plan.abandoned';
+} & RunEventPlanAbandoned) | ({
+    type: 'plan.cancelled';
+} & RunEventPlanCancelled) | ({
+    type: 'plan.needs_attention';
+} & RunEventPlanNeedsAttention) | ({
     type: 'anomaly.detected';
 } & RunEventAnomalyDetected) | ({
     type: 'workflow.call.started';
@@ -1375,6 +1547,109 @@ export type RunEventMessageQueued = {
     seq: number;
     sequence: number;
     type: 'message.queued';
+    v: number;
+};
+
+export type RunEventPlanAbandoned = {
+    at: string;
+    ownerNodeId: string;
+    planId: string;
+    reason: string;
+    revision: number;
+    runId: RunId;
+    seq: number;
+    type: 'plan.abandoned';
+    v: number;
+};
+
+export type RunEventPlanAmended = {
+    affectedStepIds: Array<string>;
+    at: string;
+    ownerNodeId: string;
+    planId: string;
+    previousRevision: number;
+    reservedAfter: number;
+    reservedBefore: number;
+    revision: number;
+    runId: RunId;
+    seq: number;
+    type: 'plan.amended';
+    v: number;
+};
+
+export type RunEventPlanCancelled = {
+    at: string;
+    ownerNodeId: string;
+    planId: string;
+    reason: string;
+    revision: number;
+    runId: RunId;
+    seq: number;
+    type: 'plan.cancelled';
+    v: number;
+};
+
+export type RunEventPlanCompleted = {
+    at: string;
+    lastSuccessfulRevision: number;
+    ownerNodeId: string;
+    planId: string;
+    revision: number;
+    runId: RunId;
+    seq: number;
+    type: 'plan.completed';
+    v: number;
+};
+
+export type RunEventPlanCreated = {
+    at: string;
+    ownerNodeId: string;
+    planId: string;
+    revision: number;
+    runId: RunId;
+    seq: number;
+    type: 'plan.created';
+    v: number;
+};
+
+export type RunEventPlanNeedsAttention = {
+    at: string;
+    operationId?: string | null | undefined;
+    ownerNodeId: string;
+    planId: string;
+    revision: number;
+    runId: RunId;
+    seq: number;
+    stepId: string;
+    type: 'plan.needs_attention';
+    v: number;
+};
+
+export type RunEventPlanStageStarted = {
+    at: string;
+    groupId: string;
+    ownerNodeId: string;
+    planId: string;
+    revision: number;
+    runId: RunId;
+    seq: number;
+    stageId: string;
+    stepIds: Array<string>;
+    type: 'plan.stage.started';
+    v: number;
+};
+
+export type RunEventPlanStepCompleted = {
+    at: string;
+    failureCode?: FailureCode | null | undefined;
+    outcome: RunStatus;
+    ownerNodeId: string;
+    planId: string;
+    revision: number;
+    runId: RunId;
+    seq: number;
+    stepId: string;
+    type: 'plan.step.completed';
     v: number;
 };
 
@@ -2304,6 +2579,77 @@ export type WorkflowEvent = WorkflowEventBody & {
 };
 
 export type WorkflowEventBody = {
+    ownerNodeId: string;
+    path: string;
+    planId: string;
+    revision: number;
+    runId: RunId;
+    type: 'plan.created';
+} | {
+    affectedStepIds: Array<string>;
+    ownerNodeId: string;
+    path: string;
+    planId: string;
+    previousRevision: number;
+    reservedAfter: number;
+    reservedBefore: number;
+    revision: number;
+    runId: RunId;
+    type: 'plan.amended';
+} | {
+    groupId: string;
+    ownerNodeId: string;
+    path: string;
+    planId: string;
+    revision: number;
+    runId: RunId;
+    stageId: string;
+    stepIds: Array<string>;
+    type: 'plan.stage.started';
+} | {
+    failureCode?: FailureCode | null | undefined;
+    outcome: RunStatus;
+    ownerNodeId: string;
+    path: string;
+    planId: string;
+    revision: number;
+    runId: RunId;
+    stepId: string;
+    type: 'plan.step.completed';
+} | {
+    lastSuccessfulRevision: number;
+    ownerNodeId: string;
+    path: string;
+    planId: string;
+    revision: number;
+    runId: RunId;
+    type: 'plan.completed';
+} | {
+    ownerNodeId: string;
+    path: string;
+    planId: string;
+    reason: string;
+    revision: number;
+    runId: RunId;
+    type: 'plan.abandoned';
+} | {
+    ownerNodeId: string;
+    path: string;
+    planId: string;
+    reason: string;
+    revision: number;
+    runId: RunId;
+    type: 'plan.cancelled';
+} | {
+    operationId?: string | null | undefined;
+    ownerNodeId: string;
+    path: string;
+    planId: string;
+    revision: number;
+    runId: RunId;
+    stepId: string;
+    type: 'plan.needs_attention';
+} | {
     expiresAt: string;
     inputId: string;
     kind: InputKind;
@@ -3113,6 +3459,188 @@ export type GetExecutionTreeResponses = {
 };
 
 export type GetExecutionTreeResponse = GetExecutionTreeResponses[keyof GetExecutionTreeResponses];
+
+export type ListExecutionPlansData = {
+    body?: never | undefined;
+    headers: {
+        'Patina-Tenant': string;
+        'Patina-Actor': string;
+    };
+    path: {
+        root_id: RunId;
+    };
+    query?: {
+        after?: RunId | undefined;
+        limit?: number | undefined;
+    } | undefined;
+    url: '/v1/executions/{root_id}/plans';
+};
+
+export type ListExecutionPlansErrors = {
+    /**
+     * Invalid route parameters, scope headers or request.
+     */
+    400: ErrorResponse;
+    /**
+     * The bearer credential is missing or invalid.
+     */
+    401: ErrorResponse;
+    /**
+     * The execution, plan or revision was not found.
+     */
+    404: ErrorResponse;
+    /**
+     * Internal error.
+     */
+    500: ErrorResponse;
+};
+
+export type ListExecutionPlansError = ListExecutionPlansErrors[keyof ListExecutionPlansErrors];
+
+export type ListExecutionPlansResponses = {
+    /**
+     * Plans in ascending ID order.
+     */
+    200: ExecutionPlans;
+};
+
+export type ListExecutionPlansResponse = ListExecutionPlansResponses[keyof ListExecutionPlansResponses];
+
+export type GetExecutionPlanData = {
+    body?: never | undefined;
+    headers: {
+        'Patina-Tenant': string;
+        'Patina-Actor': string;
+    };
+    path: {
+        root_id: RunId;
+        plan_id: RunId;
+    };
+    query?: never | undefined;
+    url: '/v1/executions/{root_id}/plans/{plan_id}';
+};
+
+export type GetExecutionPlanErrors = {
+    /**
+     * Invalid route parameters, scope headers or request.
+     */
+    400: ErrorResponse;
+    /**
+     * The bearer credential is missing or invalid.
+     */
+    401: ErrorResponse;
+    /**
+     * The execution, plan or revision was not found.
+     */
+    404: ErrorResponse;
+    /**
+     * Internal error.
+     */
+    500: ErrorResponse;
+};
+
+export type GetExecutionPlanError = GetExecutionPlanErrors[keyof GetExecutionPlanErrors];
+
+export type GetExecutionPlanResponses = {
+    /**
+     * Active revision, attempts and capacity.
+     */
+    200: ExecutionPlan;
+};
+
+export type GetExecutionPlanResponse = GetExecutionPlanResponses[keyof GetExecutionPlanResponses];
+
+export type ListPlanRevisionsData = {
+    body?: never | undefined;
+    headers: {
+        'Patina-Tenant': string;
+        'Patina-Actor': string;
+    };
+    path: {
+        root_id: RunId;
+        plan_id: RunId;
+    };
+    query?: {
+        after?: number | undefined;
+        limit?: number | undefined;
+    } | undefined;
+    url: '/v1/executions/{root_id}/plans/{plan_id}/revisions';
+};
+
+export type ListPlanRevisionsErrors = {
+    /**
+     * Invalid route parameters, scope headers or request.
+     */
+    400: ErrorResponse;
+    /**
+     * The bearer credential is missing or invalid.
+     */
+    401: ErrorResponse;
+    /**
+     * The execution, plan or revision was not found.
+     */
+    404: ErrorResponse;
+    /**
+     * Internal error.
+     */
+    500: ErrorResponse;
+};
+
+export type ListPlanRevisionsError = ListPlanRevisionsErrors[keyof ListPlanRevisionsErrors];
+
+export type ListPlanRevisionsResponses = {
+    /**
+     * Revisions in ascending number order.
+     */
+    200: PlanRevisions;
+};
+
+export type ListPlanRevisionsResponse = ListPlanRevisionsResponses[keyof ListPlanRevisionsResponses];
+
+export type GetPlanRevisionData = {
+    body?: never | undefined;
+    headers: {
+        'Patina-Tenant': string;
+        'Patina-Actor': string;
+    };
+    path: {
+        root_id: RunId;
+        plan_id: RunId;
+        revision: number;
+    };
+    query?: never | undefined;
+    url: '/v1/executions/{root_id}/plans/{plan_id}/revisions/{revision}';
+};
+
+export type GetPlanRevisionErrors = {
+    /**
+     * Invalid route parameters, scope headers or request.
+     */
+    400: ErrorResponse;
+    /**
+     * The bearer credential is missing or invalid.
+     */
+    401: ErrorResponse;
+    /**
+     * The execution, plan or revision was not found.
+     */
+    404: ErrorResponse;
+    /**
+     * Internal error.
+     */
+    500: ErrorResponse;
+};
+
+export type GetPlanRevisionError = GetPlanRevisionErrors[keyof GetPlanRevisionErrors];
+
+export type GetPlanRevisionResponses = {
+    /**
+     * Immutable definition including authored task text.
+     */
+    200: PlanRevision;
+};
+
+export type GetPlanRevisionResponse = GetPlanRevisionResponses[keyof GetPlanRevisionResponses];
 
 export type GetExecutionResourcesData = {
     body?: never | undefined;

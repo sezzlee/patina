@@ -641,6 +641,23 @@ export const zPlanBound = z.union([
     z.string()
 ]);
 
+export const zPlanDimension = z.enum([
+    'children',
+    'descendants',
+    'amendments',
+    'model_attempts',
+    'model_turns'
+]);
+
+export const zPlanBalance = z.object({
+    available: z.int(),
+    ceiling: z.int(),
+    consumed: z.int(),
+    dimension: zPlanDimension,
+    nodeId: z.uuid(),
+    reserved: z.int()
+});
+
 export const zPlanLimitExceeded = z.object({
     bound: zPlanBound.nullable(),
     effectiveLimit: z.int().gte(0),
@@ -656,6 +673,47 @@ export const zErrorResponse = z.object({
     resetsAt: z.iso.datetime({ offset: true }).optional()
 });
 
+export const zPlanRevisionSummary = z.object({
+    baseRevision: z.int(),
+    createdAt: z.string(),
+    digest: z.string(),
+    formatVersion: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    planId: z.uuid(),
+    revision: z.int(),
+    snapshotDigest: z.string().nullable(),
+    snapshotId: z.uuid().nullable()
+});
+
+export const zPlanRevisions = z.object({
+    nextAfter: z.int().nullable(),
+    revisions: z.array(zPlanRevisionSummary)
+});
+
+export const zPlanSource = z.object({
+    operationId: z.uuid(),
+    sourceRunId: z.uuid()
+});
+
+export const zPlanState = z.enum(['open', 'closed']);
+
+export const zPlanSummary = z.object({
+    abandonedStages: z.array(z.string()),
+    activeRevision: z.int(),
+    closedAt: z.string().nullable(),
+    createdAt: z.string(),
+    ownerNodeId: z.uuid(),
+    planId: z.uuid(),
+    rootId: z.uuid(),
+    startedStages: z.int(),
+    state: zPlanState,
+    visibleRunId: z.uuid()
+});
+
+export const zExecutionPlans = z.object({
+    nextAfter: z.uuid().nullable(),
+    plans: z.array(zPlanSummary)
+});
+
 export const zPositiveInt = z.int().gte(1).lte(9007199254740991);
 
 export const zChildAgent = z.strictObject({
@@ -663,6 +721,28 @@ export const zChildAgent = z.strictObject({
     name: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
     purpose: z.string().max(200).regex(/^.*$/),
     version: zPositiveInt
+});
+
+export const zPlanTarget = z.object({
+    id: z.uuid(),
+    version: zPositiveInt
+});
+
+export const zPlanTask = z.object({
+    agent: z.string(),
+    id: z.string(),
+    target: zPlanTarget.nullable(),
+    task: z.string()
+});
+
+export const zPlanStage = z.object({
+    id: z.string(),
+    tasks: z.array(zPlanTask)
+});
+
+export const zPlanRevision = z.object({
+    stages: z.array(zPlanStage),
+    summary: zPlanRevisionSummary
 });
 
 export const zPositiveRevision = z.int().gte(1).lte(9007199254740991);
@@ -1031,6 +1111,95 @@ export const zRunEventMcpProgress = z.object({
     v: z.int().gte(1).lte(1)
 });
 
+export const zRunEventPlanAbandoned = z.object({
+    at: z.iso.datetime({ offset: true }),
+    ownerNodeId: z.uuid(),
+    planId: z.uuid(),
+    reason: z.string(),
+    revision: z.int(),
+    runId: zRunId,
+    seq: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    type: z.enum(['plan.abandoned']),
+    v: z.int().gte(1).lte(1)
+});
+
+export const zRunEventPlanAmended = z.object({
+    affectedStepIds: z.array(z.string()),
+    at: z.iso.datetime({ offset: true }),
+    ownerNodeId: z.uuid(),
+    planId: z.uuid(),
+    previousRevision: z.int(),
+    reservedAfter: z.int(),
+    reservedBefore: z.int(),
+    revision: z.int(),
+    runId: zRunId,
+    seq: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    type: z.enum(['plan.amended']),
+    v: z.int().gte(1).lte(1)
+});
+
+export const zRunEventPlanCancelled = z.object({
+    at: z.iso.datetime({ offset: true }),
+    ownerNodeId: z.uuid(),
+    planId: z.uuid(),
+    reason: z.string(),
+    revision: z.int(),
+    runId: zRunId,
+    seq: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    type: z.enum(['plan.cancelled']),
+    v: z.int().gte(1).lte(1)
+});
+
+export const zRunEventPlanCompleted = z.object({
+    at: z.iso.datetime({ offset: true }),
+    lastSuccessfulRevision: z.int(),
+    ownerNodeId: z.uuid(),
+    planId: z.uuid(),
+    revision: z.int(),
+    runId: zRunId,
+    seq: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    type: z.enum(['plan.completed']),
+    v: z.int().gte(1).lte(1)
+});
+
+export const zRunEventPlanCreated = z.object({
+    at: z.iso.datetime({ offset: true }),
+    ownerNodeId: z.uuid(),
+    planId: z.uuid(),
+    revision: z.int(),
+    runId: zRunId,
+    seq: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    type: z.enum(['plan.created']),
+    v: z.int().gte(1).lte(1)
+});
+
+export const zRunEventPlanNeedsAttention = z.object({
+    at: z.iso.datetime({ offset: true }),
+    operationId: z.uuid().nullish(),
+    ownerNodeId: z.uuid(),
+    planId: z.uuid(),
+    revision: z.int(),
+    runId: zRunId,
+    seq: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    stepId: z.string(),
+    type: z.enum(['plan.needs_attention']),
+    v: z.int().gte(1).lte(1)
+});
+
+export const zRunEventPlanStageStarted = z.object({
+    at: z.iso.datetime({ offset: true }),
+    groupId: z.uuid(),
+    ownerNodeId: z.uuid(),
+    planId: z.uuid(),
+    revision: z.int(),
+    runId: zRunId,
+    seq: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    stageId: z.string(),
+    stepIds: z.array(z.string()),
+    type: z.enum(['plan.stage.started']),
+    v: z.int().gte(1).lte(1)
+});
+
 export const zRunEventProblemReported = z.object({
     at: z.iso.datetime({ offset: true }),
     category: zProblemCategory,
@@ -1220,6 +1389,47 @@ export const zActiveMemberRun = z.strictObject({
     pendingInputs: z.array(zPendingInput),
     runId: zRunId,
     status: zRunStatus
+});
+
+export const zPlanAttempt = z.object({
+    childNodeId: z.uuid(),
+    failureCode: zFailureCode.nullable(),
+    groupId: z.uuid(),
+    logicalWorkId: z.uuid(),
+    ordinal: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    pendingInputIds: z.array(z.uuid()),
+    stageId: z.string(),
+    startedRevision: z.int(),
+    status: zRunStatus,
+    stepId: z.string(),
+    uncertainOperations: z.array(zPlanSource)
+});
+
+export const zPlanProgress = z.object({
+    attempts: z.array(zPlanAttempt),
+    capacity: z.array(zPlanBalance),
+    lineage: z.array(z.uuid()),
+    reservedModelCalls: z.int()
+});
+
+export const zExecutionPlan = z.object({
+    progress: zPlanProgress,
+    revision: zPlanRevision,
+    summary: zPlanSummary
+});
+
+export const zRunEventPlanStepCompleted = z.object({
+    at: z.iso.datetime({ offset: true }),
+    failureCode: zFailureCode.nullish(),
+    outcome: zRunStatus,
+    ownerNodeId: z.uuid(),
+    planId: z.uuid(),
+    revision: z.int(),
+    runId: zRunId,
+    seq: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    stepId: z.string(),
+    type: z.enum(['plan.step.completed']),
+    v: z.int().gte(1).lte(1)
 });
 
 export const zRunWebSearch = z.object({
@@ -1977,6 +2187,69 @@ export const zWorkflowId = z.uuid();
 
 export const zEventBody = z.union([
     z.object({
+        ownerNodeId: z.uuid(),
+        planId: z.uuid(),
+        revision: z.int(),
+        type: z.enum(['plan.created'])
+    }),
+    z.object({
+        affectedStepIds: z.array(z.string()),
+        ownerNodeId: z.uuid(),
+        planId: z.uuid(),
+        previousRevision: z.int(),
+        reservedAfter: z.int(),
+        reservedBefore: z.int(),
+        revision: z.int(),
+        type: z.enum(['plan.amended'])
+    }),
+    z.object({
+        groupId: z.uuid(),
+        ownerNodeId: z.uuid(),
+        planId: z.uuid(),
+        revision: z.int(),
+        stageId: z.string(),
+        stepIds: z.array(z.string()),
+        type: z.enum(['plan.stage.started'])
+    }),
+    z.object({
+        failureCode: zFailureCode.nullish(),
+        outcome: zRunStatus,
+        ownerNodeId: z.uuid(),
+        planId: z.uuid(),
+        revision: z.int(),
+        stepId: z.string(),
+        type: z.enum(['plan.step.completed'])
+    }),
+    z.object({
+        lastSuccessfulRevision: z.int(),
+        ownerNodeId: z.uuid(),
+        planId: z.uuid(),
+        revision: z.int(),
+        type: z.enum(['plan.completed'])
+    }),
+    z.object({
+        ownerNodeId: z.uuid(),
+        planId: z.uuid(),
+        reason: z.string(),
+        revision: z.int(),
+        type: z.enum(['plan.abandoned'])
+    }),
+    z.object({
+        ownerNodeId: z.uuid(),
+        planId: z.uuid(),
+        reason: z.string(),
+        revision: z.int(),
+        type: z.enum(['plan.cancelled'])
+    }),
+    z.object({
+        operationId: z.uuid().nullish(),
+        ownerNodeId: z.uuid(),
+        planId: z.uuid(),
+        revision: z.int(),
+        stepId: z.string(),
+        type: z.enum(['plan.needs_attention'])
+    }),
+    z.object({
         action: zAnomalyAction,
         kind: zWorkflowAnomalyKind,
         step: zPositiveInt,
@@ -2137,6 +2410,14 @@ export const zRunEventWorkflowCallStarted = z.object({
 });
 
 export const zRunEvent = z.discriminatedUnion('type', [
+    zRunEventPlanCreated.extend({ type: z.literal('plan.created') }),
+    zRunEventPlanAmended.extend({ type: z.literal('plan.amended') }),
+    zRunEventPlanStageStarted.extend({ type: z.literal('plan.stage.started') }),
+    zRunEventPlanStepCompleted.extend({ type: z.literal('plan.step.completed') }),
+    zRunEventPlanCompleted.extend({ type: z.literal('plan.completed') }),
+    zRunEventPlanAbandoned.extend({ type: z.literal('plan.abandoned') }),
+    zRunEventPlanCancelled.extend({ type: z.literal('plan.cancelled') }),
+    zRunEventPlanNeedsAttention.extend({ type: z.literal('plan.needs_attention') }),
     zRunEventAnomalyDetected.extend({ type: z.literal('anomaly.detected') }),
     zRunEventWorkflowCallStarted.extend({ type: z.literal('workflow.call.started') }),
     zRunEventWorkflowCallCompleted.extend({ type: z.literal('workflow.call.completed') }),
@@ -2419,6 +2700,85 @@ export const zWorkflowTarget = z.union([
 ]);
 
 export const zWorkflowEventBody = z.union([
+    z.object({
+        ownerNodeId: z.uuid(),
+        path: z.string(),
+        planId: z.uuid(),
+        revision: z.int(),
+        runId: zRunId,
+        type: z.enum(['plan.created'])
+    }),
+    z.object({
+        affectedStepIds: z.array(z.string()),
+        ownerNodeId: z.uuid(),
+        path: z.string(),
+        planId: z.uuid(),
+        previousRevision: z.int(),
+        reservedAfter: z.int(),
+        reservedBefore: z.int(),
+        revision: z.int(),
+        runId: zRunId,
+        type: z.enum(['plan.amended'])
+    }),
+    z.object({
+        groupId: z.uuid(),
+        ownerNodeId: z.uuid(),
+        path: z.string(),
+        planId: z.uuid(),
+        revision: z.int(),
+        runId: zRunId,
+        stageId: z.string(),
+        stepIds: z.array(z.string()),
+        type: z.enum(['plan.stage.started'])
+    }),
+    z.object({
+        failureCode: zFailureCode.nullish(),
+        outcome: zRunStatus,
+        ownerNodeId: z.uuid(),
+        path: z.string(),
+        planId: z.uuid(),
+        revision: z.int(),
+        runId: zRunId,
+        stepId: z.string(),
+        type: z.enum(['plan.step.completed'])
+    }),
+    z.object({
+        lastSuccessfulRevision: z.int(),
+        ownerNodeId: z.uuid(),
+        path: z.string(),
+        planId: z.uuid(),
+        revision: z.int(),
+        runId: zRunId,
+        type: z.enum(['plan.completed'])
+    }),
+    z.object({
+        ownerNodeId: z.uuid(),
+        path: z.string(),
+        planId: z.uuid(),
+        reason: z.string(),
+        revision: z.int(),
+        runId: zRunId,
+        type: z.enum(['plan.abandoned'])
+    }),
+    z.object({
+        ownerNodeId: z.uuid(),
+        path: z.string(),
+        planId: z.uuid(),
+        reason: z.string(),
+        revision: z.int(),
+        runId: zRunId,
+        type: z.enum(['plan.cancelled'])
+    }),
+    z.object({
+        operationId: z.uuid().nullish(),
+        ownerNodeId: z.uuid(),
+        path: z.string(),
+        planId: z.uuid(),
+        revision: z.int(),
+        runId: zRunId,
+        stepId: z.string(),
+        type: z.enum(['plan.needs_attention'])
+    }),
     z.object({
         expiresAt: z.string(),
         inputId: z.uuid(),
@@ -2863,6 +3223,76 @@ export const zGetExecutionTreePath = z.strictObject({
  * Scoped execution evidence without payloads.
  */
 export const zGetExecutionTreeResponse = zExecutionTree;
+
+export const zListExecutionPlansHeaders = z.strictObject({
+    'Patina-Tenant': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),
+    'Patina-Actor': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/)
+});
+
+export const zListExecutionPlansPath = z.strictObject({
+    root_id: zRunId
+});
+
+export const zListExecutionPlansQuery = z.strictObject({
+    after: zRunId.optional(),
+    limit: z.int().gte(1).lte(100).optional().default(25)
+});
+
+/**
+ * Plans in ascending ID order.
+ */
+export const zListExecutionPlansResponse = zExecutionPlans;
+
+export const zGetExecutionPlanHeaders = z.strictObject({
+    'Patina-Tenant': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),
+    'Patina-Actor': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/)
+});
+
+export const zGetExecutionPlanPath = z.strictObject({
+    root_id: zRunId,
+    plan_id: zRunId
+});
+
+/**
+ * Active revision, attempts and capacity.
+ */
+export const zGetExecutionPlanResponse = zExecutionPlan;
+
+export const zListPlanRevisionsHeaders = z.strictObject({
+    'Patina-Tenant': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),
+    'Patina-Actor': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/)
+});
+
+export const zListPlanRevisionsPath = z.strictObject({
+    root_id: zRunId,
+    plan_id: zRunId
+});
+
+export const zListPlanRevisionsQuery = z.strictObject({
+    after: z.int().gte(0).optional(),
+    limit: z.int().gte(1).lte(100).optional().default(25)
+});
+
+/**
+ * Revisions in ascending number order.
+ */
+export const zListPlanRevisionsResponse = zPlanRevisions;
+
+export const zGetPlanRevisionHeaders = z.strictObject({
+    'Patina-Tenant': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),
+    'Patina-Actor': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/)
+});
+
+export const zGetPlanRevisionPath = z.strictObject({
+    root_id: zRunId,
+    plan_id: zRunId,
+    revision: z.int().gte(1)
+});
+
+/**
+ * Immutable definition including authored task text.
+ */
+export const zGetPlanRevisionResponse = zPlanRevision;
 
 export const zGetExecutionResourcesHeaders = z.strictObject({
     'Patina-Tenant': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),

@@ -3,6 +3,15 @@ const translations: Record<string, string> = {
     'Kimliğe göre sıralanmış en çok 100 eşleşen kök.',
   'Scoped execution evidence without payloads.':
     'Yetkili kapsam için içerik taşımayan yürütme izi.',
+  'The execution, plan or revision was not found.':
+    'Yürütme, plan veya revizyon bulunamadı.',
+  'Plans in ascending ID order.': 'Kimliğe göre artan sırada planlar.',
+  'Active revision, attempts and capacity.':
+    'Etkin revizyon, denemeler ve kapasite.',
+  'Revisions in ascending number order.':
+    'Numaraya göre artan sırada revizyonlar.',
+  'Immutable definition including authored task text.':
+    'Görev metnini içeren değişmez tanım.',
   'The execution was not found.': 'Yürütme bulunamadı.',
   'Attribution only. Never selects execution behaviour.':
     'Yalnızca ölçümleri gruplar. Yürütme biçimini belirlemez.',

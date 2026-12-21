@@ -368,25 +368,36 @@ describe('generated SDK compatibility', () => {
     expect(events).toEqual([first, last]);
   });
 
-  it('skips unknown event types, advances the cursor, and delivers later known events', async () => {
+  it('resumes past an unknown plan event without dropping known plan events', async () => {
     const first = {
       v: 1,
       runId: id,
       seq: 1,
       at,
-      type: 'text.delta',
-      partId: 'p',
-      delta: 'hi',
+      type: 'plan.created',
+      planId: id,
+      ownerNodeId: id,
+      revision: 1,
     };
     const unknown = {
       v: 1,
       runId: id,
       seq: 2,
       at,
-      type: 'future.event',
+      type: 'plan.future',
       detail: 'ignored',
     };
-    const last = { v: 1, runId: id, seq: 3, at, type: 'run.cancelled' };
+    const changed = {
+      ...first,
+      seq: 3,
+      type: 'plan.amended',
+      revision: 2,
+      previousRevision: 1,
+      affectedStepIds: ['read'],
+      reservedBefore: 1,
+      reservedAfter: 0,
+    };
+    const last = { v: 1, runId: id, seq: 4, at, type: 'run.cancelled' };
     const seen: string[] = [];
     const actor = createPatinaClient({
       baseUrl: 'https://router.example',
@@ -406,6 +417,7 @@ describe('generated SDK compatibility', () => {
               ]
             : [
                 'data: ' + JSON.stringify(unknown) + '\n\n',
+                'data: ' + JSON.stringify(changed) + '\n\n',
                 'data: ' + JSON.stringify(last) + '\n\n',
               ],
         );
@@ -414,7 +426,7 @@ describe('generated SDK compatibility', () => {
     const events = [];
     for await (const event of actor.streamEvents(id)) events.push(event);
     expect(seen).toEqual(['?after=0', '?after=2']);
-    expect(events).toEqual([first, last]);
+    expect(events).toEqual([first, changed, last]);
   });
 
   it('rejects invalid event envelopes with a protocol error', async () => {
@@ -1120,4 +1132,120 @@ it('sends resume deltas with the same key on the run and execution APIs', async 
     `/v1/executions/${id}/resume`,
     `/admin/v1/applications/${id}/executions/${id}/resume`,
   ]);
+});
+
+it('scopes plan reads, separates both cursors and keeps task text out of operator history', async () => {
+  const root = '019b0000-0000-7000-8000-000000000002';
+  const baseUrl = 'https://router.example';
+  const summary = {
+    rootId: root,
+    planId: id,
+    ownerNodeId: root,
+    visibleRunId: root,
+    activeRevision: 2,
+    state: 'open',
+    createdAt: at,
+    closedAt: null,
+    startedStages: 0,
+    abandonedStages: [],
+  };
+  const meta = {
+    planId: id,
+    revision: 2,
+    baseRevision: 1,
+    formatVersion: 1,
+    digest: 'sha256:' + '1'.repeat(64),
+    snapshotId: null,
+    snapshotDigest: null,
+    createdAt: at,
+  };
+  const revision = {
+    summary: meta,
+    stages: [
+      {
+        id: 'stage',
+        tasks: [
+          {
+            id: 'read',
+            agent: 'reader',
+            task: 'private',
+            target: { id, version: 4 },
+          },
+        ],
+      },
+    ],
+  };
+  const progress = {
+    lineage: [root],
+    attempts: [],
+    capacity: [],
+    reservedModelCalls: 2,
+  };
+  const page = { plans: [summary], nextAfter: null };
+  const publicPath = '/v1/executions/' + root + '/plans';
+  const actor = createPatinaClient({
+    baseUrl,
+    apiKey: 'fixture',
+    fetch: async (input, init) => {
+      const request = new Request(input, init);
+      expect(request.headers.get('patina-tenant')).toBe('tenant');
+      expect(request.headers.get('patina-actor')).toBe('actor');
+      const url = new URL(request.url);
+      if (url.pathname === publicPath) {
+        expect(url.searchParams.get('after')).toBe(id);
+        expect(url.searchParams.get('limit')).toBe('1');
+        return Response.json(page);
+      }
+      if (url.pathname === publicPath + '/' + id)
+        return Response.json({ summary, revision, progress });
+      if (url.pathname === publicPath + '/' + id + '/revisions') {
+        expect(url.searchParams.get('after')).toBe('1');
+        return Response.json({ revisions: [meta], nextAfter: null });
+      }
+      expect(url.pathname).toBe(publicPath + '/' + id + '/revisions/2');
+      return Response.json(revision);
+    },
+  }).forActor({ tenantId: 'tenant', actorId: 'actor' });
+  expect(await actor.listExecutionPlans(root, { after: id, limit: 1 })).toEqual(
+    page,
+  );
+  expect((await actor.getExecutionPlan(root, id)).revision).toEqual(revision);
+  expect(
+    (await actor.listPlanRevisions(root, id, { after: 1 })).revisions,
+  ).toEqual([meta]);
+  expect(await actor.getPlanRevision(root, id, 2)).toEqual(revision);
+  const adminPath =
+    '/admin/v1/applications/' + id + '/executions/' + root + '/plans';
+  const step = {
+    stageId: 'stage',
+    stepId: 'read',
+    agent: 'reader',
+    change: 'changed',
+  };
+  const admin = createPatinaAdminClient({
+    baseUrl,
+    adminKey: 'fixture',
+    fetch: async (input, init) => {
+      const request = new Request(input, init);
+      expect(request.headers.has('patina-actor')).toBe(false);
+      const url = new URL(request.url);
+      if (url.pathname === adminPath) return Response.json(page);
+      expect(url.pathname).toBe(adminPath + '/' + id);
+      return Response.json({
+        summary,
+        progress,
+        history: [
+          {
+            summary: meta,
+            steps: [{ ...step, task: 'private', credential: 'private' }],
+            removed: [],
+          },
+        ],
+      });
+    },
+  });
+  expect(await admin.listExecutionPlans(id, root)).toEqual(page);
+  expect(
+    (await admin.getExecutionPlan(id, root, id)).history[0]?.steps,
+  ).toEqual([step]);
 });

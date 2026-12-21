@@ -1,5 +1,6 @@
 //! Plan revisions and reservations belong to the run identified by the live fence.
 
+pub mod reads;
 mod recovery;
 pub use recovery::{SourceOperation, WriteDisposition, source_operations};
 mod stages;
@@ -48,6 +49,7 @@ pub enum Outcome {
     NotFound,
     FenceLost,
     AuthorityExceeded,
+    CallCycle,
     Closed,
     OperationConflict,
     RevisionConflict { active_revision: i64 },
@@ -477,6 +479,53 @@ async fn record_revision(
     Ok(())
 }
 
+async fn check_targets(
+    conn: &mut PgConnection,
+    guard: &Guard,
+    plan: &EffectivePlan,
+) -> Result<Option<Outcome>, StoreError> {
+    let tasks = plan.remaining().iter().flat_map(|s| &s.tasks);
+    let names = tasks
+        .clone()
+        .map(|t| t.agent.as_str())
+        .collect::<BTreeSet<_>>();
+    let root = guard.root;
+    let children = query_scalar::<_, serde_json::Value>(
+        "SELECT coalesce(s.agent_body#>'{tools,children}','[]'::jsonb) FROM session s JOIN run r
+        ON (r.application_id,r.session_id)=(s.application_id,s.id)
+        WHERE (r.application_id,r.execution_root_id,r.id)=($1,$2,$3)",
+    )
+    .bind(root.app)
+    .bind(root.id)
+    .bind(guard.node().id)
+    .fetch_one(&mut *conn)
+    .await?;
+    let allowed = super::authority::Target::planning_children(
+        conn,
+        root.app,
+        guard.authority().ok_or(StoreError::LedgerInvariant)?,
+        &children,
+        Some(&names),
+    )
+    .await?;
+    for task in tasks {
+        let Some(subject) = allowed.get(&task.agent) else {
+            return Ok(Some(Outcome::Invalid(PlanError::MissingTarget(
+                task.id.clone(),
+            ))));
+        };
+        if guard
+            .path
+            .iter()
+            .filter_map(|node| node.binding.as_ref())
+            .any(|a| a.subject.repeats(subject))
+        {
+            return Ok(Some(Outcome::CallCycle));
+        }
+    }
+    Ok(None)
+}
+
 async fn check_plan(
     conn: &mut PgConnection,
     guard: &Guard,
@@ -486,6 +535,9 @@ async fn check_plan(
     let required = plan.requirements();
     if required.children == 0 {
         return Ok(None);
+    }
+    if let Some(refusal) = check_targets(conn, guard, plan).await? {
+        return Ok(Some(refusal));
     }
     if guard.credit_blocked() {
         return Ok(Some(Outcome::AllocationExceeded(Dimension::Credit)));

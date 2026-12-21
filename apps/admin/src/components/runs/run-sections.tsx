@@ -43,6 +43,7 @@ import {
 } from './run-display';
 import { failureGuidance, failureEventSchema } from './run-failure';
 import { LimitWaitForm } from './limit-wait-form';
+import { ExecutionPlans } from './execution-plans';
 import { WorkflowNavigation } from './workflow-navigation';
 import { RunQuestion } from './run-question';
 import { RunPayloadPanels } from './run-payload-panels';
@@ -51,6 +52,7 @@ import type { useRunView } from './use-run-view';
 
 export const runSections = [
   { id: 'summary', label: m.runs_summary },
+  { id: 'plans', label: m.plans_title },
   { id: 'timeline', label: m.runs_activity },
   { id: 'payload', label: m.runs_payload },
   { id: 'cost', label: m.runs_cost },
@@ -74,6 +76,13 @@ export function RunSections({
       >
         <RunAlerts view={view} />
         <Overview view={view} />
+      </PageSection>
+      <PageSection
+        id="plans"
+        title={m.plans_title()}
+        description={m.plans_hint()}
+      >
+        <ExecutionPlans key={run.id} run={run} />
       </PageSection>
       <PageSection
         id="timeline"
@@ -181,7 +190,7 @@ function RunAlerts({ view }: { view: ReturnType<typeof useRunView> }) {
         </Alert>
       ) : null}
       {run.pendingInputs.map((input) => (
-        <Alert key={input.inputId}>
+        <Alert key={input.inputId} id={input.inputId}>
           <ShieldAlertIcon />
           <AlertTitle>
             {input.origin

@@ -9,6 +9,7 @@
     "lost-response",
     "steer",
     "limits",
+    "plans",
     "inputs",
     "cancel",
     "statuses-and-errors"

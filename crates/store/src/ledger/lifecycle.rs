@@ -243,7 +243,7 @@ impl Guard {
             })
     }
 
-    pub(super) fn owns_plan(&self) -> bool {
+    pub(crate) fn owns_plan(&self) -> bool {
         self.node().run_id == Some(self.node().id)
             && !self.node().delegated
             && self.can_split()
@@ -255,7 +255,8 @@ impl Guard {
     }
 
     pub(crate) fn planning_tool(name: &str) -> bool {
-        matches!(name, "plan_read" | "plan_amend" | "plan_start")
+        use patina_tools::plans::{AMEND, READ, START};
+        matches!(name, READ | AMEND | START)
     }
 
     pub(crate) fn permits_tool(&self, name: &str, mutation: bool) -> bool {

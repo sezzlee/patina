@@ -39,6 +39,16 @@ async fn cancelling_child_owner_before_admission_closes_only_its_plan() -> TestR
         tx.commit().await?;
         assert_eq!(reservations::calls(&f, parent).await?, 2);
         assert_eq!(read(&f, child, None).await?.abandoned_stages, ["research"]);
+        let events =
+            patina_store::events::list_run_events(&f.pool, f.id, parent.run_id, 0, 100).await?;
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| e.r#type == "plan.cancelled"
+                    && e.payload["ownerNodeId"] == json!(child.run_id))
+                .count(),
+            1
+        );
         assert!(!read(&f, parent, None).await?.closed);
         let before = splits::state(&f).await?;
         assert_eq!(start(&f, child, 1, "research").await?, Admission::FenceLost);
@@ -280,7 +290,20 @@ async fn uncertain_grandchild_racing_amendment_retains_both_logical_sources() ->
             start(&f, run, revision, "later").await?,
             Admission::FenceLost
         );
+        let events =
+            patina_store::events::list_run_events(&f.pool, f.id, run.run_id, 0, 100).await?;
         for (owner, plan, work) in [(run, first.plan_id, outer), (child, second.plan_id, inner)] {
+            let detail = plans::reads::detail(&f.pool, f.scope("tenant"), run.run_id.0, plan)
+                .await?
+                .ok_or("missing uncertain plan")?;
+            assert_eq!(
+                detail.progress.attempts[0].uncertain_operations[0].operation_id,
+                operation
+            );
+            assert!(events.iter().any(|e| e.r#type == "plan.needs_attention"
+                && e.payload["planId"] == json!(plan)
+                && e.payload["stepId"] == "read"
+                && e.payload["operationId"] == json!(operation)));
             let sources =
                 plans::source_operations(&f.pool, f.scope("tenant"), owner.run_id).await?;
             assert_eq!(
@@ -402,4 +425,60 @@ async fn drain_finalizes_a_pre_upgrade_head_before_root_closure() -> TestResult 
         tx.commit().await?;
         Ok(())
     }).await
+}
+
+#[tokio::test]
+async fn batch_termination_orders_both_plan_outcomes_before_the_visible_terminal() -> TestResult {
+    guarded(batch_termination).await
+}
+
+async fn batch_termination(f: Fixture) -> TestResult {
+    let (owner, _) = reservations::tree(&f, 6, 4, 12).await?;
+    accept(&f, owner, change(0, "parent")).await?;
+    admitted(&f, owner, 1, "research").await?;
+    let child = claim_parent(&f).await?;
+    accept(&f, child, change(0, "child")).await?;
+    let root = owner.run_id.0;
+    for ids in [[child.run_id.0, root], [root, child.run_id.0]] {
+        let mut tx = f.pool.begin().await?;
+        // Drive the target tid lookup from the ordered input and check the
+        // actual update order. Both rows also belong to the visible stream.
+        for setting in [
+            "SET LOCAL enable_hashjoin=off",
+            "SET LOCAL enable_mergejoin=off",
+            "SET LOCAL enable_material=off",
+        ] {
+            query(setting).execute(&mut *tx).await?;
+        }
+        let order = query_scalar::<_,Uuid>(
+                "WITH ended AS (
+                    UPDATE run r SET status='cancelled',finished_at=clock_timestamp(),
+                           lease_owner=NULL,lease_expires_at=NULL,last_event_seq=r.last_event_seq+1
+                    FROM unnest($3::uuid[]) wanted(id)
+                    CROSS JOIN LATERAL (SELECT application_id,ctid AS tid FROM run
+                        WHERE (application_id,execution_root_id,id)=($1,$2,wanted.id) OFFSET 0) target
+                    WHERE (r.application_id,r.ctid)=(target.application_id,target.tid)
+                    RETURNING r.application_id,r.id,r.last_event_seq
+                ) INSERT INTO run_event(application_id,run_id,seq,type,payload)
+                  SELECT application_id,id,last_event_seq,'run.cancelled','{}' FROM ended RETURNING run_id")
+                .bind(f.id.0).bind(root).bind(ids.as_slice()).fetch_all(&mut *tx).await?;
+        assert_eq!(order, ids);
+        let events = query_as::<_, (String, Option<Uuid>)>(
+            "SELECT e.type,(e.payload->>'ownerNodeId')::uuid
+             FROM run r JOIN run_event e ON (e.application_id,e.run_id)=(r.application_id,r.id)
+             WHERE (r.application_id,r.id)=($1,$2) AND e.seq BETWEEN r.last_event_seq-3 AND r.last_event_seq
+             ORDER BY e.seq",
+        )
+                .bind(f.id.0).bind(root).fetch_all(&mut *tx).await?;
+        assert_eq!(events.len(), 4);
+        assert_eq!(events[3], ("run.cancelled".into(), None));
+        for id in ids {
+            assert!(events.contains(&("plan.cancelled".into(), Some(id))));
+        }
+        assert!(events.contains(&("plan.step.completed".into(), Some(root))));
+        tx.rollback().await?;
+    }
+    finish_owner(&f, child).await?;
+    drain(&f, owner).await?;
+    cleanup(&f, owner).await
 }

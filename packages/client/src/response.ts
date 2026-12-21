@@ -81,6 +81,25 @@ export async function readResult<T>(
   return result.data;
 }
 
+// Operator projections discard unrecognized fields, including nested ones.
+export async function readProjection<T>(
+  pending: Promise<Result<unknown>>,
+  schema: {
+    safeParse(input: unknown): { success: true; data: T } | { success: false };
+  },
+): Promise<T> {
+  const result = await pending;
+  const response = checkResult(result);
+  const parsed = schema.safeParse(result.data);
+  if (!parsed.success) {
+    throw new PatinaProtocolError(
+      response.status,
+      'The response does not match the protocol.',
+    );
+  }
+  return parsed.data;
+}
+
 export async function discardResult(
   pending: Promise<Result<unknown>>,
 ): Promise<void> {

@@ -117,6 +117,14 @@ mod tests {
             "GET",
             "/applications/{application_id}/catalog/{id}/versions/{version}",
         ),
+        (
+            "GET",
+            "/applications/{application_id}/executions/{root_id}/plans",
+        ),
+        (
+            "GET",
+            "/applications/{application_id}/executions/{root_id}/plans/{plan_id}",
+        ),
         ("PATCH", "/applications/{application_id}/gateway"),
         ("POST", "/applications/{application_id}/gateway/discover"),
         ("GET", "/applications/{application_id}/gateway/tools"),

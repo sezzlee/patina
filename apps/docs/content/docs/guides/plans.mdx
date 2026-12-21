@@ -1,0 +1,69 @@
+---
+title: Read an execution plan
+description: Find the owner, inspect revisions and check which tasks actually started.
+---
+
+A plan belongs to one agent run. Start with the run or workflow's `executionRootId`. One execution can contain several plans, including one for a workflow step, a team member or an independently authorized child. A child can change only its own plan. Inline delegates cannot own plans.
+
+## Enable planning for one agent
+
+Planning defaults to off. Deploy the API and workers with planning support before opting in. All live workers must advertise `planningVersion: 1`. On `root-ledger-v2`, enable `split` and `planning` on the selected profile revision. Allow the child digest in `callTargets` and its model in `callModels`. In the agent definition set `tools.planning` to `true` and list the permitted child selectors in `tools.children`.
+
+An eligible agent can answer without making a plan. It has three local tools.
+
+- `plan_read` returns the current revision, started stages, remaining work and limits. A stage ID selects a page of saved task details. Each page holds up to 8,192 UTF-8 bytes. The next byte offset is in `nextOffset`.
+- `plan_amend` takes `baseRevision`, `startedStages` and the full list of `remaining` stages. Revision zero creates the plan. An empty list clears future work.
+- `plan_start` takes the revision and next stage ID. It queues the whole stage and returns the group key and task indexes. The existing `children` tool waits for the group and reads answers. A repeated start returns the same group.
+
+The model sees current reservations and availability in `resources` and in appended resource observations. A stale revision, changed number of started stages, unavailable target or insufficient capacity leaves work unchanged. The model can read the current state again. Plan reads below are available even when no agent in the execution has a planning grant.
+
+## Find a plan and its revisions
+
+Use the application key and the original `Patina-Tenant` and `Patina-Actor` headers. All paths below are relative to `/v1/executions/{root_id}`. Applications have read access. Only the owner agent can amend the plan or start a stage.
+
+| GET path                                | TypeScript method on `actor`                | Result                                                             |
+| --------------------------------------- | ------------------------------------------- | ------------------------------------------------------------------ |
+| `/plans`                                | `listExecutionPlans(rootId, query)`         | Plan summaries in ascending ID order                               |
+| `/plans/{plan_id}`                      | `getExecutionPlan(rootId, planId)`          | Active revision, child attempts, pending question IDs and capacity |
+| `/plans/{plan_id}/revisions`            | `listPlanRevisions(rootId, planId, query)`  | Immutable revision summaries in ascending number order             |
+| `/plans/{plan_id}/revisions/{revision}` | `getPlanRevision(rootId, planId, revision)` | Effective stages and authored task text at that revision           |
+
+Both lists accept an optional `limit` from 1 to 100, default 25. Pass `nextAfter` as `after` to exclude the last item you read. Stop at `null`. The cursor is a plan UUID for plans and a nonnegative integer for revisions.
+
+```ts
+const page = await actor.listExecutionPlans(rootId);
+for (const { planId } of page.plans) {
+  const plan = await actor.getExecutionPlan(rootId, planId);
+  const first = await actor.getPlanRevision(rootId, planId, 1);
+  // Compare first.stages with plan.revision.stages inside your application.
+}
+```
+
+Treat task text as private application data. The operator's **Execution plans** section shows changes, child runs and capacity without sending task text to the panel.
+
+A malformed ID, cursor, limit or revision returns `400 invalid_request`. A missing or invalid key returns `401 unauthenticated`. A missing execution, plan or revision, a plan under a different root, or a different application, tenant or actor returns `404 not_found`.
+
+## Distinguish reserved work from admitted work
+
+The owner starts each stage explicitly. Patina queues all its tasks together and runs them as slots become available. Queue admission freezes the entire stage. An amendment replaces the remaining stages and cannot reuse retired IDs. Revision 1 creates the plan. The default allowance is six further amendments. A revision number is independent of the definition's `formatVersion`, the catalog target's version and the execution snapshot digest.
+
+A plan fits at most eight stages with up to eight tasks each. Task text is limited to 8,192 UTF-8 bytes per task and 32,768 bytes in total. Smaller [execution limits](/docs/guides/limits) still apply. Future work reserves direct children, descendants along the owner's ancestry and minimum model attempts and turns for the tasks and owner continuation. Check `progress.capacity` for consumed, reserved and available amounts at each node. Reservations guarantee neither simultaneous slots nor enough credit to finish.
+
+When the owner answers, unstarted stages appear in `abandonedStages` and release their reservations. Already admitted children drain before the answer is delivered. A closed plan can therefore still have running tasks. Use `progress.attempts` to check each child and `visibleRunId` to [answer a question](/docs/guides/inputs).
+
+## Follow events and handle uncertainty
+
+The [run stream](/docs/guides/resume-stream) of the visible owner carries `planId`, `ownerNodeId` and `revision`. A workflow step also mirrors events to its workflow with `runId` and `path`. Events omit task text and child output.
+
+| Event                              | Meaning                                                                                             |
+| ---------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `plan.created`, `plan.amended`     | An accepted revision. Amendments include affected task IDs and future task counts before and after. |
+| `plan.stage.started`               | A split group was admitted with the listed step IDs.                                                |
+| `plan.step.completed`              | A child ended with an outcome and a failure code when applicable.                                   |
+| `plan.completed`                   | The owner succeeded with all tasks complete.                                                        |
+| `plan.abandoned`, `plan.cancelled` | The final revision stopped with the indicated reason.                                               |
+| `plan.needs_attention`             | A task has an uncertain outcome. An operation ID is included when available.                        |
+
+Check `uncertainOperations` for source run and operation IDs. Verify the external effect before retrying. Cancellation, a later amendment or attention expiry cannot establish whether a write happened.
+
+Event expiry leaves plan reads intact. The revision history follows the owner run and is removed when that run is purged. An open execution or unresolved write can delay deletion. After a stream cursor expires, read the plan again.

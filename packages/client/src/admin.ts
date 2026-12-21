@@ -21,6 +21,7 @@ import { PatinaProtocolError } from './errors.js';
 import { readServerSentData } from './server-sent-events.js';
 import {
   discardResult,
+  readProjection,
   readResult,
   requestOptions,
   type RequestOptions,
@@ -295,6 +296,42 @@ export function createPatinaAdminClient({
     revokeProviderKey(name: string, options?: RequestOptions) {
       return discardResult(
         sdk.revokeProviderKey({ ...opts(options), path: providerPath(name) }),
+      );
+    },
+    listExecutionPlans(
+      applicationId: string,
+      rootId: string,
+      query: NonNullable<wire.ListAdminExecutionPlansData['query']> = {},
+      options?: RequestOptions,
+    ) {
+      return readProjection(
+        sdk.listAdminExecutionPlans({
+          ...opts(options),
+          path: wire.zListAdminExecutionPlansPath.parse({
+            application_id: applicationId,
+            root_id: rootId,
+          }),
+          query: wire.zListAdminExecutionPlansQuery.parse(query),
+        }),
+        wire.zExecutionPlans,
+      );
+    },
+    getExecutionPlan(
+      applicationId: string,
+      rootId: string,
+      planId: string,
+      options?: RequestOptions,
+    ) {
+      return readProjection(
+        sdk.getAdminExecutionPlan({
+          ...opts(options),
+          path: wire.zGetAdminExecutionPlanPath.parse({
+            application_id: applicationId,
+            root_id: rootId,
+            plan_id: planId,
+          }),
+        }),
+        wire.zAdminExecutionPlan,
       );
     },
     getExecutionTree(

@@ -1,6 +1,9 @@
 import {
   runIdSchema,
   zGetAdminExecutionTreePath,
+  zListAdminExecutionPlansPath,
+  zListAdminExecutionPlansQuery,
+  zGetAdminExecutionPlanPath,
   zRunStatus,
   zPendingInput,
   zQuestionAnswer,
@@ -117,4 +120,25 @@ export const cancelRun = createServerFn({ method: 'POST' })
   .handler(async ({ data }) => {
     const { changeAdmin } = await import('../server/admin.server');
     return changeAdmin((admin) => admin.cancelRun(data.runId));
+  });
+
+export const listExecutionPlans = createServerFn()
+  .validator(
+    zListAdminExecutionPlansPath.extend(zListAdminExecutionPlansQuery.shape),
+  )
+  .handler(async ({ data }) => {
+    const { readAdmin } = await import('../server/admin.server');
+    const { application_id, root_id, ...query } = data;
+    return readAdmin((admin) =>
+      admin.listExecutionPlans(application_id, root_id, query),
+    );
+  });
+
+export const getExecutionPlan = createServerFn()
+  .validator(zGetAdminExecutionPlanPath)
+  .handler(async ({ data }) => {
+    const { readAdmin } = await import('../server/admin.server');
+    return readAdmin((admin) =>
+      admin.getExecutionPlan(data.application_id, data.root_id, data.plan_id),
+    );
   });

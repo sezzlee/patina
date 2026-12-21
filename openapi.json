@@ -1388,6 +1388,598 @@
         ]
       }
     },
+    "/v1/executions/{root_id}/plans": {
+      "get": {
+        "operationId": "listExecutionPlans",
+        "parameters": [
+          {
+            "name": "Patina-Tenant",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+            }
+          },
+          {
+            "name": "Patina-Actor",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+            }
+          },
+          {
+            "name": "root_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/RunId"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/RunId"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 25,
+              "maximum": 100,
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Plans in ascending ID order.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExecutionPlans"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid route parameters, scope headers or request.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The execution, plan or revision was not found.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "applicationKey": []
+          }
+        ]
+      }
+    },
+    "/v1/executions/{root_id}/plans/{plan_id}": {
+      "get": {
+        "operationId": "getExecutionPlan",
+        "parameters": [
+          {
+            "name": "Patina-Tenant",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+            }
+          },
+          {
+            "name": "Patina-Actor",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+            }
+          },
+          {
+            "name": "root_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/RunId"
+            }
+          },
+          {
+            "name": "plan_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/RunId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Active revision, attempts and capacity.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExecutionPlan"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid route parameters, scope headers or request.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The execution, plan or revision was not found.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "applicationKey": []
+          }
+        ]
+      }
+    },
+    "/v1/executions/{root_id}/plans/{plan_id}/revisions": {
+      "get": {
+        "operationId": "listPlanRevisions",
+        "parameters": [
+          {
+            "name": "Patina-Tenant",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+            }
+          },
+          {
+            "name": "Patina-Actor",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+            }
+          },
+          {
+            "name": "root_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/RunId"
+            }
+          },
+          {
+            "name": "plan_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/RunId"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 25,
+              "maximum": 100,
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Revisions in ascending number order.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanRevisions"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid route parameters, scope headers or request.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The execution, plan or revision was not found.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "applicationKey": []
+          }
+        ]
+      }
+    },
+    "/v1/executions/{root_id}/plans/{plan_id}/revisions/{revision}": {
+      "get": {
+        "operationId": "getPlanRevision",
+        "parameters": [
+          {
+            "name": "Patina-Tenant",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+            }
+          },
+          {
+            "name": "Patina-Actor",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+            }
+          },
+          {
+            "name": "root_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/RunId"
+            }
+          },
+          {
+            "name": "plan_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/RunId"
+            }
+          },
+          {
+            "name": "revision",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Immutable definition including authored task text.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanRevision"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid route parameters, scope headers or request.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The execution, plan or revision was not found.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "applicationKey": []
+          }
+        ]
+      }
+    },
     "/v1/executions/{root_id}/resources": {
       "get": {
         "operationId": "getExecutionResources",
@@ -11473,6 +12065,276 @@
         "oneOf": [
           {
             "type": "object",
+            "required": ["planId", "ownerNodeId", "revision", "type"],
+            "properties": {
+              "ownerNodeId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "planId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "revision": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "type": {
+                "type": "string",
+                "enum": ["plan.created"]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "planId",
+              "ownerNodeId",
+              "revision",
+              "previousRevision",
+              "affectedStepIds",
+              "reservedBefore",
+              "reservedAfter",
+              "type"
+            ],
+            "properties": {
+              "affectedStepIds": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "ownerNodeId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "planId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "previousRevision": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "reservedAfter": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "reservedBefore": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "revision": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "type": {
+                "type": "string",
+                "enum": ["plan.amended"]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "planId",
+              "ownerNodeId",
+              "revision",
+              "stageId",
+              "groupId",
+              "stepIds",
+              "type"
+            ],
+            "properties": {
+              "groupId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "ownerNodeId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "planId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "revision": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "stageId": {
+                "type": "string"
+              },
+              "stepIds": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "type": {
+                "type": "string",
+                "enum": ["plan.stage.started"]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "planId",
+              "ownerNodeId",
+              "revision",
+              "stepId",
+              "outcome",
+              "type"
+            ],
+            "properties": {
+              "failureCode": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/FailureCode"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "outcome": {
+                "$ref": "#/components/schemas/RunStatus"
+              },
+              "ownerNodeId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "planId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "revision": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "stepId": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": ["plan.step.completed"]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "planId",
+              "ownerNodeId",
+              "revision",
+              "lastSuccessfulRevision",
+              "type"
+            ],
+            "properties": {
+              "lastSuccessfulRevision": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "ownerNodeId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "planId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "revision": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "type": {
+                "type": "string",
+                "enum": ["plan.completed"]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["planId", "ownerNodeId", "revision", "reason", "type"],
+            "properties": {
+              "ownerNodeId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "planId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "revision": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "type": {
+                "type": "string",
+                "enum": ["plan.abandoned"]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["planId", "ownerNodeId", "revision", "reason", "type"],
+            "properties": {
+              "ownerNodeId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "planId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "revision": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "type": {
+                "type": "string",
+                "enum": ["plan.cancelled"]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["planId", "ownerNodeId", "revision", "stepId", "type"],
+            "properties": {
+              "operationId": {
+                "type": ["string", "null"],
+                "format": "uuid"
+              },
+              "ownerNodeId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "planId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "revision": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "stepId": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": ["plan.needs_attention"]
+              }
+            }
+          },
+          {
+            "type": "object",
             "required": ["kind", "action", "step", "type"],
             "properties": {
               "action": {
@@ -12006,6 +12868,37 @@
           "consumed": {
             "type": "integer",
             "format": "int64"
+          }
+        }
+      },
+      "ExecutionPlan": {
+        "type": "object",
+        "required": ["summary", "revision", "progress"],
+        "properties": {
+          "progress": {
+            "$ref": "#/components/schemas/PlanProgress"
+          },
+          "revision": {
+            "$ref": "#/components/schemas/PlanRevision"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/PlanSummary"
+          }
+        }
+      },
+      "ExecutionPlans": {
+        "type": "object",
+        "required": ["plans", "nextAfter"],
+        "properties": {
+          "nextAfter": {
+            "type": ["string", "null"],
+            "format": "uuid"
+          },
+          "plans": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PlanSummary"
+            }
           }
         }
       },
@@ -13348,6 +14241,112 @@
         },
         "additionalProperties": false
       },
+      "PlanAttempt": {
+        "type": "object",
+        "required": [
+          "stageId",
+          "stepId",
+          "logicalWorkId",
+          "startedRevision",
+          "groupId",
+          "ordinal",
+          "childNodeId",
+          "status",
+          "failureCode",
+          "pendingInputIds",
+          "uncertainOperations"
+        ],
+        "properties": {
+          "childNodeId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "failureCode": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/FailureCode"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "groupId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "logicalWorkId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "ordinal": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "pendingInputIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "stageId": {
+            "type": "string"
+          },
+          "startedRevision": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "status": {
+            "$ref": "#/components/schemas/RunStatus"
+          },
+          "stepId": {
+            "type": "string"
+          },
+          "uncertainOperations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PlanSource"
+            }
+          }
+        }
+      },
+      "PlanBalance": {
+        "type": "object",
+        "required": [
+          "nodeId",
+          "dimension",
+          "ceiling",
+          "consumed",
+          "reserved",
+          "available"
+        ],
+        "properties": {
+          "available": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "ceiling": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "consumed": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "dimension": {
+            "$ref": "#/components/schemas/PlanDimension"
+          },
+          "nodeId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "reserved": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
       "PlanBound": {
         "oneOf": [
           {
@@ -13359,6 +14358,16 @@
           }
         ],
         "description": "Counts outside the safe JavaScript integer range use decimal strings."
+      },
+      "PlanDimension": {
+        "type": "string",
+        "enum": [
+          "children",
+          "descendants",
+          "amendments",
+          "model_attempts",
+          "model_turns"
+        ]
       },
       "PlanLimitExceeded": {
         "type": "object",
@@ -13385,6 +14394,237 @@
           "path": {
             "type": "string",
             "description": "JSON Pointer relative to the resolved workflow definition."
+          }
+        }
+      },
+      "PlanProgress": {
+        "type": "object",
+        "required": ["lineage", "attempts", "capacity", "reservedModelCalls"],
+        "properties": {
+          "attempts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PlanAttempt"
+            }
+          },
+          "capacity": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PlanBalance"
+            }
+          },
+          "lineage": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "reservedModelCalls": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "PlanRevision": {
+        "type": "object",
+        "required": ["summary", "stages"],
+        "properties": {
+          "stages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PlanStage"
+            }
+          },
+          "summary": {
+            "$ref": "#/components/schemas/PlanRevisionSummary"
+          }
+        }
+      },
+      "PlanRevisionSummary": {
+        "type": "object",
+        "required": [
+          "planId",
+          "revision",
+          "baseRevision",
+          "formatVersion",
+          "digest",
+          "snapshotId",
+          "snapshotDigest",
+          "createdAt"
+        ],
+        "properties": {
+          "baseRevision": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "digest": {
+            "type": "string"
+          },
+          "formatVersion": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "planId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "snapshotDigest": {
+            "type": ["string", "null"]
+          },
+          "snapshotId": {
+            "type": ["string", "null"],
+            "format": "uuid"
+          }
+        }
+      },
+      "PlanRevisions": {
+        "type": "object",
+        "required": ["revisions", "nextAfter"],
+        "properties": {
+          "nextAfter": {
+            "type": ["integer", "null"],
+            "format": "int64"
+          },
+          "revisions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PlanRevisionSummary"
+            }
+          }
+        }
+      },
+      "PlanSource": {
+        "type": "object",
+        "required": ["operationId", "sourceRunId"],
+        "properties": {
+          "operationId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "sourceRunId": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "PlanStage": {
+        "type": "object",
+        "required": ["id", "tasks"],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "tasks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PlanTask"
+            }
+          }
+        }
+      },
+      "PlanState": {
+        "type": "string",
+        "enum": ["open", "closed"]
+      },
+      "PlanSummary": {
+        "type": "object",
+        "required": [
+          "rootId",
+          "planId",
+          "ownerNodeId",
+          "visibleRunId",
+          "activeRevision",
+          "state",
+          "createdAt",
+          "closedAt",
+          "startedStages",
+          "abandonedStages"
+        ],
+        "properties": {
+          "abandonedStages": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "activeRevision": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "closedAt": {
+            "type": ["string", "null"]
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "ownerNodeId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "planId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "rootId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "startedStages": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "state": {
+            "$ref": "#/components/schemas/PlanState"
+          },
+          "visibleRunId": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "PlanTarget": {
+        "type": "object",
+        "required": ["id", "version"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "version": {
+            "$ref": "#/components/schemas/PositiveInt"
+          }
+        }
+      },
+      "PlanTask": {
+        "type": "object",
+        "required": ["id", "agent", "target", "task"],
+        "properties": {
+          "agent": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "target": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PlanTarget"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "task": {
+            "type": "string"
           }
         }
       },
@@ -14334,6 +15574,30 @@
       "RunEvent": {
         "oneOf": [
           {
+            "$ref": "#/components/schemas/RunEventPlanCreated"
+          },
+          {
+            "$ref": "#/components/schemas/RunEventPlanAmended"
+          },
+          {
+            "$ref": "#/components/schemas/RunEventPlanStageStarted"
+          },
+          {
+            "$ref": "#/components/schemas/RunEventPlanStepCompleted"
+          },
+          {
+            "$ref": "#/components/schemas/RunEventPlanCompleted"
+          },
+          {
+            "$ref": "#/components/schemas/RunEventPlanAbandoned"
+          },
+          {
+            "$ref": "#/components/schemas/RunEventPlanCancelled"
+          },
+          {
+            "$ref": "#/components/schemas/RunEventPlanNeedsAttention"
+          },
+          {
             "$ref": "#/components/schemas/RunEventAnomalyDetected"
           },
           {
@@ -14417,6 +15681,14 @@
             "mcp.progress": "#/components/schemas/RunEventMcpProgress",
             "message.applied": "#/components/schemas/RunEventMessageApplied",
             "message.queued": "#/components/schemas/RunEventMessageQueued",
+            "plan.abandoned": "#/components/schemas/RunEventPlanAbandoned",
+            "plan.amended": "#/components/schemas/RunEventPlanAmended",
+            "plan.cancelled": "#/components/schemas/RunEventPlanCancelled",
+            "plan.completed": "#/components/schemas/RunEventPlanCompleted",
+            "plan.created": "#/components/schemas/RunEventPlanCreated",
+            "plan.needs_attention": "#/components/schemas/RunEventPlanNeedsAttention",
+            "plan.stage.started": "#/components/schemas/RunEventPlanStageStarted",
+            "plan.step.completed": "#/components/schemas/RunEventPlanStepCompleted",
             "problem.reported": "#/components/schemas/RunEventProblemReported",
             "run.cancelled": "#/components/schemas/RunEventRunCancelled",
             "run.failed": "#/components/schemas/RunEventRunFailed",
@@ -14847,6 +16119,475 @@
           "type": {
             "type": "string",
             "enum": ["message.queued"]
+          },
+          "v": {
+            "type": "integer",
+            "format": "int32",
+            "maximum": 1,
+            "minimum": 1
+          }
+        }
+      },
+      "RunEventPlanAbandoned": {
+        "type": "object",
+        "required": [
+          "planId",
+          "ownerNodeId",
+          "revision",
+          "reason",
+          "type",
+          "v",
+          "runId",
+          "seq",
+          "at"
+        ],
+        "properties": {
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "ownerNodeId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "planId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "runId": {
+            "$ref": "#/components/schemas/RunId"
+          },
+          "seq": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1
+          },
+          "type": {
+            "type": "string",
+            "enum": ["plan.abandoned"]
+          },
+          "v": {
+            "type": "integer",
+            "format": "int32",
+            "maximum": 1,
+            "minimum": 1
+          }
+        }
+      },
+      "RunEventPlanAmended": {
+        "type": "object",
+        "required": [
+          "planId",
+          "ownerNodeId",
+          "revision",
+          "previousRevision",
+          "affectedStepIds",
+          "reservedBefore",
+          "reservedAfter",
+          "type",
+          "v",
+          "runId",
+          "seq",
+          "at"
+        ],
+        "properties": {
+          "affectedStepIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "ownerNodeId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "planId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "previousRevision": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "reservedAfter": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "reservedBefore": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "runId": {
+            "$ref": "#/components/schemas/RunId"
+          },
+          "seq": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1
+          },
+          "type": {
+            "type": "string",
+            "enum": ["plan.amended"]
+          },
+          "v": {
+            "type": "integer",
+            "format": "int32",
+            "maximum": 1,
+            "minimum": 1
+          }
+        }
+      },
+      "RunEventPlanCancelled": {
+        "type": "object",
+        "required": [
+          "planId",
+          "ownerNodeId",
+          "revision",
+          "reason",
+          "type",
+          "v",
+          "runId",
+          "seq",
+          "at"
+        ],
+        "properties": {
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "ownerNodeId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "planId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "runId": {
+            "$ref": "#/components/schemas/RunId"
+          },
+          "seq": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1
+          },
+          "type": {
+            "type": "string",
+            "enum": ["plan.cancelled"]
+          },
+          "v": {
+            "type": "integer",
+            "format": "int32",
+            "maximum": 1,
+            "minimum": 1
+          }
+        }
+      },
+      "RunEventPlanCompleted": {
+        "type": "object",
+        "required": [
+          "planId",
+          "ownerNodeId",
+          "revision",
+          "lastSuccessfulRevision",
+          "type",
+          "v",
+          "runId",
+          "seq",
+          "at"
+        ],
+        "properties": {
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "lastSuccessfulRevision": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "ownerNodeId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "planId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "runId": {
+            "$ref": "#/components/schemas/RunId"
+          },
+          "seq": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1
+          },
+          "type": {
+            "type": "string",
+            "enum": ["plan.completed"]
+          },
+          "v": {
+            "type": "integer",
+            "format": "int32",
+            "maximum": 1,
+            "minimum": 1
+          }
+        }
+      },
+      "RunEventPlanCreated": {
+        "type": "object",
+        "required": [
+          "planId",
+          "ownerNodeId",
+          "revision",
+          "type",
+          "v",
+          "runId",
+          "seq",
+          "at"
+        ],
+        "properties": {
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "ownerNodeId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "planId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "runId": {
+            "$ref": "#/components/schemas/RunId"
+          },
+          "seq": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1
+          },
+          "type": {
+            "type": "string",
+            "enum": ["plan.created"]
+          },
+          "v": {
+            "type": "integer",
+            "format": "int32",
+            "maximum": 1,
+            "minimum": 1
+          }
+        }
+      },
+      "RunEventPlanNeedsAttention": {
+        "type": "object",
+        "required": [
+          "planId",
+          "ownerNodeId",
+          "revision",
+          "stepId",
+          "type",
+          "v",
+          "runId",
+          "seq",
+          "at"
+        ],
+        "properties": {
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "operationId": {
+            "type": ["string", "null"],
+            "format": "uuid"
+          },
+          "ownerNodeId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "planId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "runId": {
+            "$ref": "#/components/schemas/RunId"
+          },
+          "seq": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1
+          },
+          "stepId": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["plan.needs_attention"]
+          },
+          "v": {
+            "type": "integer",
+            "format": "int32",
+            "maximum": 1,
+            "minimum": 1
+          }
+        }
+      },
+      "RunEventPlanStageStarted": {
+        "type": "object",
+        "required": [
+          "planId",
+          "ownerNodeId",
+          "revision",
+          "stageId",
+          "groupId",
+          "stepIds",
+          "type",
+          "v",
+          "runId",
+          "seq",
+          "at"
+        ],
+        "properties": {
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "groupId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "ownerNodeId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "planId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "runId": {
+            "$ref": "#/components/schemas/RunId"
+          },
+          "seq": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1
+          },
+          "stageId": {
+            "type": "string"
+          },
+          "stepIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "type": {
+            "type": "string",
+            "enum": ["plan.stage.started"]
+          },
+          "v": {
+            "type": "integer",
+            "format": "int32",
+            "maximum": 1,
+            "minimum": 1
+          }
+        }
+      },
+      "RunEventPlanStepCompleted": {
+        "type": "object",
+        "required": [
+          "planId",
+          "ownerNodeId",
+          "revision",
+          "stepId",
+          "outcome",
+          "type",
+          "v",
+          "runId",
+          "seq",
+          "at"
+        ],
+        "properties": {
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "failureCode": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/FailureCode"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/RunStatus"
+          },
+          "ownerNodeId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "planId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "runId": {
+            "$ref": "#/components/schemas/RunId"
+          },
+          "seq": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1
+          },
+          "stepId": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["plan.step.completed"]
           },
           "v": {
             "type": "integer",
@@ -17871,6 +19612,363 @@
       },
       "WorkflowEventBody": {
         "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "path",
+              "runId",
+              "planId",
+              "ownerNodeId",
+              "revision",
+              "type"
+            ],
+            "properties": {
+              "ownerNodeId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "path": {
+                "type": "string"
+              },
+              "planId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "revision": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "runId": {
+                "$ref": "#/components/schemas/RunId"
+              },
+              "type": {
+                "type": "string",
+                "enum": ["plan.created"]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "path",
+              "runId",
+              "planId",
+              "ownerNodeId",
+              "revision",
+              "previousRevision",
+              "affectedStepIds",
+              "reservedBefore",
+              "reservedAfter",
+              "type"
+            ],
+            "properties": {
+              "affectedStepIds": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "ownerNodeId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "path": {
+                "type": "string"
+              },
+              "planId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "previousRevision": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "reservedAfter": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "reservedBefore": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "revision": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "runId": {
+                "$ref": "#/components/schemas/RunId"
+              },
+              "type": {
+                "type": "string",
+                "enum": ["plan.amended"]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "path",
+              "runId",
+              "planId",
+              "ownerNodeId",
+              "revision",
+              "stageId",
+              "groupId",
+              "stepIds",
+              "type"
+            ],
+            "properties": {
+              "groupId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "ownerNodeId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "path": {
+                "type": "string"
+              },
+              "planId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "revision": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "runId": {
+                "$ref": "#/components/schemas/RunId"
+              },
+              "stageId": {
+                "type": "string"
+              },
+              "stepIds": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "type": {
+                "type": "string",
+                "enum": ["plan.stage.started"]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "path",
+              "runId",
+              "planId",
+              "ownerNodeId",
+              "revision",
+              "stepId",
+              "outcome",
+              "type"
+            ],
+            "properties": {
+              "failureCode": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/FailureCode"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "outcome": {
+                "$ref": "#/components/schemas/RunStatus"
+              },
+              "ownerNodeId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "path": {
+                "type": "string"
+              },
+              "planId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "revision": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "runId": {
+                "$ref": "#/components/schemas/RunId"
+              },
+              "stepId": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": ["plan.step.completed"]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "path",
+              "runId",
+              "planId",
+              "ownerNodeId",
+              "revision",
+              "lastSuccessfulRevision",
+              "type"
+            ],
+            "properties": {
+              "lastSuccessfulRevision": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "ownerNodeId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "path": {
+                "type": "string"
+              },
+              "planId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "revision": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "runId": {
+                "$ref": "#/components/schemas/RunId"
+              },
+              "type": {
+                "type": "string",
+                "enum": ["plan.completed"]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "path",
+              "runId",
+              "planId",
+              "ownerNodeId",
+              "revision",
+              "reason",
+              "type"
+            ],
+            "properties": {
+              "ownerNodeId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "path": {
+                "type": "string"
+              },
+              "planId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "revision": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "runId": {
+                "$ref": "#/components/schemas/RunId"
+              },
+              "type": {
+                "type": "string",
+                "enum": ["plan.abandoned"]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "path",
+              "runId",
+              "planId",
+              "ownerNodeId",
+              "revision",
+              "reason",
+              "type"
+            ],
+            "properties": {
+              "ownerNodeId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "path": {
+                "type": "string"
+              },
+              "planId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "revision": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "runId": {
+                "$ref": "#/components/schemas/RunId"
+              },
+              "type": {
+                "type": "string",
+                "enum": ["plan.cancelled"]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "path",
+              "runId",
+              "planId",
+              "ownerNodeId",
+              "revision",
+              "stepId",
+              "type"
+            ],
+            "properties": {
+              "operationId": {
+                "type": ["string", "null"],
+                "format": "uuid"
+              },
+              "ownerNodeId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "path": {
+                "type": "string"
+              },
+              "planId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "revision": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "runId": {
+                "$ref": "#/components/schemas/RunId"
+              },
+              "stepId": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": ["plan.needs_attention"]
+              }
+            }
+          },
           {
             "type": "object",
             "required": [

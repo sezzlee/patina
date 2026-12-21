@@ -240,8 +240,11 @@ class ChildPin(Schema):
 
 class LiveComparison(Manifest):
     version: Literal[2]
+    planning: bool = Field(default=False, exclude_if=lambda v: not v)
     child: ChildPin | None = Field(default=None, exclude_if=lambda v: v is None)
-    mechanism: Literal["answer_bytes", "tool_calls", "model_calls", "child_runs"]
+    mechanism: Literal[
+        "answer_bytes", "tool_calls", "model_calls", "child_runs", "plans_created"
+    ]
     profile: str
     deployment: str
     order_seed: int
@@ -255,6 +258,10 @@ class LiveComparison(Manifest):
         if self.condition != "baseline":
             raise ValueError("declare live conditions on each arm")
         left, right = self.arms
+        if self.planning and self.child is None:
+            raise ValueError("planning requires a shared catalog pin")
+        if self.mechanism == "plans_created" and not self.planning:
+            raise ValueError("plans_created requires planning opt-in")
         if self.mechanism == "child_runs" and self.child is None:
             raise ValueError("child_runs requires a shared catalog pin")
         if self.child and any(

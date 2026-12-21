@@ -78,6 +78,10 @@ pub struct PlanCapacity {
     pub reserved_model_calls: i64,
     pub reserved_for_node: i64,
     pub amendments_remaining: Option<i64>,
+    pub revision: i64,
+    pub started_stages: i64,
+    pub reserved_children: i64,
+    pub reserved_stages: i64,
 }
 
 /// Remaining work in this view is net of all holds. The node can also
@@ -170,14 +174,16 @@ async fn read(
     let slots = root.slots(&mut tx, &path, None, clock.now).await?;
     let mut view = v.render(&clock, &path, current, root.id, allocations, slots);
     let capacity = if current.funding.shared {
-        root.work_capacity(&mut tx, &path, &mut view, include_capacity)
+        let net_of_reservations =
+            include_capacity || (fence.is_none() && current.requires_planning == Some(true));
+        root.work_capacity(&mut tx, &path, &mut view, net_of_reservations)
             .await?
     } else {
         None
     };
     // A standalone caller can have workflow pins without needing a nested
     // fleet. This is capacity only. The worker checks the actual catalog.
-    let workflow = if let Some(plan) = &capacity {
+    let workflow = if include_capacity && let Some(plan) = &capacity {
         let work = &view.resources.work;
         Some(
             crate::workflows::calls::capacity(&mut tx, root.app, node, work, &plan.counters)
@@ -236,13 +242,18 @@ impl Root {
         work: &mut ResourceWork,
     ) -> Result<PlanCapacity, StoreError> {
         let counters = self.capacity(conn, path, None).await?;
-        let (max_queued_width, reserved_model_calls, reserved_for_node, amendments_remaining) =
-            query_as::<_, (i16, i64, i64, Option<i64>)>(
-                "SELECT coalesce(max(tasks),0::smallint),plan_model_reserved($1,$2),
+        let (max_queued_width, reserved_model_calls, reserved_for_node, amendments_remaining,
+             revision,started_stages,reserved_children,reserved_stages) =
+            query_as::<_, (i16,i64,i64,Option<i64>,i64,i64,i64,i64)>(
+                "SELECT coalesce(max(r.tasks),0::smallint),plan_model_reserved($1,$2),
                   (SELECT count(*) FROM execution_plan_call WHERE (application_id,root_id,node_id)=($1,$2,$3)),
-                  (SELECT amendment_limit::bigint-(active_revision-1) FROM execution_plan
-                   WHERE (application_id,root_id,owner_node_id)=($1,$2,$3) AND state='open')
-                 FROM execution_plan_reservation WHERE (application_id,root_id,lineage[1])=($1,$2,$3)",
+                  p.amendment_limit::bigint-(p.active_revision-1),coalesce(p.active_revision,0),
+                  (SELECT count(*) FROM execution_plan_stage s WHERE (s.application_id,s.root_id,s.plan_id)=($1,$2,p.id)),
+                  coalesce(sum(r.tasks),0),count(r.tasks)
+                 FROM (SELECT 1) seed LEFT JOIN execution_plan p
+                   ON (p.application_id,p.root_id,p.owner_node_id)=($1,$2,$3) AND p.state='open'
+                 LEFT JOIN execution_plan_reservation r ON (r.application_id,r.root_id,r.plan_id)=($1,$2,p.id)
+                 GROUP BY p.id,p.amendment_limit,p.active_revision",
             ).bind(self.app).bind(self.id).bind(path[0].id).fetch_one(conn).await?;
         let available = |dimension| {
             counters
@@ -272,6 +283,10 @@ impl Root {
             reserved_model_calls,
             reserved_for_node,
             amendments_remaining,
+            revision,
+            started_stages,
+            reserved_children,
+            reserved_stages,
         })
     }
 }
@@ -450,19 +465,22 @@ pub async fn evidence(
     app: ApplicationId,
     node: Uuid,
 ) -> Result<Option<patina_contracts::admin::AuthorityEvidence>, StoreError> {
-    let row:Option<(i16,String,String,Vec<Uuid>)>=query_as("WITH RECURSIVE path AS (
+    let row:Option<(i16,String,String,bool,Vec<Uuid>)>=query_as("WITH RECURSIVE path AS (
         SELECT root_id,id,parent_id,depth FROM execution_node WHERE application_id=$1 AND id=$2 AND run_id=id
         UNION ALL
         SELECT n.root_id,n.id,n.parent_id,n.depth FROM execution_node n JOIN path p ON (n.application_id,n.root_id,n.id)=($1,p.root_id,p.parent_id)
-    ) SELECT format_version,model,model_source,ARRAY(SELECT id FROM path WHERE id<>$2 ORDER BY depth DESC)
+    ) SELECT format_version,model,model_source,coalesce(effective#>'{permissions,rights}' ? 'amend_own_plan',false),ARRAY(SELECT id FROM path WHERE id<>$2 ORDER BY depth DESC)
       FROM execution_authority WHERE application_id=$1 AND node_id=$2 AND root_id=(SELECT root_id FROM path WHERE id=$2)")
       .bind(app.0).bind(node).fetch_optional(pool).await?;
-    Ok(row.map(|(format_version, model, model_source, ancestors)| {
-        patina_contracts::admin::AuthorityEvidence {
-            format_version,
-            model,
-            model_source,
-            ancestors,
-        }
-    }))
+    Ok(row.map(
+        |(format_version, model, model_source, amend_own_plan, ancestors)| {
+            patina_contracts::admin::AuthorityEvidence {
+                format_version,
+                model,
+                model_source,
+                amend_own_plan,
+                ancestors,
+            }
+        },
+    ))
 }

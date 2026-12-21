@@ -836,6 +836,72 @@ export function createPatinaClient({
             wire.zExecutionResources,
           );
         },
+        listExecutionPlans(
+          rootId: string,
+          query: NonNullable<wire.ListExecutionPlansData['query']> = {},
+          options?: RequestOptions,
+        ) {
+          return readResult(
+            sdk.listExecutionPlans({
+              ...scoped(options),
+              path: wire.zListExecutionPlansPath.parse({ root_id: rootId }),
+              query: wire.zListExecutionPlansQuery.parse(query),
+            }),
+            wire.zExecutionPlans,
+          );
+        },
+        getExecutionPlan(
+          rootId: string,
+          planId: string,
+          options?: RequestOptions,
+        ) {
+          return readResult(
+            sdk.getExecutionPlan({
+              ...scoped(options),
+              path: wire.zGetExecutionPlanPath.parse({
+                root_id: rootId,
+                plan_id: planId,
+              }),
+            }),
+            wire.zExecutionPlan,
+          );
+        },
+        listPlanRevisions(
+          rootId: string,
+          planId: string,
+          query: NonNullable<wire.ListPlanRevisionsData['query']> = {},
+          options?: RequestOptions,
+        ) {
+          return readResult(
+            sdk.listPlanRevisions({
+              ...scoped(options),
+              path: wire.zListPlanRevisionsPath.parse({
+                root_id: rootId,
+                plan_id: planId,
+              }),
+              query: wire.zListPlanRevisionsQuery.parse(query),
+            }),
+            wire.zPlanRevisions,
+          );
+        },
+        getPlanRevision(
+          rootId: string,
+          planId: string,
+          revision: number,
+          options?: RequestOptions,
+        ) {
+          return readResult(
+            sdk.getPlanRevision({
+              ...scoped(options),
+              path: wire.zGetPlanRevisionPath.parse({
+                root_id: rootId,
+                plan_id: planId,
+                revision,
+              }),
+            }),
+            wire.zPlanRevision,
+          );
+        },
         getExecutionTree(id: string, options?: RequestOptions) {
           return readResult(
             sdk.getExecutionTree({

@@ -140,7 +140,18 @@ impl<D: Dispatcher> ToolTurn<'_, D> {
         }
         let input = Value::Object(params.arguments.clone().unwrap_or_default());
         if !definition.accepts(&input) {
-            return Err("Invalid tool input.");
+            return Err(
+                if matches!(
+                    name,
+                    patina_tools::plans::READ
+                        | patina_tools::plans::AMEND
+                        | patina_tools::plans::START
+                ) {
+                    r#"{"status":"rejected","code":"invalid_plan","field":"input","reason":"Invalid fields or limits."}"#
+                } else {
+                    "Invalid tool input."
+                },
+            );
         }
         let (definition, input) = if name == CALL {
             if let Some(saved) = parked
@@ -189,6 +200,9 @@ impl<D: Dispatcher> ToolTurn<'_, D> {
                 | patina_tools::ask_user::NAME
                 | patina_tools::team::NAME
                 | patina_tools::children::NAME
+                | patina_tools::plans::AMEND
+                | patina_tools::plans::READ
+                | patina_tools::plans::START
         ) || matches!(
             invocation.definition.remote().map(|t| &t.source),
             Some(Source::Workflow { .. })
@@ -789,8 +803,7 @@ impl AgentRun<'_> {
                             &self.run.execution_policy_version,
                         ) =>
                 {
-                    let text = serde_json::to_string(&self.ledger_resources().await?)
-                        .map_err(|_| RunError::Store)?;
+                    let text = Box::pin(self.resource_result()).await?;
                     if text.len() > invocation.output_limit {
                         ResultView::rejected("Resource details exceed the available context.")
                     } else {
@@ -798,6 +811,24 @@ impl AgentRun<'_> {
                             text, None,
                         )))
                     }
+                }
+                Ok(invocation)
+                    if matches!(
+                        name,
+                        patina_tools::plans::READ
+                            | patina_tools::plans::AMEND
+                            | patina_tools::plans::START
+                    ) =>
+                {
+                    view(
+                        Box::pin(self.plan_tool(
+                            name,
+                            invocation.call_id,
+                            &invocation.input,
+                            invocation.output_limit,
+                        ))
+                        .await?,
+                    )
                 }
                 Ok(invocation) if name == patina_tools::children::NAME => {
                     match Box::pin(self.children(&invocation)).await? {

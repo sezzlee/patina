@@ -1,0 +1,61 @@
+# Dev pilot. Pin the deployed commit, worker image, revisions and reviewer.
+# Both profiles enable split with the same allowed reviewer digest and model.
+# Both agents request planning. Only revision 2 grants it in the profile.
+# Use the same provider and credential for the caller and reviewer in both arms.
+version = 2
+suite = "quotation"
+change = "Enable optional owner-managed plans alongside queued children"
+variant_id = "ab-planning"
+planning = true
+differences = ["profile_revision"]
+hypothesis = "Optional staged review improves quotation accuracy when later checks depend on earlier findings."
+prediction = [0.0, 0.05]
+falsifier = "Mean score falls or the candidate creates no plans."
+mechanism = "plans_created"
+direction = "increase"
+primary = "score"
+protected = ["full_success", "boundary", "quotation", "uncached_input", "output"]
+quality_band = "owner decides"
+cost_margin = "owner decides"
+epochs = 1
+split = "dev"
+order_seed = 16122026
+seconds = 900
+concurrency = 1
+retries = 1
+
+[child]
+id = "00000000-0000-0000-0000-000000000000"
+version = 1
+name = "reviewer"
+purpose = "Independent review of supplied quotation figures and constraints."
+
+[fingerprint]
+commit = "0000000000000000000000000000000000000000"
+worker_image = "replace-with-deployed-image"
+provider = "anthropic"
+model_snapshot = "claude-opus-5-5"
+oi_kit = "0.1.0-alpha.16"
+price_table = "27d3d289091d0344f3c6260c346794e97c701ab600f214f1276fd3e1dd8a745c"
+dataset = "quotation-4"
+grader = "quotation-rubric-6"
+split_id = "suite-3"
+split_seed = 16122026
+
+[[arms]]
+label = "planning-off"
+app_key_env = "PATINA_EVAL_APP_KEY"
+profile_revision = 1
+model = "claude-opus-5-5"
+credential = "subscription"
+executionPolicyVersion = "root-ledger-v2"
+condition = "baseline"
+
+[[arms]]
+label = "planning-on"
+app_key_env = "PATINA_EVAL_APP_KEY"
+profile_revision = 2
+model = "claude-opus-5-5"
+credential = "subscription"
+executionPolicyVersion = "root-ledger-v2"
+condition = "baseline"

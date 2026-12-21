@@ -26,6 +26,8 @@ const NOT_FOUND: (&str, &str) = ("404", "The run was not found.");
 const EVENTS_GONE: (&str, &str) = ("410", "The run events are no longer available.");
 
 schema_roots!(
+    patina_contracts::v1::ExecutionPlans,
+    patina_contracts::admin::AdminExecutionPlan,
     patina_contracts::v1::AnswerRunInputRequest,
     patina_contracts::v1::RunInputDetail,
     patina_contracts::v1::RunInputReceipt,
@@ -41,6 +43,17 @@ schema_roots!(
 pub(super) fn operations() -> Vec<Route> {
     vec![
         execution_tree_operation(),
+        route("/applications/{application_id}/executions/{root_id}/plans",HttpMethod::Get,errors(
+            crate::plans::openapi::list_parameters(validate(operation("listAdminExecutionPlans",TAG))
+                .parameter(super::application_id()).parameter(parameter("root_id",ParameterIn::Path,true,reference::<RunId>())))
+            .response("200",no_store(json::<patina_contracts::v1::ExecutionPlans>("Plans in ascending ID order."))),
+            &[("404","Execution not found.")])),
+        route("/applications/{application_id}/executions/{root_id}/plans/{plan_id}",HttpMethod::Get,errors(
+            validate(operation("getAdminExecutionPlan",TAG)).parameter(super::application_id())
+            .parameter(parameter("root_id",ParameterIn::Path,true,reference::<RunId>()))
+            .parameter(parameter("plan_id",ParameterIn::Path,true,reference::<RunId>()))
+            .response("200",no_store(json::<patina_contracts::admin::AdminExecutionPlan>("Redacted revision history and current progress."))),
+            &[("404","Plan not found.")])) ,
         route("/applications/{application_id}/executions/{root_id}/resume",HttpMethod::Post,errors(
             validate(operation("resumeAdminExecution",TAG)).parameter(super::application_id())
             .parameter(parameter("root_id",ParameterIn::Path,true,reference::<RunId>()))
