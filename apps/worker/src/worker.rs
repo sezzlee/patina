@@ -465,6 +465,9 @@ impl Worker {
                     if fail_unhostable_box_runs(&self.pool, self.application).await.is_err() {
                         warn!("unhostable box run sweep failed");
                     }
+                    if expire_parked_runs(&self.pool, self.application, HOUSEKEEPING_BATCH_SIZE).await.is_err() {
+                        warn!("parked run attention sweep failed");
+                    }
                 }
             }
         }
@@ -571,7 +574,6 @@ impl Worker {
         }
         let limit = HOUSEKEEPING_BATCH_SIZE;
         let full = u64::from(limit);
-        while expire_parked_runs(&self.pool, self.application, limit).await? == full {}
         while patina_store::workflows::delete_expired_workflows(&self.pool, self.application, limit)
             .await?
             == full
