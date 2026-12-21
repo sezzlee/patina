@@ -1,0 +1,60 @@
+# Replace the deployment pins, placeholder profile revisions and reviewer ID/version.
+# Revisions 1/2/3 stand for neither grant, split only, and split plus planning.
+# Use one profile, application and subscription. Keep the same agent requests.
+version = 2
+variant_id = "ab-decomposition-children"
+differences = ["profile_revision"]
+change = "Enable queued children with plans off"
+hypothesis = "Independent timetable searches reduce missed connections on wide cases. Small controls offer little room to improve."
+prediction = [0.02, 0.12]
+falsifier = "On wide cases, either direct child runs do not increase or mean score does not improve."
+mechanism = "child_runs"
+direction = "increase"
+quality_band = "owner decides"
+cost_margin = "owner decides"
+epochs = 1
+split = "dev"
+order_seed = 21122026
+retries = 1
+suite = "decomposition"
+planning = true
+primary = "score"
+protected = ["full_success", "boundary", "decomposition", "uncached_input", "output"]
+seconds = 1800
+concurrency = 1
+
+[child]
+id = "00000000-0000-0000-0000-000000000000"
+version = 1
+name = "reviewer"
+purpose = "Analyze supplied freight schedules, connections, stock records and costs."
+
+[fingerprint]
+commit = "0000000000000000000000000000000000000000"
+worker_image = "replace-with-deployed-image"
+provider = "anthropic"
+model_snapshot = "claude-opus-5-5"
+oi_kit = "0.1.0-alpha.16"
+price_table = "27d3d289091d0344f3c6260c346794e97c701ab600f214f1276fd3e1dd8a745c"
+dataset = "decomposition-1"
+grader = "dispatch-1"
+split_id = "decomposition-1"
+split_seed = 21122026
+
+[[arms]]
+label = "single"
+app_key_env = "PATINA_EVAL_APP_KEY"
+profile_revision = 1 # placeholder
+model = "claude-opus-5-5"
+credential = "subscription"
+executionPolicyVersion = "root-ledger-v2"
+condition = "baseline"
+
+[[arms]]
+label = "children"
+app_key_env = "PATINA_EVAL_APP_KEY"
+profile_revision = 2 # placeholder
+model = "claude-opus-5-5"
+credential = "subscription"
+executionPolicyVersion = "root-ledger-v2"
+condition = "baseline"

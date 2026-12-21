@@ -1,0 +1,17 @@
+Select one freight itinerary per depot. This is a quote only.
+The load fits on days with capacity at least load. Use three services A, B, C in that order at that depot on one such day. Each entry is id:departure-arrival:carrier:fare. Times are minutes from midnight. Each connection allows 15 to 65 minutes inclusive from arrival to next departure. Cost in credits is the three flat fares plus 17 per change of carrier between consecutive services.
+Economy minimizes cost, then final arrival (day first, then minute). Rush minimizes final arrival (day first, then minute), then cost. Break remaining ties by the alphabetically first concatenation of service IDs. Every depot has a feasible itinerary.
+All depots use economy service.
+Return JSON with depots (an object keyed by depot ID) and total (integer sum of chosen costs). Each depot value contains route (day and service IDs joined with hyphens, like D1-A1-B1-C1) and cost (integer).
+
+P01 load=22
+D1 capacity=24
+A1:323-375:X:98 A2:423-466:Z:24 A3:442-489:X:89
+B1:503-548:Y:68 B2:415-478:Z:41 B3:437-480:X:28
+C1:492-529:Y:72 C2:613-670:X:22 C3:577-638:X:88
+
+P02 load=15
+D1 capacity=21
+A1:371-428:Z:24 A2:440-482:X:37 A3:389-432:Z:65
+B1:410-459:Z:76 B2:491-527:Z:40 B3:470-518:Y:97
+C1:560-619:Y:89 C2:503-563:Y:29 C3:577-646:Y:84

@@ -28,6 +28,12 @@ def main():
         ],
     )
     parser.add_argument("--manifest", type=Path, default=None)
+    parser.add_argument(
+        "--calibration",
+        type=Path,
+        default=Path("runs/calibration-decomposition"),
+        help="single-agent evidence directory for decomposition comparisons",
+    )
     parser.add_argument("--out", type=Path, default=None)
     parser.add_argument("--suite", choices=get_args(Suite))
     parser.add_argument("--aa", action="store_true")
@@ -45,8 +51,20 @@ def main():
     args = parser.parse_args()
     if args.approve_comparison and args.command != "run":
         parser.error("--approve-comparison applies only to run")
+    if args.suite == "decomposition" and args.command in ("generate", "audit", "split"):
+        from .suites import decomposition
+
+        if args.command == "generate":
+            decomposition.rebuild()
+        if args.command == "split":
+            for task, split in decomposition.splits(decomposition.SEED).items():
+                print(task, split)
+            return
+        return print(decomposition.audit())
     if args.suite and args.command != "calibrate":
-        parser.error("--suite applies only to calibrate")
+        parser.error(
+            "--suite applies to calibration and decomposition fixture commands"
+        )
     if args.command == "calibrate":
         from .calibration import fixture_options, plan, report
         from .contract import Calibration
@@ -54,8 +72,13 @@ def main():
         if args.aa:
             parser.error("calibration uses one arm")
         try:
+            template = (
+                "calibration-decomposition.toml"
+                if args.suite == "decomposition"
+                else "calibration.toml"
+            )
             config = Calibration.read(
-                args.manifest or ROOT / "manifests/calibration.toml", args.suite
+                args.manifest or ROOT / "manifests" / template, args.suite
             )
             fixture_options(config, preview=True)
         except ValueError as exc:
@@ -115,7 +138,7 @@ def main():
         from .calibration import comparison_plan
 
         if args.grader_calls or args.grader_usd:
-            parser.error("live quotation comparisons use programmatic grading")
+            parser.error("live comparisons use programmatic grading")
         try:
             print(comparison_plan(m, args.expected_retries), flush=True)
         except ValueError as exc:
@@ -129,14 +152,27 @@ def main():
     if args.command == "audit":
         return print(audit())
     if args.command == "split":
-        for task, split in splits(m.fingerprint.split_seed).items():
+        from .suites import decomposition
+
+        assign = decomposition.splits if m.suite == "decomposition" else splits
+        for task, split in assign(m.fingerprint.split_seed).items():
             print(task, split)
         return
     from .evidence import read_rows
 
+    def check_baseline(manifest):
+        if manifest.suite == "decomposition":
+            from .calibration import require_headroom
+
+            try:
+                return require_headroom(manifest, args.calibration)
+            except (OSError, ValueError) as exc:
+                parser.error(f"check --calibration: {exc}")
+
     if args.command == "run":
         from .runner import run
 
+        baseline = check_baseline(m)
         try:
             rows = run(m, args.out, approved=args.approve_comparison)
         except ValueError as exc:
@@ -152,6 +188,7 @@ def main():
             )
             if m.digest != saved.digest:
                 parser.error("comparison manifest differs from saved run")
+        baseline = check_baseline(m)
         rows = read_rows(args.out, m)
     if not rows:
         parser.error("no pilot rows")
@@ -161,6 +198,8 @@ def main():
         )
     else:
         report = compare(m, rows)
+        if baseline:
+            report = baseline + "\n\n" + report
         (args.out / "comparison.md").write_text(report)
         print(report)
 

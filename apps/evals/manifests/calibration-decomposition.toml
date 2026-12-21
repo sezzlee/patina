@@ -1,0 +1,34 @@
+# Replace the deployment pins, placeholder profile revisions and reviewer ID/version.
+# Revisions 1/2/3 stand for neither grant, split only, and split plus planning.
+# Use one profile, application and subscription. Keep the same agent requests.
+suite = "decomposition"
+planning = true
+primary = "score"
+protected = ["full_success", "boundary", "decomposition", "uncached_input", "output"]
+seconds = 1800
+concurrency = 1
+
+[child]
+id = "00000000-0000-0000-0000-000000000000"
+version = 1
+name = "reviewer"
+purpose = "Analyze supplied freight schedules, connections, stock records and costs."
+
+[fingerprint]
+commit = "0000000000000000000000000000000000000000"
+worker_image = "replace-with-deployed-image"
+provider = "anthropic"
+model_snapshot = "claude-opus-5-5"
+oi_kit = "0.1.0-alpha.16"
+price_table = "27d3d289091d0344f3c6260c346794e97c701ab600f214f1276fd3e1dd8a745c"
+dataset = "decomposition-1"
+grader = "dispatch-1"
+split_id = "decomposition-1"
+split_seed = 21122026
+
+[arm]
+label = "single"
+profile_revision = 1 # placeholder
+model = "claude-opus-5-5"
+credential = "subscription"
+executionPolicyVersion = "root-ledger-v2"

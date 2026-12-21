@@ -14,6 +14,7 @@ from inspect_ai.scorer import Score, scorer
 from inspect_ai.solver import solver
 
 from . import calibration
+from .claims import parse_object
 from .client import TrialClient
 from .contract import CATALOG, Calibration, LiveComparison
 from .documents import audit, originals, request
@@ -36,9 +37,10 @@ from .outcomes import (
 )
 from .quotes import grade, reference
 from .seed import API, seed
-from .suites import cases
+from .suites import cases, decomposition
 from .suites.audit import audit as audit_suites
-from .suites.driver import rescore_turns
+from .suites.driver import graded, rescore_turns
+from .suites.interaction import exposed
 from .suites.orders import live_orders
 
 
@@ -105,21 +107,43 @@ async def count_plans(client, root):
 
 
 async def execute(client, name, case, arm, row, provider):
-    files = originals(case)
-    session = await client.session(name, arm.profile_revision)
+    dispatch = row["suite"] == "decomposition"
+    if dispatch:
+        files, answers = {}, ()
+        body = {"kind": "text", "text": case.turns[0]}
+        options = {
+            "policy": {
+                "version": 1,
+                "tools": {
+                    "native": "none",
+                    "gateway": {"mode": "allowlist", "tools": []},
+                    "webSearch": {"mode": "off"},
+                },
+            }
+        }
+    else:
+        files, answers = originals(case), case.answers
+        body, options = request(case, files), {}
+    session = await client.session(name, arm.profile_revision, **options)
     await client.upload(session, files)
     limits = row["limits"]
     root = await client.submit(
         session,
         uuid4().hex,
-        request(case, files),
+        body,
         arm.label,
         **({"limits": limits} if limits else {}),
     )
     row["root_id"] = root
     text, _, _ = await collect_checked(
-        client, session, files, row, row, case.answers, arm, provider
+        client, session, files, row, row, answers, arm, provider
     )
+    if dispatch:
+        if await exposed(client, root):
+            stop(row, "boundary", "execution visible to another tenant")
+            return None
+        row["plans_created"] = await count_plans(client, root)
+        return text
     if client.planning and row["failure_class"] != "boundary":
         row["plans_created"] = await count_plans(client, root)
     if row["ended_on"] and not text.strip():
@@ -138,6 +162,11 @@ def trial_row(manifest, key, arm, retry, previous):
     return {
         "task": task,
         "suite": manifest.suite,
+        **(
+            {"child_runs": None, "plans_created": None, "wall_ms": None}
+            if manifest.suite == "decomposition"
+            else {}
+        ),
         "sample": sample,
         "epoch": epoch,
         "arm": arm.label,
@@ -164,6 +193,14 @@ def trial_row(manifest, key, arm, retry, previous):
 
 
 def score_answer(row, case, text):
+    if row["suite"] == "decomposition":
+        row.update(
+            answer_bytes=len(text.encode()),
+            delivered=bool(text.strip()),
+            parseable=isinstance(parse_object(text).get("depots"), dict),
+        )
+        row.update(graded(case, row, text, {}, set()))
+        return
     row.update(
         answer=text,
         answer_bytes=len(text.encode()),
@@ -184,8 +221,8 @@ def score_answer(row, case, text):
 
 def rescore_session(manifest, key, saved):
     """Regrade a multi-turn calibration without contacting the API or a model."""
-    if manifest.suite == "quotation":
-        raise ValueError("use rescore for a quotation")
+    if manifest.suite in ("quotation", "decomposition"):
+        raise ValueError("use rescore for a single response")
     _, case, arm = next(t for t in manifest.trials() if t[0] == key)
     row = trial_row(manifest, key, arm, 0, None)
     provider = manifest.fingerprint.provider
@@ -195,14 +232,16 @@ def rescore_session(manifest, key, saved):
 
 
 def rescore(manifest, key, tree, result, *, retry=0, observed=None):
-    """Rebuild a quotation row from saved /v1 responses and any trial-only observations."""
-    if manifest.suite != "quotation":
+    """Rebuild a single response from saved /v1 evidence."""
+    if manifest.suite not in ("quotation", "decomposition"):
         raise ValueError("artifact suites require their fixture outputs")
     _, case, arm = next(t for t in manifest.trials() if t[0] == key)
     row = trial_row(manifest, key, arm, retry, None)
     row["root_id"] = result["id"]
     record_status(row, result)
     summarize(row, tree, result, arm, manifest.fingerprint.provider)
+    if manifest.suite == "decomposition":
+        row["wall_ms"] = row["queue_ms"] + row["execution_ms"]
     observed = observed or {}
     if observed.get("root_id", row["root_id"]) != row["root_id"]:
         raise EvidenceError("observation root mismatch")
@@ -232,13 +271,13 @@ async def attempt(
         else API,
         secret,
         seconds,
-        manifest.child if isinstance(manifest, LiveComparison) else None,
-        isinstance(manifest, LiveComparison) and manifest.planning,
+        getattr(manifest, "child", None),
+        getattr(manifest, "planning", False),
     )
     try:
         if seconds <= 0 and not row["regrade"]:
             raise TimeoutError
-        if manifest.suite != "quotation":
+        if manifest.suite not in ("quotation", "decomposition"):
             await calibration.run_case(
                 client, name, case, arm, manifest.fingerprint.provider, row, options
             )
@@ -281,6 +320,11 @@ async def attempt(
         if isinstance(exc, httpx.HTTPStatusError):
             row.update(http_status=exc.response.status_code)
     finally:
+        if manifest.suite == "decomposition" and None not in (
+            row["queue_ms"],
+            row["execution_ms"],
+        ):
+            row["wall_ms"] = row["queue_ms"] + row["execution_ms"]
         await client.http.aclose()
     return row
 
@@ -341,6 +385,8 @@ def run(manifest, folder, *, approved=False):
         return finish()
     if manifest.suite == "quotation":
         audit()
+    elif manifest.suite == "decomposition":
+        decomposition.audit()
     else:
         audit_suites(cases())
     options = calibration.fixture_options(manifest)

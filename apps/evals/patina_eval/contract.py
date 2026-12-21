@@ -15,12 +15,13 @@ from pydantic import BaseModel, ConfigDict, Field, PositiveInt, model_validator
 from .fixtures.model import DATASET
 from .pressure import RECOVERY, Condition, resolve
 from .quotes import CASES, GRADER
-from .suites import cases
+from .suites import cases, decomposition
 from .suites.base import GRADER as END_STATE
 from .suites.base import revision
 
 Suite = Literal[
     "quotation",
+    "decomposition",
     "workbooks",
     "context",
     "research",
@@ -81,6 +82,14 @@ def protected_metrics(suite):
     return ("full_success", "boundary", suite, "uncached_input", "output")
 
 
+def revisions(suite):
+    if suite == "decomposition":
+        return decomposition.DATASET, decomposition.GRADER
+    if suite == "quotation":
+        return DATASET, GRADER
+    return revision(suite), END_STATE
+
+
 class TrialSettings(Schema):
     # Omit both defaults so pre-condition manifests retain their digest.
     condition: Condition = Field(
@@ -109,6 +118,13 @@ class TrialSettings(Schema):
 
     @model_validator(mode="after")
     def protect_metrics(self):
+        if self.suite == "decomposition":
+            f = self.fingerprint
+            if (f.split_id, f.split_seed) != (
+                decomposition.DATASET,
+                decomposition.SEED,
+            ):
+                raise ValueError("decomposition split mismatch")
         if self.condition in RECOVERY:
             if self.suite != "recovery":
                 raise ValueError("fixture conditions require the recovery suite")
@@ -151,7 +167,7 @@ class Manifest(TrialSettings):
             raise ValueError("invalid prediction or duplicate arm")
         if any(a.model != f.model_snapshot for a in self.arms):
             raise ValueError("model snapshot mismatch")
-        if (f.dataset, f.grader) != (DATASET, GRADER):
+        if (f.dataset, f.grader) != revisions(self.suite):
             raise ValueError("revision mismatch")
         if self.split == "holdout" and self.epochs < 3:
             raise ValueError("confirmation requires three epochs")
@@ -230,7 +246,7 @@ class LiveArm(Configuration):
 
 
 class ChildPin(Schema):
-    """One identical catalog selector on both quotation arms."""
+    """One identical catalog selector on both arms."""
 
     id: UUID
     version: PositiveInt
@@ -240,6 +256,7 @@ class ChildPin(Schema):
 
 class LiveComparison(Manifest):
     version: Literal[2]
+    suite: Literal["quotation", "decomposition"] = "quotation"
     planning: bool = Field(default=False, exclude_if=lambda v: not v)
     child: ChildPin | None = Field(default=None, exclude_if=lambda v: v is None)
     mechanism: Literal[
@@ -258,6 +275,14 @@ class LiveComparison(Manifest):
         if self.condition != "baseline":
             raise ValueError("declare live conditions on each arm")
         left, right = self.arms
+        if self.suite == "decomposition" and (
+            any(a.condition != "baseline" for a in self.arms)
+            or left.app_key_env != right.app_key_env
+            or set(self.differences) - {"profile_revision"}
+        ):
+            raise ValueError(
+                "decomposition requires the same application and baseline conditions"
+            )
         if self.planning and self.child is None:
             raise ValueError("planning requires a shared catalog pin")
         if self.mechanism == "plans_created" and not self.planning:
@@ -290,10 +315,15 @@ class LiveComparison(Manifest):
         raise ValueError("unexpected arm")
 
     def trials(self):
-        assignment = splits(self.fingerprint.split_seed)
+        if self.suite == "decomposition":
+            tasks = decomposition.cases()
+            assignment = decomposition.splits(self.fingerprint.split_seed)
+        else:
+            tasks = CASES
+            assignment = splits(self.fingerprint.split_seed)
         blocks = [
             (case, epoch)
-            for case in CASES
+            for case in tasks
             if self.split in ("all", assignment[case.id])
             for epoch in range(1, self.epochs + 1)
         ]
@@ -338,6 +368,8 @@ class Calibration(TrialSettings):
     fingerprint: Fingerprint
     suite: Suite = "quotation"
     arm: Configuration
+    child: ChildPin | None = Field(default=None, exclude_if=lambda v: v is None)
+    planning: bool = Field(default=False, exclude_if=lambda v: not v)
     seconds: PositiveInt
     profile: str
     deployment: str
@@ -345,14 +377,19 @@ class Calibration(TrialSettings):
 
     @model_validator(mode="after")
     def check_revision(self):
-        revisions = (
-            (DATASET, GRADER)
-            if self.suite == "quotation"
-            else (revision(self.suite), END_STATE)
-        )
         f = self.fingerprint
-        if (f.dataset, f.grader) != revisions or f.model_snapshot != self.arm.model:
+        if (f.dataset, f.grader) != revisions(
+            self.suite
+        ) or f.model_snapshot != self.arm.model:
             raise ValueError("calibration revision or model mismatch")
+        if (self.child or self.planning) and (
+            self.suite != "decomposition"
+            or not self.child
+            or self.arm.executionPolicyVersion != "root-ledger-v2"
+        ):
+            raise ValueError(
+                "decomposition child calibration requires a pin and root-ledger-v2"
+            )
         if self.limits and self.arm.model != "gpt-6.2-sol":
             raise ValueError(
                 "pressure calibration requires the baseline model gpt-6.2-sol"
@@ -369,9 +406,10 @@ class Calibration(TrialSettings):
         if suite != "quotation" and "suite" not in data:
             f = data["fingerprint"]
             if (f["dataset"], f["grader"]) == (DATASET, GRADER):
-                f.update(
-                    dataset=revision(suite), grader=END_STATE, split_id=revision(suite)
-                )
+                dataset, grader = revisions(suite)
+                f.update(dataset=dataset, grader=grader, split_id=dataset)
+                if suite == "decomposition":
+                    f["split_seed"] = decomposition.SEED
             if "protected" in data:
                 data["protected"] = [
                     suite if k == "quotation" else k for k in data["protected"]
@@ -388,6 +426,9 @@ class Calibration(TrialSettings):
     def cases(self):
         if self.suite == "quotation":
             return CASES
+        if self.suite == "decomposition":
+            assignment = decomposition.splits(self.fingerprint.split_seed)
+            return tuple(c for c in decomposition.cases() if assignment[c.id] == "dev")
         tasks = RECOVERY.get(self.condition, {}).get("tasks")
         return tuple(
             c

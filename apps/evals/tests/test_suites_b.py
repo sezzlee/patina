@@ -33,6 +33,7 @@ def test_nine_registered_suites_keep_reviewed_holdouts_and_balance_tags():
     groups = {
         name: Calibration.read(HOME / "manifests/calibration.toml", name).cases
         for name in get_args(Suite)
+        if name != "decomposition"  # Separate seeded split and dev-only calibration.
     }
     assert len(groups) == 9
     assert len({(s, c.id) for s, group in groups.items() for c in group}) == 48
