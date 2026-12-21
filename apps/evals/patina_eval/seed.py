@@ -85,6 +85,7 @@ def seed(
     policy=None,
     settings=None,
     gateway=None,
+    gateway_owns_writes=False,
     split=None,
     nested=None,
 ):
@@ -158,7 +159,8 @@ def seed(
                 json={
                     "envelope": {
                         **app["application"]["envelope"],
-                        "allowApprovalForwarding": True,
+                        "allowApprovalForwarding": not gateway_owns_writes,
+                        "gatewayOwnsWrites": gateway_owns_writes,
                     },
                     "toolGateway": {"name": "orders", "url": service.url},
                 },
@@ -170,9 +172,10 @@ def seed(
             options["policy"] = {
                 "version": 1,
                 "tools": {"native": "none", "gateway": tools["gateway"]},
-                "approvals": "forward",
-                "gatewayApprovalKind": "gateway_tool",
+                "approvals": "gateway" if gateway_owns_writes else "forward",
             }
+            if not gateway_owns_writes:
+                options["policy"]["gatewayApprovalKind"] = "gateway_tool"
         profile = {
             "displayName": "Scripted",
             "adapterKind": "agent",
@@ -182,7 +185,7 @@ def seed(
                 "textStreaming": True,
                 "imageInput": policy is not None,
                 "tools": True,
-                "approvals": bool(gateway),
+                "approvals": bool(gateway) and not gateway_owns_writes,
                 "structuredOutput": False,
             },
             "limits": {

@@ -56,6 +56,7 @@ pub(crate) async fn submit(
             ErrorCode::IdempotencyConflict,
             "The key was already used for a different workflow request.",
         )),
+        SubmitWorkflowOutcome::PolicyRefused(refusal) => Err(refusal.into()),
         SubmitWorkflowOutcome::Catalog(r) => {
             Err(patina_store::catalog::CatalogError::Refused(r).into())
         }

@@ -1,6 +1,6 @@
 use patina_contracts::{
     RunStatus,
-    v1::{AnswerRunInputRequest, FencedGrant, RotateGatewayGrant},
+    v1::{AnswerRunInputRequest, Approvals, FencedGrant, RotateGatewayGrant},
 };
 use patina_store::{
     execution::{WorkerRegistration, claim_run},
@@ -21,13 +21,44 @@ async fn write_gateway_fixture(
     patina_store::execution::RunFence,
     gateway::LiveGateway,
 )> {
-    write_fixture(tenant, boxed, false).await
+    write_fixture(tenant, boxed, false, Approvals::Forward).await
+}
+
+async fn write_policy(
+    fixture: &Fixture,
+    boxed: bool,
+    approvals: Approvals,
+) -> TestResult<serde_json::Value> {
+    let native = if boxed { "full" } else { "none" };
+    query("UPDATE application SET allow_approval_forwarding = $3, max_native_tools = $2, gateway_owns_writes = $4 WHERE id = $1")
+        .bind(fixture.id.0)
+        .bind(native)
+        .bind(approvals == Approvals::Forward)
+        .bind(approvals == Approvals::Gateway)
+        .execute(&fixture.pool)
+        .await?;
+    if boxed {
+        query("UPDATE profile_revision SET settings = settings || $2 WHERE profile_id = $1 AND revision = 1")
+            .bind(&fixture.profile.0)
+            .bind(json!({"rustBoxRequired": true, "tools": "full"}))
+            .execute(&fixture.pool)
+            .await?;
+    }
+    let mut policy = json!({
+        "version": 1, "tools": {"native": native, "gateway": {"mode": "all"}},
+        "approvals": approvals,
+    });
+    if approvals == Approvals::Forward {
+        policy["gatewayApprovalKind"] = json!("gateway_tool");
+    }
+    Ok(policy)
 }
 
 async fn write_fixture(
     tenant: &str,
     boxed: bool,
     legacy: bool,
+    approvals: Approvals,
 ) -> TestResult<(
     Fixture,
     patina_store::execution::RunFence,
@@ -41,23 +72,7 @@ async fn write_fixture(
     let definition = json!({"description":"Cancel a test order","inputSchema":{"type":"object"},"outputSchema":null,"readOnly":false});
     seed_gateway_tool(&fixture, "Cancel", &definition).await?;
     add_provider_key(&fixture).await?;
-    let native = if boxed { "full" } else { "none" };
-    query("UPDATE application SET allow_approval_forwarding = true, max_native_tools = $2 WHERE id = $1")
-        .bind(fixture.id.0)
-        .bind(native)
-        .execute(&fixture.pool)
-        .await?;
-    if boxed {
-        query("UPDATE profile_revision SET settings = settings || $2 WHERE profile_id = $1 AND revision = 1")
-            .bind(&fixture.profile.0)
-            .bind(json!({"rustBoxRequired": true, "tools": "full"}))
-            .execute(&fixture.pool)
-            .await?;
-    }
-    let policy = json!({
-        "version": 1, "tools": {"native": native, "gateway": {"mode": "all"}},
-        "approvals": "forward", "gatewayApprovalKind": "gateway_tool",
-    });
+    let policy = write_policy(&fixture, boxed, approvals).await?;
     let created = patina_store::sessions::create_session(
         &fixture.pool,
         fixture.scope(tenant),
@@ -131,6 +146,51 @@ async fn write_fixture(
         1
     );
     Ok((fixture, run, live))
+}
+
+#[tokio::test]
+async fn legacy_gateway_write_rechecks_consent_and_cannot_be_sent_twice() -> TestResult {
+    use gateway::writes::{self, Permission, WriteRequest};
+    let (f, run, live) = write_fixture("tenant", false, true, Approvals::Gateway).await?;
+    let request = WriteRequest {
+        tool_call_id: Uuid::now_v7(),
+        tool_name: "Cancel",
+        arguments_sha256: [1; 32],
+    };
+    let permit = || writes::permitted(&f.pool, run, request, None);
+    let Some(Permission::Send(first)) = permit().await? else {
+        return Err("expected gateway authorization".into());
+    };
+    let Some(Permission::Send(duplicate)) = permit().await? else {
+        return Err("expected a concurrent request before either send".into());
+    };
+    for enabled in [false, true] {
+        query("UPDATE application SET gateway_owns_writes=$2 WHERE id=$1")
+            .bind(f.id.0)
+            .bind(enabled)
+            .execute(&f.pool)
+            .await?;
+        assert_eq!(
+            writes::authorize_write(&f.pool, run, request, first, &live)
+                .await?
+                .is_some(),
+            enabled
+        );
+    }
+    let in_flight: Uuid =
+        query_scalar("SELECT gateway_write_in_flight FROM run WHERE (application_id,id)=($1,$2)")
+            .bind(f.id.0)
+            .bind(run.run_id.0)
+            .fetch_one(&f.pool)
+            .await?;
+    assert_eq!(in_flight, first.operation_id);
+    assert!(writes::settle(&f.pool, run, first.operation_id, true).await?);
+    assert!(
+        writes::authorize_write(&f.pool, run, request, duplicate, &live)
+            .await?
+            .is_none()
+    );
+    Ok(())
 }
 
 #[tokio::test]
@@ -229,7 +289,11 @@ async fn gateway_approval_is_scoped_single_use_and_bound_to_arguments() -> TestR
             ..pending
         },
     ] {
-        assert!(!writes::permitted(&fixture.pool, run, request, Some(mismatched)).await?);
+        assert!(
+            writes::permitted(&fixture.pool, run, request, Some(mismatched))
+                .await?
+                .is_none()
+        );
         assert!(
             writes::authorize_write(&fixture.pool, run, request, mismatched, &live)
                 .await?
@@ -357,7 +421,7 @@ async fn revocation_hides_a_discovered_write_and_invalidates_pending_approval() 
 #[tokio::test]
 async fn approval_that_exhausts_its_restored_budget_in_queue_closes_without_sending() -> TestResult
 {
-    let (fixture, run, _) = write_fixture("tenant", false, true).await?;
+    let (fixture, run, _) = write_fixture("tenant", false, true, Approvals::Forward).await?;
     let request = gateway::writes::WriteRequest {
         tool_call_id: Uuid::now_v7(),
         tool_name: "Cancel",
@@ -1026,6 +1090,98 @@ async fn rotated_gateway_recovers_expired_attempt_even_after_a_send() -> TestRes
             } else {
                 ("failed", Some("tool_gateway_unavailable"))
             }
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn gateway_write_right_pins_only_the_permitted_effects() -> TestResult {
+    use patina_runtime::authority::{Authority, Right};
+    use patina_store::sessions::{CreateSessionOutcome, create_session};
+
+    for (mode, expected_writes) in [("decline", 0), ("gateway", 20)] {
+        let f = Fixture::new(4, None).await?;
+        register(&f).await?;
+        query("UPDATE application SET gateway_owns_writes=true WHERE id=$1")
+            .bind(f.id.0)
+            .execute(&f.pool)
+            .await?;
+        let server = catalog::server(&f.pool, f.id, catalog::PatchServer::default(), false)
+            .await?
+            .ok_or("missing gateway")?;
+        let mut tools = Vec::new();
+        let mut names = std::collections::HashMap::new();
+        for i in 0..30 {
+            let name = format!("operation_{i}");
+            names.insert(name.clone(), format!("mcp_fixture_{name}"));
+            let definition = json!({"inputSchema":{"type":"object"},"readOnly":i<10});
+            query("INSERT INTO mcp_tool_policy(application_id, original_name, definition, enabled) VALUES ($1,$2,$3,true)")
+                .bind(f.id.0).bind(&name).bind(&definition).execute(&f.pool).await?;
+            tools.push((name, definition));
+        }
+        let policy = json!({"version":1,"tools":{"native":"none","gateway":{"mode":"all"}},"approvals":mode});
+        let CreateSessionOutcome::Created(session) =
+            create_session(&f.pool, f.scope("mine"), &f.profile, 1, Some(&policy)).await?
+        else {
+            return Err("session refused".into());
+        };
+        let input = json!({});
+        let mut admission = f.admission(session.id, "catalog", &[5; 32], &input);
+        admission.deadline_ms = Some(60_000);
+        assert!(matches!(
+            accept_run_with_tools(&f.pool, &admission, with_gateway(&grant()?)).await?,
+            AcceptRunOutcome::Accepted(_)
+        ));
+        let run = claim(&f).await?.fence;
+        let sqlx::types::Json(authority): sqlx::types::Json<Authority> = query_scalar(
+            "SELECT effective FROM execution_authority WHERE (application_id,root_id,node_id)=($1,$2,$2)")
+            .bind(f.id.0).bind(run.run_id.0).fetch_one(&f.pool).await?;
+        assert_eq!(
+            authority.permissions.rights.contains(&Right::GatewayWrites),
+            mode == "gateway"
+        );
+        assert!(
+            !authority
+                .permissions
+                .rights
+                .contains(&Right::ForwardApproval)
+        );
+        let live = gateway::live_gateway(&f.pool, run)
+            .await?
+            .ok_or("missing grant")?;
+        assert!(
+            catalog::record_discovery(
+                &f.pool,
+                run,
+                live.registration,
+                server.discovery_revision,
+                Some(&tools)
+            )
+            .await?
+        );
+        let pinned = catalog::pin(&f.pool, run, live.registration, &names)
+            .await?
+            .ok_or("missing catalog")?;
+        assert_eq!(
+            pinned
+                .iter()
+                .filter(|t| t.effect == catalog::Effect::Read)
+                .count(),
+            10
+        );
+        assert_eq!(
+            pinned
+                .iter()
+                .filter(|t| t.effect == catalog::Effect::Write)
+                .count(),
+            expected_writes
+        );
+        assert_eq!(
+            catalog::eligible(&f.pool, run, live.registration)
+                .await?
+                .len(),
+            10 + expected_writes
         );
     }
     Ok(())

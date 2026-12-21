@@ -297,6 +297,17 @@ export function ApplicationSettings({
                 />
               )}
             </form.Field>
+            <form.Field name="envelope.gatewayOwnsWrites">
+              {(field) => (
+                <OptionalToggle
+                  id="gateway-owns-writes"
+                  label={m.applications_settings_gateway_owns_writes()}
+                  description={m.applications_settings_gateway_owns_writes_help()}
+                  enabled={field.state.value ?? false}
+                  onChange={(enabled) => field.handleChange(enabled)}
+                />
+              )}
+            </form.Field>
             <form.Field name="envelope.catalogManagement">
               {(field) => (
                 <OptionalToggle

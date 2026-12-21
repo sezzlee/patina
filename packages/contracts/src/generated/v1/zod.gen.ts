@@ -55,7 +55,11 @@ export const zAnswerSource = z.enum([
     'mixed'
 ]);
 
-export const zApprovals = z.enum(['decline', 'forward']);
+export const zApprovals = z.enum([
+    'decline',
+    'forward',
+    'gateway'
+]);
 
 export const zAttemptId = z.uuid();
 

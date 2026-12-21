@@ -23,14 +23,30 @@ pub struct PendingWrite {
     pub operation_id: Uuid,
 }
 
-pub(crate) async fn forwards_tool_approvals(
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum WriteMode {
+    Forward,
+    Gateway,
+}
+
+pub enum Permission {
+    RequestApproval,
+    Send(PendingWrite),
+}
+
+pub(super) async fn write_mode(
     tx: &mut PgConnection,
     run: RunFence,
-) -> Result<bool, StoreError> {
-    Ok(query_scalar(
+) -> Result<Option<WriteMode>, StoreError> {
+    let (forward, owned): (bool, bool) = sqlx::query_as(
         "SELECT a.allow_approval_forwarding
               AND COALESCE(s.execution_policy ->> 'approvals' = 'forward'
-                       AND s.execution_policy ->> 'gatewayApprovalKind' = 'gateway_tool', false)
+                       AND s.execution_policy ->> 'gatewayApprovalKind' = 'gateway_tool', false),
+                a.gateway_owns_writes AND COALESCE(s.execution_policy ->> 'approvals' = 'gateway', false)
+              AND (r.execution_policy_version <> 'root-ledger-v2' OR EXISTS (
+                  SELECT FROM execution_authority e
+                  WHERE (e.application_id,e.root_id,e.node_id)=(r.application_id,r.execution_root_id,r.execution_node_id)
+                    AND e.effective#>'{permissions,rights}' ? 'gateway_writes'))
          FROM run r JOIN session s ON (s.application_id, s.id) = (r.application_id, r.session_id)
          JOIN application a ON a.id = r.application_id
          WHERE (r.application_id, r.id) = ($1, $2)",
@@ -38,7 +54,21 @@ pub(crate) async fn forwards_tool_approvals(
     .bind(run.application_id.0)
     .bind(run.run_id.0)
     .fetch_one(tx)
-    .await?)
+    .await?;
+    Ok(if owned {
+        Some(WriteMode::Gateway)
+    } else if forward {
+        Some(WriteMode::Forward)
+    } else {
+        None
+    })
+}
+
+pub(crate) async fn forwards_tool_approvals(
+    tx: &mut PgConnection,
+    run: RunFence,
+) -> Result<bool, StoreError> {
+    Ok(write_mode(tx, run).await? == Some(WriteMode::Forward))
 }
 
 async fn authorized(
@@ -46,10 +76,13 @@ async fn authorized(
     run: RunFence,
     row: &GrantRow,
     tool_name: &str,
-) -> Result<bool, StoreError> {
-    Ok(forwards_tool_approvals(tx, run).await?
-        && catalog::effect_enabled(tx, run, row.registration, tool_name, catalog::Effect::Write)
-            .await?)
+) -> Result<Option<WriteMode>, StoreError> {
+    if !catalog::effect_enabled(tx, run, row.registration, tool_name, catalog::Effect::Write)
+        .await?
+    {
+        return Ok(None);
+    }
+    write_mode(tx, run).await
 }
 
 pub async fn permitted(
@@ -57,25 +90,33 @@ pub async fn permitted(
     run: RunFence,
     request: WriteRequest<'_>,
     pending: Option<PendingWrite>,
-) -> Result<bool, StoreError> {
+) -> Result<Option<Permission>, StoreError> {
     let mut tx = pool.begin().await?;
     if let Some(guard) = crate::ledger::Guard::for_fence(&mut tx, run).await?
         && !guard.permits(&mut tx, run).await?
     {
-        return Ok(false);
+        return Ok(None);
     }
     let Some(row) = lock_live_grant(&mut tx, run).await? else {
-        return Ok(false);
+        return Ok(None);
     };
-    if !authorized(&mut tx, run, &row, request.tool_name).await? {
-        return Ok(false);
-    }
-    let Some(pending) = pending else {
-        return Ok(true);
+    let pending = match (
+        authorized(&mut tx, run, &row, request.tool_name).await?,
+        pending,
+    ) {
+        (Some(WriteMode::Gateway), None) => {
+            return Ok(Some(Permission::Send(PendingWrite {
+                input_id: None,
+                operation_id: Uuid::now_v7(),
+            })));
+        }
+        (Some(WriteMode::Forward), None) => return Ok(Some(Permission::RequestApproval)),
+        (Some(WriteMode::Forward), Some(pending)) => pending,
+        _ => return Ok(None),
     };
     let schema = write_schema(&mut tx, run, request.tool_name).await?;
     let digest = approval_digest(&row, run, request, pending.operation_id, &schema)?;
-    Ok(query_scalar(
+    let approved: bool = query_scalar(
         "SELECT EXISTS (
             SELECT FROM gateway_operation o
             JOIN run_input i ON (i.application_id, i.run_id, i.id, i.tool_call_id) =
@@ -96,7 +137,8 @@ pub async fn permitted(
     .bind(request.arguments_sha256.as_slice())
     .bind(digest.as_slice())
     .fetch_one(&mut *tx)
-    .await?)
+    .await?;
+    Ok(approved.then_some(Permission::Send(pending)))
 }
 
 fn approval_digest(
@@ -126,7 +168,7 @@ pub(crate) async fn prepare(
     let Some(row) = lock_live_grant(&mut *tx, run).await? else {
         return Ok(None);
     };
-    if !authorized(&mut *tx, run, &row, request.tool_name).await? {
+    if authorized(&mut *tx, run, &row, request.tool_name).await? != Some(WriteMode::Forward) {
         return Ok(None);
     }
     let operation_id = Uuid::now_v7();
@@ -140,7 +182,7 @@ pub(crate) async fn prepare(
         1,
         "write",
         &InputRequest::Gateway {
-            server: row.name,
+            server: row.name.clone(),
             tool: request.tool_name.into(),
             target: target_summary.into(),
         },
@@ -150,30 +192,50 @@ pub(crate) async fn prepare(
         },
     )
     .await?;
-    query(
+    let pending = PendingWrite {
+        input_id: Some(input_id),
+        operation_id,
+    };
+    if !record_pending(tx, run, request, &row, pending, &digest).await? {
+        return Err(StoreError::LedgerInvariant);
+    }
+    Ok(Some(pending))
+}
+
+// The run lock serializes this check across fences. A gateway-owned write
+// is inserted and marked sent in the same transaction, with no resumable input.
+async fn record_pending(
+    tx: &mut PgConnection,
+    run: RunFence,
+    request: WriteRequest<'_>,
+    row: &GrantRow,
+    pending: PendingWrite,
+    digest: &[u8; 32],
+) -> Result<bool, StoreError> {
+    let inserted = query(
         "INSERT INTO gateway_operation (application_id, run_id, fence, invocation_key, id, effect,
             state, input_id, tool_call_id, registration_generation, grant_generation, tool_name,
-            arguments_sha256,consent_digest)
-         VALUES ($1, $2, $3, $4, $5, 'write', 'pending', $6, $4, $7, $8, $9, $10,$11)",
+            arguments_sha256,consent_digest,gateway_owned)
+         SELECT $1, $2, $3, $4, $5, 'write', 'pending', $6, $4, $7, $8, $9, $10, $11, $12
+         WHERE NOT EXISTS (SELECT FROM gateway_operation
+             WHERE (application_id,run_id,tool_call_id)=($1,$2,$4) AND effect='write')",
     )
     .bind(run.application_id.0)
     .bind(run.run_id.0)
     .bind(run.fence)
     .bind(request.tool_call_id)
-    .bind(operation_id)
-    .bind(input_id)
+    .bind(pending.operation_id)
+    .bind(pending.input_id)
     .bind(row.registration)
     .bind(row.grant_generation)
     .bind(request.tool_name)
     .bind(request.arguments_sha256.as_slice())
     .bind(digest.as_slice())
+    .bind(pending.input_id.is_none())
     .execute(&mut *tx)
     .await?;
 
-    Ok(Some(PendingWrite {
-        input_id: Some(input_id),
-        operation_id,
-    }))
+    Ok(inserted.rows_affected() == 1)
 }
 
 pub(crate) async fn input_open(
@@ -199,7 +261,7 @@ pub(crate) async fn input_open(
     else {
         return Ok(false);
     };
-    if !authorized(tx, run, &row, &name).await? {
+    if authorized(tx, run, &row, &name).await? != Some(WriteMode::Forward) {
         return Ok(false);
     }
     let schema = write_schema(tx, run, &name).await?;
@@ -248,14 +310,24 @@ pub async fn authorize_write(
     let Some(row) = super::locked_registration_grant(&mut tx, run).await? else {
         return Ok(None);
     };
+    let mode = if pending.input_id.is_none() {
+        WriteMode::Gateway
+    } else {
+        WriteMode::Forward
+    };
     if row.registration != initial.registration
         || row.authority().grant_generation != initial.authority.grant_generation
-        || !authorized(&mut tx, run, &row, request.tool_name).await?
+        || authorized(&mut tx, run, &row, request.tool_name).await? != Some(mode)
     {
         return Ok(None);
     }
     let schema = write_schema(&mut tx, run, request.tool_name).await?;
     let digest = approval_digest(&row, run, request, pending.operation_id, &schema)?;
+    if mode == WriteMode::Gateway
+        && !record_pending(&mut tx, run, request, &row, pending, &digest).await?
+    {
+        return Ok(None);
+    }
     let updated = query(
         "UPDATE gateway_operation o SET state = 'sent', fence = $3
          FROM run r, attempt t
@@ -263,15 +335,15 @@ pub async fn authorize_write(
            AND (r.application_id, r.id, r.fence) = ($1, $2, $3)
            AND (t.run_id, t.fence) = (r.id, r.fence)
            AND r.status = 'running' AND r.cancel_requested_at IS NULL
-           AND o.input_id = $5 AND o.server_id IS NULL AND o.effect = 'write'
+           AND o.input_id IS NOT DISTINCT FROM $5 AND o.server_id IS NULL AND o.effect = 'write'
            AND (o.tool_call_id, o.tool_name, o.arguments_sha256) = ($6, $7, $8)
            AND o.consent_digest = $9
-           AND EXISTS (
+           AND (o.gateway_owned OR EXISTS (
                SELECT FROM run_input i
                WHERE (i.application_id, i.run_id, i.id) = (o.application_id, o.run_id, o.input_id)
                  AND i.tool_call_id = o.tool_call_id AND i.request_digest = o.consent_digest
                  AND i.source = 'gateway' AND i.state = 'answered' AND i.resolution = 'approve'
-           )
+           ))
            AND r.lease_expires_at > clock_timestamp() AND r.gateway_write_in_flight IS NULL
            AND (COALESCE(r.execution_deadline_at, t.started_at + r.deadline_ms * interval '1 millisecond') > clock_timestamp() OR (r.deadline_ms IS NULL AND r.execution_deadline_at IS NULL AND r.paused_budget IS NULL))
            AND o.state = 'pending'",

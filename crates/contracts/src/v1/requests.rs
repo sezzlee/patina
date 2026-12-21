@@ -94,7 +94,7 @@ pub struct ExecutionPolicy {
         skip_serializing_if = "Option::is_none"
     )]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
-    approvals: Option<Approvals>,
+    pub approvals: Option<Approvals>,
     #[serde(
         default,
         deserialize_with = "present",
@@ -138,9 +138,11 @@ enum Native {
 #[derive(Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "snake_case")]
-enum Approvals {
+pub enum Approvals {
     Decline,
     Forward,
+    /// The registered application gateway enforces authorization and approvals for its writes.
+    Gateway,
 }
 
 #[derive(Deserialize, Serialize)]

@@ -60,7 +60,7 @@ fn assert_default_application(application: &Value, id: Uuid, name: &str) {
             "envelope": {
                 "maxNativeTools": "none", "maxWebSearch": "live",
                 "maxGatewayToolTimeoutSeconds": 3600, "allowSubscription": false,
-                "allowApprovalForwarding": false, "catalogManagement":false, "boxNetworkHosts": [],
+                "allowApprovalForwarding": false, "gatewayOwnsWrites": false, "catalogManagement":false, "boxNetworkHosts": [],
                 "boxNetworkPackageSources": false
             }
         })
@@ -210,6 +210,29 @@ async fn key_revocation_is_scoped_immediate_and_idempotent() -> TestResult {
     let repeated = call(&router, request("POST", &revoke), None).await?;
     assert_eq!(repeated.status, StatusCode::OK);
     assert_eq!(repeated.json, revoked.json);
+    Ok(())
+}
+
+#[tokio::test]
+async fn gateway_write_authority_round_trips_through_the_admin_envelope() -> TestResult {
+    let f = Fixture::new().await?;
+    let router = admin(&f);
+    let path = format!("{ADMIN_PATH}/{}", f.app);
+    let get = || call(&router, request("GET", &path), None);
+    let mut envelope = get().await?.json["envelope"].clone();
+    assert_eq!(envelope["gatewayOwnsWrites"], false);
+    for enabled in [true, false] {
+        envelope["gatewayOwnsWrites"] = json!(enabled);
+        let updated = call(
+            &router,
+            request("PATCH", &path),
+            Some(json!({"envelope":envelope})),
+        )
+        .await?;
+        assert_eq!(updated.status, StatusCode::OK, "{}", updated.json);
+        assert_eq!(updated.json["envelope"], envelope);
+        assert_eq!(get().await?.json["envelope"], envelope);
+    }
     Ok(())
 }
 

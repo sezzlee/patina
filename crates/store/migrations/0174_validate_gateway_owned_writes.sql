@@ -1,0 +1,1 @@
+ALTER TABLE gateway_operation VALIDATE CONSTRAINT gateway_write_binding;

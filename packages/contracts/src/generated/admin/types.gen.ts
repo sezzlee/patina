@@ -295,6 +295,10 @@ export type Application = {
         boxNetworkHosts: Array<string>;
         boxNetworkPackageSources: boolean;
         catalogManagement: boolean;
+        /**
+         * Allow the registered gateway to authorize its own writes when the policy selects gateway approvals.
+         */
+        gatewayOwnsWrites?: boolean | undefined;
         maxGatewayToolTimeoutSeconds: number;
         maxNativeTools: NativeTools;
         maxWebSearch: WebSearch;
@@ -343,6 +347,10 @@ export type ApplicationEnvelope = {
     boxNetworkHosts: Array<string>;
     boxNetworkPackageSources: boolean;
     catalogManagement: boolean;
+    /**
+     * Allow the registered gateway to authorize its own writes when the policy selects gateway approvals.
+     */
+    gatewayOwnsWrites?: boolean | undefined;
     maxGatewayToolTimeoutSeconds: number;
     maxNativeTools: NativeTools;
     maxWebSearch: WebSearch;

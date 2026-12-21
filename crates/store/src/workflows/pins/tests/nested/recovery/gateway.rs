@@ -16,10 +16,10 @@ use sqlx::query;
 use std::collections::HashMap;
 use uuid::Uuid;
 
-async fn enable_write(f: &Fixture) -> TestResult {
+async fn enable_write(f: &Fixture, owned: bool) -> TestResult {
     query("UPDATE application SET tool_gateway_name='orders',tool_gateway_url='https://gateway.example/mcp',
-           allow_approval_forwarding=true WHERE id=$1")
-        .bind(f.app.0).execute(&f.pool).await?;
+           allow_approval_forwarding=NOT $2, gateway_owns_writes=$2 WHERE id=$1")
+        .bind(f.app.0).bind(owned).execute(&f.pool).await?;
     query("UPDATE profile_revision SET settings=settings || $2 WHERE profile_id=$1")
         .bind(&f.profile)
         .bind(json!({"toolPolicy":{"gateway":{"mode":"all"}}}))
@@ -40,10 +40,11 @@ async fn enable_write(f: &Fixture) -> TestResult {
     Ok(())
 }
 
-async fn approve_write(
+async fn prepare_write(
     tree: &Tree,
     leaf: RunFence,
     request: writes::WriteRequest<'_>,
+    owned: bool,
 ) -> TestResult<(RunFence, writes::PendingWrite)> {
     let f = &tree.f;
     let grant = gateway::live_gateway(&f.pool, leaf)
@@ -56,6 +57,15 @@ async fn approve_write(
     catalog::pin(&f.pool, leaf, grant.registration, &names)
         .await?
         .ok_or("missing catalog")?;
+    if owned {
+        let Some(writes::Permission::Send(pending)) =
+            writes::permitted(&f.pool, leaf, request, None).await?
+        else {
+            return Err("gateway write permission did not reach the nested agent".into());
+        };
+        assert!(pending.input_id.is_none());
+        return Ok((leaf, pending));
+    }
     let wait = InputWait::Write {
         server: None,
         name: request.tool_name.into(),
@@ -117,28 +127,44 @@ async fn approve_write(
         return Err("expected approved write".into());
     };
     assert_eq!(input, approval.input_id);
-    Ok((
-        resumed,
-        writes::PendingWrite {
-            input_id: Some(input),
-            operation_id: operation,
-        },
-    ))
+    let pending = writes::PendingWrite {
+        input_id: Some(input),
+        operation_id: operation,
+    };
+    assert!(matches!(
+        writes::permitted(&f.pool, resumed, request, Some(pending)).await?,
+        Some(writes::Permission::Send(_))
+    ));
+    Ok((resumed, pending))
 }
 
 #[tokio::test]
 async fn signed_gateway_can_verify_the_resumed_nested_step_before_receipt_loss() -> TestResult {
+    nested_receipt_loss(false).await
+}
+
+#[tokio::test]
+async fn nested_gateway_owned_write_blocks_replay_after_receipt_loss() -> TestResult {
+    nested_receipt_loss(true).await
+}
+
+async fn nested_receipt_loss(owned: bool) -> TestResult {
     let (f, worker) = setup(3).await?;
-    enable_write(&f).await?;
+    enable_write(&f, owned).await?;
     let now = workflows::database_now(&f.pool).await?;
     let mut outer = step("caller", &caller(&f));
     outer["gateway"] = json!(true);
+    let mut policy = json!({"version":1,"tools":{"native":"none","gateway":{"mode":"all"}},
+                            "approvals":"gateway"});
+    if !owned {
+        policy["approvals"] = json!("forward");
+        policy["gatewayApprovalKind"] = json!("gateway_tool");
+    }
     let request = serde_json::from_value(json!({
         "definition":workflow(&outer),"input":{},
         "limits":{"maxAttempts":1,"maxParallel":1,"maxInvocations":2},
         "deadlineAt":(now+TimeDelta::minutes(5)).to_rfc3339_opts(chrono::SecondsFormat::Millis,true),
-        "policy":{"version":1,"tools":{"native":"none","gateway":{"mode":"all"}},
-                  "approvals":"forward","gatewayApprovalKind":"gateway_tool"},
+        "policy":policy,
         "toolGateway":{"mode":"fenced-v1","token":"fixture-gateway-grant","productFence":7,"grantGeneration":2}
     }))?;
     Tree::admit_request(f, worker, request, now, true, async move |tree, parent| {
@@ -151,12 +177,11 @@ async fn signed_gateway_can_verify_the_resumed_nested_step_before_receipt_loss()
             tool_name: "cancel_order",
             arguments_sha256: [3; 32],
         };
-        let (leaf, pending) = approve_write(&tree, run, write).await?;
+        let (leaf, pending) = prepare_write(&tree, run, write, owned).await?;
         let f = &tree.f;
         let live = gateway::live_gateway(&f.pool, leaf)
             .await?
-            .ok_or("missing resumed grant")?;
-        assert!(writes::permitted(&f.pool, leaf, write, Some(pending)).await?);
+            .ok_or("missing nested grant")?;
         let sent = writes::authorize_write(&f.pool, leaf, write, pending, &live)
             .await?
             .ok_or("write refused")?;

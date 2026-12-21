@@ -129,6 +129,19 @@ pub struct PolicyInputs {
 }
 
 impl PolicyInputs {
+    fn allows_tool(&self, name: &str, ceiling: &Value) -> bool {
+        self.agent_gateway.as_ref().is_none_or(|a| {
+            a.as_array()
+                .is_some_and(|names| names.iter().any(|n| n == name))
+        }) && [
+            Some(ceiling),
+            self.profile_gateway.as_ref(),
+            self.run_gateway.as_ref(),
+        ]
+        .into_iter()
+        .all(|policy| policy_allows(policy, name))
+    }
+
     #[must_use]
     pub fn permits_gateway(&self) -> bool {
         [self.profile_gateway.as_ref(), self.run_gateway.as_ref()]
@@ -408,17 +421,7 @@ pub async fn pin<S: std::hash::BuildHasher>(
     ).bind(app.0).bind(run.run_id.0).bind(registration).fetch_all(&mut *tx).await?;
     let mut pinned = Vec::new();
     for mut tool in tools {
-        if inputs.agent_gateway.as_ref().is_none_or(|a| {
-            a.as_array()
-                .is_some_and(|names| names.iter().any(|n| *n == tool.original_name))
-        }) && [
-            Some(&ceiling),
-            inputs.profile_gateway.as_ref(),
-            inputs.run_gateway.as_ref(),
-        ]
-        .into_iter()
-        .all(|policy| policy_allows(policy, &tool.original_name))
-        {
+        if inputs.allows_tool(&tool.original_name, &ceiling) {
             let Some(model_name) = names.get(&tool.original_name) else {
                 return Ok(None);
             };
@@ -488,8 +491,10 @@ pub async fn eligible(
     if grant.registration != registration {
         return Ok(std::collections::HashSet::new());
     }
-    let effect =
-        (!super::writes::forwards_tool_approvals(&mut tx, run).await?).then_some(Effect::Read);
+    let effect = super::writes::write_mode(&mut tx, run)
+        .await?
+        .is_none()
+        .then_some(Effect::Read);
     enabled(&mut tx, run, registration, None, effect).await
 }
 
@@ -525,11 +530,6 @@ async fn enabled(
         .fetch_all(tx).await?;
     Ok(rows
         .into_iter()
-        .filter_map(|(name, ceiling)| {
-            (policy_allows(Some(&ceiling), &name)
-                && policy_allows(policies.profile_gateway.as_ref(), &name)
-                && policy_allows(policies.run_gateway.as_ref(), &name))
-            .then_some(name)
-        })
+        .filter_map(|(name, ceiling)| policies.allows_tool(&name, &ceiling).then_some(name))
         .collect())
 }

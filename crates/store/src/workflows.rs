@@ -80,6 +80,7 @@ pub enum SubmitWorkflowOutcome {
     GatewayUnavailable,
     BudgetUnavailable,
     PolicyUnavailable,
+    PolicyRefused(crate::PolicyRefusal),
     LedgerUnavailable,
     AuthorityExceeded,
     DepthExceeded,
@@ -155,11 +156,24 @@ pub async fn submit_workflow(
     if let Some(found) = submission(&mut tx, scope, key).await? {
         return replay(&mut tx, scope, found, &digest).await;
     }
-    let policy: Option<String> =
-        query_scalar("SELECT execution_policy_version FROM application WHERE id=$1")
-            .bind(app.0)
-            .fetch_one(&mut *tx)
-            .await?;
+    let (policy, gateway_owns_writes): (Option<String>, bool) = query_as(
+        "SELECT execution_policy_version, gateway_owns_writes FROM application WHERE id=$1",
+    )
+    .bind(app.0)
+    .fetch_one(&mut *tx)
+    .await?;
+    if !gateway_owns_writes
+        && request
+            .policy
+            .as_ref()
+            .is_some_and(|p| p.approvals == Some(patina_contracts::v1::Approvals::Gateway))
+    {
+        return Ok(SubmitWorkflowOutcome::PolicyRefused(
+            crate::PolicyRefusal::PolicyOutsideEnvelope {
+                violations: vec![crate::EnvelopeViolation::GatewayOwnedWrites],
+            },
+        ));
+    }
     match policy.as_deref() {
         Some(crate::execution::ROOT_LEDGER) => return Ok(SubmitWorkflowOutcome::PolicyUnavailable),
         Some(crate::execution::AUTHORITY) => (),

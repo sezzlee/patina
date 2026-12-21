@@ -43,6 +43,7 @@ struct Tool {
     writes: bool,
     ceiling: Value,
     approvals: bool,
+    gateway_owns_writes: bool,
     registration: i64,
     schema: Value,
     definition: String,
@@ -71,11 +72,14 @@ impl Graph<'_> {
     fn agent(&self, parent: Option<&Authority>, agent: &Value, gateway: bool) -> Option<Authority> {
         let target = for_agent(self.profiles, agent, self.policy.cloned())?;
         let mut candidate = resolved_model(&target)?;
-        // A future submission can request approval forwarding. A session
+        // A future submission can select either write policy. A session
         // already has its policy, and an assignment has no gateway grant.
         if gateway {
             if !self.pinned && target.approvals {
                 candidate.permissions.rights.insert(Right::ForwardApproval);
+            }
+            if !self.pinned && target.gateway_owns_writes {
+                candidate.permissions.rights.insert(Right::GatewayWrites);
             }
             for tool in self.tools {
                 if target.allows_gateway(&tool.name, &tool.ceiling) {
@@ -102,13 +106,13 @@ impl Graph<'_> {
 
     fn allows_tool(&self, caller: Option<&Authority>, tool: &Tool) -> bool {
         if !crate::gateway::policy_allows(Some(&tool.ceiling), &tool.name)
-            || (tool.writes && !tool.approvals)
+            || (tool.writes && !tool.approvals && !tool.gateway_owns_writes)
         {
             return false;
         }
         if let Some(a) = caller {
             return a.permissions.rights.contains(&tool.right())
-                && (!tool.writes || a.permissions.rights.contains(&Right::ForwardApproval));
+                && (!tool.writes || a.permissions.gateway_write_right().is_some());
         }
         if !self.pinned {
             return true;
@@ -116,7 +120,12 @@ impl Graph<'_> {
         self.policy.is_some_and(|p| {
             crate::gateway::policy_allows(p.pointer("/tools/gateway"), &tool.name)
                 && (!tool.writes
-                    || (p["approvals"] == "forward" && p["gatewayApprovalKind"] == "gateway_tool"))
+                    || super::gateway_write_right(
+                        Some(p),
+                        tool.approvals,
+                        tool.gateway_owns_writes,
+                    )
+                    .is_some())
         })
     }
 
@@ -203,9 +212,10 @@ async fn granted_profiles(
     problems: &mut Vec<String>,
 ) -> Result<Profiles, StoreError> {
     let mut profiles = Profiles::new();
+    // Activation runs this at schema 0150, before 0173 adds gateway_owns_writes.
     let rows=query_as::<_,Target>(concat!("SELECT p.settings,NULL::jsonb AS policy,NULL::jsonb AS agent,NULL::jsonb AS identity,
           p.profile_id,p.revision,p.credential_ref,coalesce(k.provider_key_id,k.subscription_account_id) AS credential_id,
-          p.allowed_models,a.max_native_tools,a.max_web_search,a.allow_approval_forwarding AS approvals,
+          p.allowed_models,a.max_native_tools,a.max_web_search,a.allow_approval_forwarding AS approvals,coalesce((to_jsonb(a)->>'gateway_owns_writes')::boolean,false) AS gateway_owns_writes,
           p.max_model_calls,p.max_output_tokens,p.deadline_ms
           FROM application a JOIN application_profile ap ON ap.application_id=a.id
           JOIN profile_revision p ON p.profile_id=ap.profile_id
@@ -299,7 +309,7 @@ pub(crate) async fn targets(
     let profiles = granted_profiles(conn, app, problems).await?;
     let tools: Vec<Tool> = query_as(
         "SELECT t.original_name AS name,coalesce(t.effect_override,CASE WHEN t.definition->'readOnly'='true' THEN 'read' ELSE 'write' END)='write' AS writes,
-           s.tool_ceiling AS ceiling,a.allow_approval_forwarding AS approvals,s.registration_generation AS registration,
+           s.tool_ceiling AS ceiling,a.allow_approval_forwarding AS approvals,coalesce((to_jsonb(a)->>'gateway_owns_writes')::boolean,false) AS gateway_owns_writes,s.registration_generation AS registration,
            coalesce(t.definition->'inputSchema','null'::jsonb) AS schema,encode(sha256(convert_to(t.definition::text,'UTF8')),'hex') AS definition
          FROM mcp_tool_policy t JOIN mcp_server_policy s USING(application_id)
          JOIN application a ON a.id=t.application_id AND a.gateway_registration_generation=s.registration_generation

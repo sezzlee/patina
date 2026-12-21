@@ -116,9 +116,7 @@ impl Item<'_> {
                         matches!(right, Right::Gateway { tool: name, write: effect, .. }
                             if name == &tool.name && *effect == write)
                     });
-                    if !allowed
-                        || (write && !child.permissions.rights.contains(&Right::ForwardApproval))
-                    {
+                    if !allowed || (write && child.permissions.gateway_write_right().is_none()) {
                         return Ok(Outcome::AuthorityExceeded);
                     }
                 }
@@ -409,7 +407,10 @@ impl Item<'_> {
             definition,
         });
         if write {
-            required.rights.insert(Right::ForwardApproval);
+            let Some(right) = owner.permissions.gateway_write_right() else {
+                return Ok(Outcome::AuthorityExceeded);
+            };
+            required.rights.insert(right);
         }
         candidate.permissions = required.clone();
         candidate.destinations.clear();

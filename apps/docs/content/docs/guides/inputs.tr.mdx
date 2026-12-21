@@ -35,6 +35,27 @@ if (
 | `external_mcp_write` | Aynı seçenekler geçerlidir. Yalnızca kullanıcı kalıcı izni açıkça isterse `approve_always` gönderin.                                                                                                            |
 | `mcp_elicitation`    | Sunucu içeriğine ve bağlantılarına güvenmeyin. Form için `accept` ile şemaya uygun `content` gönderin. URL için `accept` ile `content` alanını atlayın veya null gönderin. `decline` ve `cancel` da geçerlidir. |
 
+## Gateway üzerinden yazma
+
+Yazma işlemlerine kimin izin vereceğini oturumun veya iş akışının `policy.approvals` alanıyla seçin. Alanı boş bırakırsanız veya `"decline"` seçerseniz yazma istekleri reddedilir. `"forward"` modunda `gatewayApprovalKind: "gateway_tool"` ayarlayın. Operatör `allowApprovalForwarding` iznini açar ve profil onayları destekler. Patina her yazma isteğini göndermeden önce `gateway` girdisinin yanıtını bekler.
+
+Kayıtlı gateway’iniz yetkileri denetleyip gereken onayları kendisi alıyorsa operatör uygulamada `gatewayOwnsWrites` iznini açabilir. Bu izin varsayılan olarak kapalıdır. Aşağıdaki politika ve geçerli bir `fenced-v1` yetkisiyle model listedeki yazma aracını doğrudan çağırabilir.
+
+```json
+{
+  "version": 1,
+  "tools": {
+    "native": "none",
+    "gateway": { "mode": "allowlist", "tools": ["cancel_order"] }
+  },
+  "approvals": "gateway"
+}
+```
+
+Operatör izni kapalıysa Patina `403 forbidden` döndürür. Gateway modunda `gatewayApprovalKind` alanı ve profilin `approvals` yeteneği gerekmez. Uygulama, profil, ajan ve araç düzeyindeki kısıtlamalar geçerlidir. Harici MCP sunucularına yazmak için hâlâ `"forward"` gerekir.
+
+Patina yazma işlemini göndermeden önce kaydeder. Bu işlem için `input.requested` olayı üretmez ve işlemi otomatik olarak yinelemez. İşlemin başlamış olma ihtimali varsa ve sonuç bilinmiyorsa run `needs_attention` durumuna geçer. Nasıl ilerleyeceğinize karar vermeden önce gateway kayıtlarını kontrol edin.
+
 ## Ajanın soruları
 
 Operatör profil sürümünde `askUser` seçeneğini açar. Varsayılanı kapalıdır ve alt ajanlar kullanamaz. `ask_user` tek çağrıda 1–4 soru sorar. Her girdinin `request.question` alanında bir metin veya seçim sorusu bulunur.

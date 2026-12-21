@@ -35,6 +35,27 @@ These methods [read](/docs/reference/api/get-run-input) and [answer](/docs/refer
 | `external_mcp_write` | Same as gateway. Offer `approve_always` only when the user explicitly wants standing permission.                                                                                                                         |
 | `mcp_elicitation`    | Treat server content and links as untrusted. Use `accept` with schema-valid `content` for a form, or omit `content` for a URL. Explicit `content: null` is equivalent to omission. Users can also `decline` or `cancel`. |
 
+## Gateway writes
+
+Use `policy.approvals` on the session or workflow to choose who authorizes writes. Omitting it or setting it to `"decline"` denies writes. In `"forward"` mode, set `gatewayApprovalKind: "gateway_tool"`. The operator enables `allowApprovalForwarding` and the profile supports approvals. Patina pauses for a `gateway` input before sending each gateway write.
+
+If your registered gateway checks permissions and obtains any required approvals itself, the operator can enable `gatewayOwnsWrites` on the application. It defaults to false. With a fenced gateway grant, this policy lets the model call the listed write tool directly.
+
+```json
+{
+  "version": 1,
+  "tools": {
+    "native": "none",
+    "gateway": { "mode": "allowlist", "tools": ["cancel_order"] }
+  },
+  "approvals": "gateway"
+}
+```
+
+Without the operator flag, Patina returns `403 forbidden`. Gateway mode needs neither `gatewayApprovalKind` nor the profile’s `approvals` capability. The application ceiling, profile, agent and tool settings still restrict access. External MCP writes still require `"forward"`.
+
+Patina records the write before sending it and emits no `input.requested` for it. It never automatically retries the write. If the gateway may have started it and the outcome is unknown, the run enters `needs_attention`. Check the gateway’s records before deciding how to proceed.
+
 ## Agent questions
 
 The operator enables `askUser` on a profile revision. It defaults off. Inline delegates cannot ask questions. One `ask_user` call asks 1–4 questions. Each input's `request.question` contains one text or choice question.

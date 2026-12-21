@@ -2423,6 +2423,7 @@ export const zApplication = z.object({
         boxNetworkHosts: z.array(z.string()).max(200),
         boxNetworkPackageSources: z.boolean(),
         catalogManagement: z.boolean(),
+        gatewayOwnsWrites: z.boolean().optional(),
         maxGatewayToolTimeoutSeconds: z.int().gte(1).lte(3600),
         maxNativeTools: zNativeTools,
         maxWebSearch: zWebSearch
@@ -2455,6 +2456,7 @@ export const zApplicationEnvelope = z.strictObject({
     boxNetworkHosts: z.array(z.string()).max(200),
     boxNetworkPackageSources: z.boolean(),
     catalogManagement: z.boolean(),
+    gatewayOwnsWrites: z.boolean().optional(),
     maxGatewayToolTimeoutSeconds: z.int().gte(1).lte(3600),
     maxNativeTools: zNativeTools,
     maxWebSearch: zWebSearch

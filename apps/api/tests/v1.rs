@@ -822,6 +822,38 @@ async fn rust_box_network_requires_current_application_approval() -> TestResult 
 }
 
 #[tokio::test]
+async fn gateway_writes_require_the_operator_envelope() -> TestResult {
+    let f = Fixture::new().await?;
+    let body = json!({
+        "agent":{"type":"inline","definition":{"formatVersion":1,"profile":{"id":f.profile,"revision":1}}},
+        "policy":{"version":1,"tools":{"native":"none","gateway":{"mode":"all"}},"approvals":"gateway"}
+    });
+    let create = || {
+        call(
+            &f.router,
+            f.request("POST", "/v1/sessions"),
+            Some(body.clone()),
+        )
+    };
+    create().await?.assert_error(StatusCode::FORBIDDEN,"forbidden",
+        "The execution policy asks for more than the application is allowed (gateway-owned writes).");
+    query("UPDATE application SET gateway_owns_writes=true WHERE id=$1")
+        .bind(f.app)
+        .execute(&f.pool)
+        .await?;
+    let session = create().await?;
+    assert_eq!(session.status, StatusCode::CREATED, "{}", session.json);
+    query("UPDATE application SET gateway_owns_writes=false WHERE id=$1")
+        .bind(f.app)
+        .execute(&f.pool)
+        .await?;
+    f.submit(session.id("id"),"revoked","",json!({"input":{"kind":"text","text":"hello"}})).await?
+        .assert_error(StatusCode::FORBIDDEN,"forbidden",
+        "The execution policy asks for more than the application is allowed (gateway-owned writes).");
+    Ok(())
+}
+
+#[tokio::test]
 async fn create_session_allows_web_search_and_explicit_off() -> TestResult {
     let fixture = Fixture::new().await?;
     let create = |web_search: Option<Value>| {

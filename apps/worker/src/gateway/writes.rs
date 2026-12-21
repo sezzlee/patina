@@ -48,23 +48,21 @@ impl GatewayTools<'_> {
             tool_name: &tool.original_name,
             arguments_sha256: Sha256::digest(arguments).into(),
         };
-        if !matches!(
-            writes::permitted(self.pool, self.run, request, pending).await,
-            Ok(true)
-        ) {
-            return DispatchOutcome::RejectedWithMessage(
+        let pending = match writes::permitted(self.pool, self.run, request, pending).await {
+            Ok(Some(writes::Permission::Send(write))) => write,
+            Ok(Some(writes::Permission::RequestApproval)) => {
+                return DispatchOutcome::Parked(Box::new(patina_tools::ParkedCall::Input(
+                    patina_tools::InputWait::Write {
+                        server: None,
+                        name: tool.original_name.clone(),
+                        arguments: request.arguments_sha256,
+                        summary: argument_preview(&tool.definition, input),
+                    },
+                )));
+            }
+            Ok(None) | Err(_) => return DispatchOutcome::RejectedWithMessage(
                 "Gateway write requires an enabled tool, approval forwarding and valid consent on resume.".into(),
-            );
-        }
-        let Some(pending) = pending else {
-            return DispatchOutcome::Parked(Box::new(patina_tools::ParkedCall::Input(
-                patina_tools::InputWait::Write {
-                    server: None,
-                    name: tool.original_name.clone(),
-                    arguments: request.arguments_sha256,
-                    summary: argument_preview(&tool.definition, input),
-                },
-            )));
+            ),
         };
         let call = ApprovedCall {
             request,

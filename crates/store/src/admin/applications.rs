@@ -69,6 +69,9 @@ pub struct ApplicationRecord {
     pub max_gateway_tool_timeout_seconds: i32,
     pub allow_subscription: bool,
     pub allow_approval_forwarding: bool,
+    // Activation reads applications at schema 0150, before 0173 adds this column.
+    #[sqlx(default)]
+    pub gateway_owns_writes: bool,
     pub catalog_management: bool,
     pub box_network_hosts: Vec<String>,
     pub box_network_package_sources: bool,
@@ -297,7 +300,7 @@ pub async fn update_application(
              root_max_invocations = $43,
              root_max_invocation_attempts = $44,
              root_max_tasks = $45,
-             root_max_messages = $46
+             root_max_messages = $46, gateway_owns_writes = $47
          WHERE id = $1",
     )
     .bind(id.0)
@@ -346,6 +349,7 @@ pub async fn update_application(
     .bind(application.root_max_invocation_attempts)
     .bind(application.root_max_tasks)
     .bind(application.root_max_messages)
+    .bind(application.gateway_owns_writes)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -479,6 +483,7 @@ impl ApplicationRecord {
             self.max_gateway_tool_timeout_seconds = envelope.max_gateway_tool_timeout_seconds;
             self.allow_subscription = envelope.allow_subscription;
             self.allow_approval_forwarding = envelope.allow_approval_forwarding;
+            self.gateway_owns_writes = envelope.gateway_owns_writes;
             self.catalog_management = envelope.catalog_management;
             self.box_network_hosts = envelope.box_network_hosts;
             self.box_network_package_sources = envelope.box_network_package_sources;

@@ -327,6 +327,7 @@ fn to_application(record: ApplicationRecord, source: Source) -> Result<Applicati
             max_gateway_tool_timeout_seconds: record.max_gateway_tool_timeout_seconds,
             allow_subscription: record.allow_subscription,
             allow_approval_forwarding: record.allow_approval_forwarding,
+            gateway_owns_writes: record.gateway_owns_writes,
             catalog_management: record.catalog_management,
             box_network_hosts: record.box_network_hosts,
             box_network_package_sources: record.box_network_package_sources,
