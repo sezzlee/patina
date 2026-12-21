@@ -429,6 +429,16 @@ impl Reply {
         );
     }
 
+    fn assert_session_busy(&self, run: &str) {
+        let id = self.headers["x-request-id"].to_str().unwrap_or_default();
+        assert!(Uuid::parse_str(id).is_ok());
+        assert_eq!(self.status, StatusCode::CONFLICT);
+        assert_eq!(
+            self.json,
+            json!({"code":"session_busy","message":"The session already has an active run.","requestId":id,"runId":run})
+        );
+    }
+
     fn id(&self, field: &str) -> &str {
         let id = self.json[field].as_str().unwrap_or_default();
         assert!(Uuid::parse_str(id).is_ok());
@@ -1031,11 +1041,7 @@ async fn submit_golden_replay_conflict_busy_and_gateway_refusal() -> TestResult 
     fixture
         .submit(session, "second", "", prompt("hello"))
         .await?
-        .assert_error(
-            StatusCode::CONFLICT,
-            "session_busy",
-            "The session already has an active run.",
-        );
+        .assert_session_busy(run_id);
     Ok(())
 }
 
@@ -1573,6 +1579,75 @@ async fn run_lookup_reconcile_and_cancel_goldens() -> TestResult {
 }
 
 #[tokio::test]
+async fn cancel_wait_timeout_leaves_the_blocker_visible() -> TestResult {
+    let f = Fixture::for_model_calls().await?;
+    let session = f.new_session().await?;
+    let id = session.id("id");
+    let submitted = f.submit(id, "first", "", prompt("hello")).await?;
+    let run = accounting::claim(&f).await?;
+    let path = format!("/v1/runs/{}/cancel?wait=1", submitted.id("runId"));
+    let pending = call(&f.router, f.request("POST", &path), None).await?;
+    assert_eq!(pending.status, StatusCode::ACCEPTED);
+    assert_eq!(pending.json["status"], "running");
+    f.submit(id, "next", "", prompt("continue"))
+        .await?
+        .assert_session_busy(submitted.id("runId"));
+    patina_store::execution::finish_run(
+        &f.pool,
+        run.fence,
+        patina_store::execution::Finished::Cancelled,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancel_wait_checks_bounds_before_cancelling_and_releases_the_session() -> TestResult {
+    use patina_store::execution::{Finished, finish_run, run_has_cancel_request};
+    let f = Fixture::for_model_calls().await?;
+    let session = f.new_session().await?;
+    let id = session.id("id");
+    let submitted = f.submit(id, "first", "", prompt("hello")).await?;
+    let path = format!("/v1/runs/{}/cancel", submitted.id("runId"));
+    let run = accounting::claim(&f).await?;
+    for query in ["wait=0", "wait=61", "wait=1&wait=2"] {
+        let invalid = call(
+            &f.router,
+            f.request("POST", &format!("{path}?{query}")),
+            None,
+        )
+        .await?;
+        assert_eq!(invalid.status, StatusCode::BAD_REQUEST);
+    }
+    assert!(!run_has_cancel_request(&f.pool, run.fence).await?);
+    let worker = async {
+        while !run_has_cancel_request(&f.pool, run.fence).await? {
+            tokio::task::yield_now().await;
+        }
+        finish_run(&f.pool, run.fence, Finished::Cancelled).await?;
+        Ok::<_, Box<dyn Error>>(())
+    };
+    let (reply, ()) = tokio::time::timeout(DB_TIMEOUT, async {
+        tokio::try_join!(
+            call(
+                &f.router,
+                f.request("POST", &format!("{path}?wait=10")),
+                None
+            ),
+            worker
+        )
+    })
+    .await??;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.json["status"], "cancelled");
+    assert_eq!(
+        f.submit(id, "next", "", prompt("continue")).await?.status,
+        StatusCode::ACCEPTED
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn cross_application_and_actor_resources_are_hidden() -> TestResult {
     let fixture = Fixture::new().await?;
     let session = fixture.new_session().await?;
@@ -1648,11 +1723,7 @@ async fn session_deletion_is_scoped_and_has_durable_receipts() -> TestResult {
     let submitted = fixture.submit(id, "first", "", prompt("hello")).await?;
     assert_eq!(submitted.status, StatusCode::ACCEPTED);
     let busy = call(router, fixture.request("DELETE", &path), None).await?;
-    busy.assert_error(
-        StatusCode::CONFLICT,
-        "session_busy",
-        "The session already has an active run.",
-    );
+    busy.assert_session_busy(submitted.id("runId"));
     assert_hidden(call(router, fixture.request("GET", &receipt_path), None).await?);
 
     let run_id = submitted.id("runId");

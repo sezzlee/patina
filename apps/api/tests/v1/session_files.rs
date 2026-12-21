@@ -346,17 +346,16 @@ async fn session_files_busy_blocks_mutations_only() -> TestResult {
         upload(&fixture, &url, bytes.clone()).await?.status,
         StatusCode::OK
     );
-    assert_eq!(
-        fixture
-            .submit(session, "files-busy", "", prompt("keep running"))
-            .await?
-            .status,
-        StatusCode::ACCEPTED
-    );
+    let submitted = fixture
+        .submit(session, "files-busy", "", prompt("keep running"))
+        .await?;
+    assert_eq!(submitted.status, StatusCode::ACCEPTED);
     let busy = upload(&fixture, &url, bytes).await?;
     assert_code(&busy, StatusCode::CONFLICT, "session_busy");
+    assert_eq!(busy.id("runId"), submitted.id("runId"));
     let busy = call(&fixture.router, fixture.request("DELETE", &url), None).await?;
     assert_code(&busy, StatusCode::CONFLICT, "session_busy");
+    assert_eq!(busy.id("runId"), submitted.id("runId"));
     assert_eq!(
         call(&fixture.router, fixture.request("GET", &base), None)
             .await?

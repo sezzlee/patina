@@ -434,7 +434,7 @@ async fn a_boxed_run_parks_only_after_its_workspace_is_saved_and_resumes_in_a_ne
     let worker = fixture.worker();
     let park = || Err(RunError::Park(Box::new(PendingPark::fixture(server))));
     assert!(matches!(
-        worker.settle_park(claim.fence, park(), false).await,
+        worker.settle_park(claim.fence, park(), false, None).await,
         Err(RunError::Failed(_))
     ));
     assert_eq!(
@@ -442,7 +442,7 @@ async fn a_boxed_run_parks_only_after_its_workspace_is_saved_and_resumes_in_a_ne
         "running"
     );
     assert!(matches!(
-        worker.settle_park(claim.fence, park(), true).await,
+        worker.settle_park(claim.fence, park(), true, None).await,
         Err(RunError::Parked)
     ));
     let status: String =
@@ -517,7 +517,7 @@ async fn a_boxed_run_without_a_saved_workspace_does_not_park() -> TestResult {
     .await?;
     let worker = fixture.worker();
     let pending = Err(RunError::Park(Box::new(PendingPark::fixture(server))));
-    let result = worker.settle_park(claim.fence, pending, false).await;
+    let result = worker.settle_park(claim.fence, pending, false, None).await;
     assert!(
         matches!(
             &result,

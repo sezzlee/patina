@@ -15,7 +15,7 @@ use crate::{
     },
     ledger::Guard,
     session_boxes::{self, Placement},
-    session_history::{HistoryTurn, append_turn, committed_turn_matches},
+    session_history::{Ending, HistoryTurn, PartialTurn, append_turn, committed_turn_matches},
 };
 
 pub const LEGACY: &str = ExecutionPolicyVersion::LegacyV1.as_str();
@@ -803,6 +803,9 @@ async fn dispatch_scoped_run(
                            AND t.phase = 'ready')) AS resumed,
                  (SELECT x.root_id FROM team_turn x
                   WHERE (x.application_id,x.run_id)=(run.application_id,run.id)) AS team_root_id
+         ), resumed_turn AS (
+             DELETE FROM run_partial_turn p USING claimed c
+             WHERE c.resumed AND (p.application_id,p.run_id)=(c.application_id,c.run_id)
          ), checkpoint AS (
              INSERT INTO run_step (application_id, run_id, sequence, fence, kind, payload)
              SELECT application_id, run_id, step_sequence, fence, 'started', 'null'::jsonb
@@ -1515,6 +1518,7 @@ pub enum Finished {
     SucceededWithHistory(RunResult, HistoryTurn),
     Failed(RunFailure),
     FailedWithProviderDetail(RunFailure, Box<ProviderFailureDetail>),
+    RequestRejected(RunFailure, Box<ProviderFailureDetail>),
     Cancelled,
     NeedsAttention,
 }
@@ -1540,6 +1544,16 @@ pub async fn finish_run_with_context(
     outcome: Finished,
     context_trimmed: ContextTrimmed,
 ) -> Result<FinishState, StoreError> {
+    finish_run_with_history(pool, run, outcome, context_trimmed, None).await
+}
+
+pub async fn finish_run_with_history(
+    pool: &PgPool,
+    run: RunFence,
+    outcome: Finished,
+    context_trimmed: ContextTrimmed,
+    mut partial: Option<PartialTurn>,
+) -> Result<FinishState, StoreError> {
     let mut tx = pool.begin().await?;
     let ledger = Guard::for_fence(&mut tx, run).await?;
     if let Some(guard) = &ledger {
@@ -1562,6 +1576,9 @@ pub async fn finish_run_with_context(
     };
     let mut outcome = match outcome {
         Finished::Succeeded(_) | Finished::SucceededWithHistory(..) if stopped => {
+            if let Finished::SucceededWithHistory(_, turn) = outcome {
+                partial = Some(PartialTurn::from_answer(turn));
+            }
             Finished::Failed(RunFailure {
                 code: FailureCode::AnomalyDetected,
                 message: "The run reached a configured anomaly threshold.".into(),
@@ -1596,17 +1613,32 @@ pub async fn finish_run_with_context(
             let state =
                 split_answers::park(&mut tx, guard, run, result, turn, context_trimmed).await?;
             if state == FinishState::Finished {
+                if let Finished::SucceededWithHistory(_, turn) = outcome {
+                    PartialTurn::from_answer(turn).stage(&mut tx, run).await?;
+                }
                 tx.commit().await?;
             }
             return Ok(state);
         }
-        outcome = commit_answer(&mut tx, run, outcome, pending_write).await?;
+        if pending_write && let Finished::SucceededWithHistory(_, turn) = outcome {
+            partial = Some(PartialTurn::from_answer(turn));
+            outcome = Finished::NeedsAttention;
+        } else {
+            outcome = commit_answer(&mut tx, run, outcome, pending_write).await?;
+        }
     }
     let success = matches!(
         outcome,
         Finished::Succeeded(_) | Finished::SucceededWithHistory(..)
     );
+    let rejected = matches!(outcome, Finished::RequestRejected(..));
     let state = write_run_outcome(&mut tx, run, outcome, context_trimmed, None).await?;
+    if !success && let Some(partial) = partial {
+        let saved = save_interruption(&mut tx, run, partial, &state, rejected).await?;
+        if saved != FinishState::Finished || state == FinishState::FenceLost {
+            return Ok(saved);
+        }
+    }
     if state == FinishState::Finished {
         if let Some(guard) = ledger
             && !guard.finish(&mut tx, run, success).await?
@@ -1616,6 +1648,49 @@ pub async fn finish_run_with_context(
         tx.commit().await?;
     }
     Ok(state)
+}
+
+// Read back the status chosen by write_run_outcome under the same row lock.
+// A retry can only confirm a previously committed turn, never append one.
+async fn save_interruption(
+    conn: &mut PgConnection,
+    run: RunFence,
+    partial: PartialTurn,
+    state: &FinishState,
+    rejected: bool,
+) -> Result<FinishState, StoreError> {
+    let status: Option<String> = query_scalar(
+        "SELECT status::text FROM run WHERE (application_id,id,fence,session_id)=($1,$2,$3,$4)",
+    )
+    .bind(run.application_id.0)
+    .bind(run.run_id.0)
+    .bind(run.fence)
+    .bind(partial.turn.session_id.0)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let ending = match status.as_deref() {
+        Some("needs_attention") if *state == FinishState::Finished => {
+            partial.stage(conn, run).await?;
+            return Ok(FinishState::Finished);
+        }
+        Some("cancelled") => Ending::Cancelled,
+        Some("failed") if rejected => Ending::RequestRejected,
+        Some("failed") => Ending::Failed,
+        _ => return Ok(FinishState::FenceLost),
+    };
+    let turn = partial.finish(ending)?;
+    if *state == FinishState::FenceLost {
+        return Ok(match committed_turn_matches(conn, run, &turn).await? {
+            Some(true) => FinishState::Finished,
+            Some(false) => FinishState::HistoryMismatch,
+            None => FinishState::FenceLost,
+        });
+    }
+    Ok(if append_turn(conn, run, &turn).await? {
+        FinishState::Finished
+    } else {
+        FinishState::HistoryMismatch
+    })
 }
 
 async fn commit_answer(
@@ -1662,7 +1737,8 @@ async fn write_run_outcome(
             ("succeeded", Some(json!(result)), None, None)
         }
         Finished::Failed(failure) => ("failed", None, Some(json!(failure)), None),
-        Finished::FailedWithProviderDetail(failure, detail) => (
+        Finished::FailedWithProviderDetail(failure, detail)
+        | Finished::RequestRejected(failure, detail) => (
             "failed",
             None,
             Some(json!(failure)),
@@ -1760,7 +1836,8 @@ async fn expire_recovered_queue(
     pool: &PgPool,
     application: Option<ApplicationId>,
 ) -> Result<(), StoreError> {
-    query(
+    let mut tx = pool.begin().await?;
+    let written = query_as::<_, (Uuid,Uuid)>(
         "WITH due AS (
              SELECT application_id, id FROM run r
              WHERE ($1::uuid IS NULL OR r.application_id = $1) AND r.status = 'queued'
@@ -1783,12 +1860,16 @@ async fn expire_recovered_queue(
          INSERT INTO run_event (application_id, run_id, seq, type, payload)
          SELECT application_id, id, last_event_seq, 'run.failed',
                 jsonb_build_object('failure', jsonb_strip_nulls(jsonb_build_object('code', failure_code, 'message', failure_message, 'reason', failure_reason)))
-         FROM failed",
+         FROM failed RETURNING application_id,run_id",
     )
     .bind(application.map(|app| app.0))
     .bind(LEGACY_POLICIES)
-    .execute(pool)
+    .fetch_all(&mut *tx)
     .await?;
+    for (app, id) in written {
+        crate::session_history::finish_wait(&mut tx, ApplicationId(app), RunId(id)).await?;
+    }
+    tx.commit().await?;
     Ok(())
 }
 
@@ -1938,6 +2019,7 @@ async fn retire_maintenance(
 ) -> Result<u64, StoreError> {
     let count = rows.len() as u64;
     for (app, id, ledger) in rows {
+        crate::session_history::finish_wait(&mut tx, ApplicationId(app), RunId(id)).await?;
         if ledger && let Some(guard) = Guard::lock(&mut tx, ApplicationId(app), RunId(id)).await? {
             guard.retire(&mut tx).await?;
         }
@@ -2041,7 +2123,10 @@ pub async fn fail_unhostable_box_runs(
                  updated_at = clock_timestamp()
              FROM due WHERE (r.application_id, r.id) = (due.application_id, due.id)
              RETURNING r.application_id, r.id, r.execution_node_id, r.last_event_seq, r.status, r.failure_code,
-                       r.failure_message, due.tool_call_id, due.unresolved
+                       r.failure_message, due.tool_call_id, due.unresolved, r.fence
+         ), stopped_wait AS (
+             UPDATE run_partial_turn p SET fence=f.fence FROM failed f
+             WHERE f.tool_call_id IS NOT NULL AND (p.application_id,p.run_id,p.fence)=(f.application_id,f.id,f.fence-1)
          ), consumed AS (
              DELETE FROM outbox o USING failed f WHERE o.run_id = f.id AND o.topic = 'run.dispatch'
          ), closed AS (

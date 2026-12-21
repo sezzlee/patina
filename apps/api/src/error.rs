@@ -15,6 +15,7 @@ pub(crate) struct ApiError {
     status: StatusCode,
     code: ErrorCode,
     message: String,
+    run_id: Option<patina_contracts::RunId>,
     retry_after: Option<i64>,
     resets_at: Option<String>,
     details: Option<Box<patina_contracts::v1::PlanLimitExceeded>>,
@@ -26,10 +27,17 @@ impl ApiError {
             status,
             code,
             message: message.into(),
+            run_id: None,
             retry_after: None,
             resets_at: None,
             details: None,
         }
+    }
+
+    pub(crate) fn session_busy(id: patina_contracts::RunId, message: &'static str) -> Self {
+        let mut error = Self::new(StatusCode::CONFLICT, ErrorCode::SessionBusy, message);
+        error.run_id = Some(id);
+        error
     }
 
     pub(crate) fn plan_limit(details: patina_contracts::v1::PlanLimitExceeded) -> Self {
@@ -162,6 +170,7 @@ impl IntoResponse for ApiError {
                 code: self.code,
                 message: self.message,
                 request_id,
+                run_id: self.run_id,
                 resets_at: self.resets_at,
                 details: self.details.map(|d| *d),
             }),

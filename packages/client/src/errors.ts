@@ -4,7 +4,6 @@ import type {
   RunId,
 } from '@sezzlee/patina-contracts/v1';
 
-type ApiError = ErrorResponse & { runId?: RunId | undefined };
 type ApplicationBudgetExhaustedError = Pick<
   ErrorResponse,
   'message' | 'requestId'
@@ -20,7 +19,11 @@ export class PatinaApiError extends Error {
   readonly runId: RunId | undefined;
   readonly retryAfterSeconds: number | undefined;
 
-  constructor(status: number, error: ApiError, retryAfterSeconds?: number) {
+  constructor(
+    status: number,
+    error: ErrorResponse,
+    retryAfterSeconds?: number,
+  ) {
     super(error.message);
     this.name = 'PatinaApiError';
     this.status = status;

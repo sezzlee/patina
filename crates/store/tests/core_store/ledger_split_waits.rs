@@ -880,13 +880,25 @@ async fn waiting_parent() -> TestResult<(Fixture, RunFence, patina_contracts::Ru
     Ok((f, parent, group.children[0].run_id))
 }
 
-async fn assert_discarded(f: &Fixture, parent: RunFence) -> TestResult {
+async fn assert_no_answer(f: &Fixture, parent: RunFence, ending: Option<&str>) -> TestResult {
     assert!(query_scalar::<_,bool>(
         "SELECT r.result IS NULL AND NOT EXISTS (SELECT FROM run_agent_checkpoint WHERE (application_id,run_id)=($1,$2))
-             AND NOT EXISTS (SELECT FROM session_history_turn WHERE (application_id,run_id)=($1,$2))
              AND NOT EXISTS (SELECT FROM run_event WHERE (application_id,run_id)=($1,$2) AND type='run.succeeded')
          FROM run r WHERE (r.application_id,r.id)=($1,$2)"
     ).bind(f.id.0).bind(parent.run_id.0).fetch_one(&f.pool).await?);
+    let items = query_scalar::<_, String>(
+        "SELECT item->'message'->'content'->0->>'text' FROM session_history_item
+        WHERE (application_id,run_id)=($1,$2) ORDER BY seq",
+    )
+    .bind(f.id.0)
+    .bind(parent.run_id.0)
+    .fetch_all(&f.pool)
+    .await?;
+    if let Some(note) = ending {
+        assert_eq!(items, ["question", "early", note]);
+    } else {
+        assert!(items.is_empty());
+    }
     Ok(())
 }
 
@@ -1004,11 +1016,12 @@ async fn implicit_wait_child_attention_makes_parent_need_attention() -> TestResu
     let view = snapshot(&f, parent).await?;
     assert_eq!(view.run.status, RunStatus::NeedsAttention);
     assert_eq!(view.attention.as_deref(), Some("recovery_unsupported"));
-    assert_discarded(&f, parent).await
+    assert_no_answer(&f, parent, None).await
 }
 
 #[tokio::test]
-async fn implicit_wait_cancel_discards_the_answer_and_cancels_children() -> TestResult {
+async fn implicit_wait_cancel_keeps_history_without_publishing_the_answer_and_cancels_children()
+-> TestResult {
     for through_root in [false, true] {
         let (f, parent, child) = waiting_parent().await?;
         let scope = f.scope("tenant");
@@ -1036,7 +1049,12 @@ async fn implicit_wait_cancel_discards_the_answer_and_cancels_children() -> Test
             .fetch_one(&f.pool)
             .await?
         );
-        assert_discarded(&f, parent).await?;
+        assert_no_answer(
+            &f,
+            parent,
+            Some("This turn ended without an answer: the run was cancelled."),
+        )
+        .await?;
     }
     Ok(())
 }
@@ -1071,8 +1089,13 @@ async fn implicit_wait_deadline_fails_parent_and_cancels_children() -> TestResul
         .fetch_one(&f.pool)
         .await?
     );
-    assert_discarded(&f, nested).await?;
-    assert_discarded(&f, parent).await
+    assert_no_answer(&f, nested, None).await?;
+    assert_no_answer(
+        &f,
+        parent,
+        Some("This turn ended without an answer: the run failed."),
+    )
+    .await
 }
 
 #[tokio::test]

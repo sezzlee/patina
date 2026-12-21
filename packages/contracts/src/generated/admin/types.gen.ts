@@ -805,6 +805,10 @@ export type ErrorResponse = {
     message: string;
     requestId: string;
     resetsAt?: string | undefined;
+    /**
+     * The run holding the session when the error code is `session_busy`.
+     */
+    runId?: RunId | undefined;
 };
 
 export type ExecutionCounter = {

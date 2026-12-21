@@ -177,6 +177,14 @@ async fn complete(pool: &PgPool, run: RunFence, generation: Uuid) -> Result<(), 
         == FinishState::Finished
         && guard.finish_answer(&mut tx, generation, success).await?
     {
+        if success {
+            query("DELETE FROM run_partial_turn WHERE (application_id,run_id,fence)=($1,$2,$3)")
+                .bind(run.application_id.0)
+                .bind(run.run_id.0)
+                .bind(run.fence)
+                .execute(&mut *tx)
+                .await?;
+        }
         tx.commit().await?;
     }
     Ok(())

@@ -715,7 +715,7 @@ async fn assert_context_success(
 }
 
 #[tokio::test]
-async fn failed_run_discards_buffered_messages() -> TestResult {
+async fn failed_run_replays_completed_tool_exchange_and_ending() -> TestResult {
     let fixture = Fixture::new(None).await?;
     let run_id = fixture.enqueue(10_000).await?;
     let run = fixture.claim().await?;
@@ -735,7 +735,34 @@ async fn failed_run_discards_buffered_messages() -> TestResult {
     )
     .await;
     assert_eq!(fixture.snapshot(run_id).await?.status, "failed");
-    assert_empty_history(&fixture, run.session_id).await
+    let next = context_claim(&fixture, run.session_id).await?;
+    let provider = FakeProvider::recording([Script::Text]);
+    execute(
+        &fixture.worker(),
+        &next,
+        &CancellationToken::new(),
+        &provider,
+    )
+    .await;
+    let messages = provider.requests.unwrap().into_inner()?.remove(0);
+    assert_eq!(
+        messages[1].content[1].as_tool_request().unwrap().id,
+        "call-one"
+    );
+    assert_eq!(
+        messages[2].content[0].as_tool_response().unwrap().id,
+        "call-one"
+    );
+    assert_eq!(
+        messages[2].content[0].as_tool_response_text().as_deref(),
+        Some("Result omitted: the provider rejected the request that contained it.")
+    );
+    assert_eq!(
+        messages[3].as_concat_text(),
+        "This turn ended without an answer: the run failed."
+    );
+    assert_eq!(messages[4].as_concat_text(), "follow-up");
+    Ok(())
 }
 
 #[tokio::test]

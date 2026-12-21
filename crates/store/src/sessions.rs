@@ -1,5 +1,7 @@
 use chrono::{DateTime, Utc};
-use patina_contracts::{ApplicationId, ProfileId, SessionId, WorkflowId, v1::SessionDeletionState};
+use patina_contracts::{
+    ApplicationId, ProfileId, RunId, SessionId, WorkflowId, v1::SessionDeletionState,
+};
 use serde_json::Value;
 use sqlx::{
     FromRow, PgConnection, PgExecutor, PgPool, Postgres, Transaction, query, query_as, query_scalar,
@@ -211,27 +213,26 @@ pub async fn lock_application_for_admission(
     Ok(())
 }
 
-pub async fn has_non_terminal_session_runs(
+pub async fn blocking_run(
     conn: &mut PgConnection,
     application_id: ApplicationId,
     session_id: SessionId,
-) -> Result<bool, StoreError> {
+) -> Result<Option<RunId>, StoreError> {
     Ok(query_scalar(
-        "SELECT EXISTS (
-             SELECT 1 FROM run r WHERE application_id = $1::uuid AND session_id = $2::uuid
-               AND status IN ('queued', 'running', 'waiting_mcp_task', 'needs_attention')
-         )",
+        "SELECT id FROM run WHERE application_id = $1 AND session_id = $2
+        AND status IN ('queued', 'running', 'waiting_mcp_task', 'needs_attention') LIMIT 1",
     )
     .bind(application_id.0)
     .bind(session_id.0)
-    .fetch_one(conn)
-    .await?)
+    .fetch_optional(conn)
+    .await?
+    .map(RunId))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RequestSessionDeletionOutcome {
     Accepted,
-    Busy,
+    Busy(RunId),
     NotFound,
 }
 
@@ -270,8 +271,8 @@ pub async fn request_session_deletion(
         ),
         Some(true) => Ok(Accepted),
         Some(false) => {
-            if has_non_terminal_session_runs(&mut tx, scope.application_id, session_id).await? {
-                return Ok(Busy);
+            if let Some(run) = blocking_run(&mut tx, scope.application_id, session_id).await? {
+                return Ok(Busy(run));
             }
             query("UPDATE session SET deletion_requested_at = now() WHERE application_id = $1 AND id = $2",
     )

@@ -4505,11 +4505,40 @@
             "schema": {
               "$ref": "#/components/schemas/RunId"
             }
+          },
+          {
+            "name": "wait",
+            "in": "query",
+            "description": "Wait up to this many seconds for a terminal status. Without wait, return immediately.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 60,
+              "minimum": 1
+            }
           }
         ],
         "responses": {
+          "200": {
+            "description": "The run is terminal and has released its session.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunResponse"
+                }
+              }
+            }
+          },
           "202": {
-            "description": "Cancellation requested.",
+            "description": "Cancellation requested. Check status before reusing the session.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -12264,6 +12293,10 @@
           "resetsAt": {
             "type": "string",
             "format": "date-time"
+          },
+          "runId": {
+            "$ref": "#/components/schemas/RunId",
+            "description": "The run holding the session when the error code is `session_busy`."
           }
         }
       },

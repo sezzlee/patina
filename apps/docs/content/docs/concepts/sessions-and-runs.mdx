@@ -9,7 +9,9 @@ A **session** holds a conversation and its files. A **run** is one turn in that 
 
 Suppose you ask Patina to summarize a report. When the run succeeds, you ask, “Which figures support that conclusion?” Submit another run in the same session with a new idempotency key. The new question belongs to the same conversation, but it has its own status and result.
 
-Patina adds a successful turn to the session history. A failed or cancelled run doesn't add a turn.
+Patina adds a successful turn to the session history. If a run is cancelled, fails or expires, the next run can still use completed model responses and tool results. Patina pairs each unanswered tool call with a result that says whether the call never started or its outcome is unknown. If the provider rejects the request itself, Patina keeps history through the last completed assistant message, replaces its tool results with omission notices and drops any later steering messages. An agent-only note ends the turn and explains why there was no final answer.
+
+A response still streaming when the run stops is discarded. A run with no completed steps adds nothing. A waiting run keeps its saved work separate until it resumes or ends. If a worker loses its lease, it can no longer add a turn.
 
 [Creating a session](/docs/reference/api/create-session) pins an [agent](/docs/guides/catalog), its profile revision and callable workflows. Open a new session for a different profile, another user or an independent conversation. Two conversations that need to run in parallel need separate sessions.
 
@@ -31,7 +33,7 @@ await actor.submitRun(
 
 Patina places `context` after the session history and right after the run's input, in the strongest non-user role the model accepts: a `developer` message on OpenAI, a `system` message on Claude models that accept one, and otherwise a block marked as application context. The model can tell it apart from what the user typed. The agent's instructions stay unchanged, so the provider can keep reusing the cached conversation.
 
-A successful run stores its `context` in the session history, and later runs replay it as it was sent. Write the current state each time ("Sales is off") rather than only the change, because long conversations may be summarized. `context` is limited to 16 384 bytes and is part of the [idempotency](/docs/guides/lost-response) check: a retry with the same key and different `context` returns `409 idempotency_conflict`.
+Each saved turn includes its `context`. Later runs replay it as it was sent. Write the current state each time ("Sales is off") rather than only the change, because long conversations may be summarized. `context` is limited to 16 384 bytes and is part of the [idempotency](/docs/guides/lost-response) check: a retry with the same key and different `context` returns `409 idempotency_conflict`.
 
 ## One turn at a time
 
@@ -53,7 +55,7 @@ Keep polling or following the event stream. If set, the execution deadline conti
 
 A workflow invocation can also report `waitReason`. Each attempt has private files. A retry starts with a clean workspace. Uploading a session file alone does not start a sandbox. Setting `tools.native` to `none` prevents sandbox use for that run.
 
-If you submit a different turn before the current one ends, Patina returns `409 session_busy`. That includes runs in `needs_attention`. Keep the next message in your application until the session is free.
+If you submit a different turn before the current one ends, Patina returns `409 session_busy`. The error body identifies the blocking run in `runId`, also available as `PatinaApiError.runId` in TypeScript. A run in `needs_attention` still holds the session. Keep the next message in your application until the session is free.
 
 ## An interruption isn't a new turn
 

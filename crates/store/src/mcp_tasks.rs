@@ -81,6 +81,9 @@ macro_rules! end_parked_runs_sql {
                  RETURNING r.application_id, r.id, r.last_event_seq, r.status, r.failure_code,
                            r.failure_message, r.failure_reason, r.fence - 1 AS previous_fence,
                            due.tool_call_id, due.unresolved
+             ), stopped_wait AS (
+                 UPDATE run_partial_turn p SET fence=e.previous_fence+1 FROM ended e
+                 WHERE (p.application_id,p.run_id,p.fence)=(e.application_id,e.id,e.previous_fence)
              ), attempts AS (
                  UPDATE attempt a SET ended_at = clock_timestamp() FROM ended e
                  WHERE (a.run_id, a.fence) = (e.id, e.previous_fence) AND a.ended_at IS NULL
@@ -103,7 +106,7 @@ macro_rules! end_parked_runs_sql {
                          THEN jsonb_build_object('failure', jsonb_strip_nulls(jsonb_build_object(
                                   'code', failure_code, 'message', failure_message, 'reason', failure_reason)))
                          ELSE '{\"status\":\"needs_attention\"}'::jsonb END
-             FROM ended"
+             FROM ended RETURNING application_id, run_id"
         )
     };
 }
@@ -292,16 +295,27 @@ pub enum Destination<'a> {
     Task(&'a Park<'a>),
     Input(&'a patina_tools::InputWait),
 }
-#[expect(
-    clippy::too_many_lines,
-    reason = "Keep the fenced checkpoint transaction and its rollback paths together"
-)]
 pub async fn park_call(
     pool: &PgPool,
     run: RunFence,
     call: Uuid,
     checkpoint: &str,
     destination: Destination<'_>,
+) -> Result<Parked, StoreError> {
+    park_call_with_history(pool, run, call, checkpoint, destination, None).await
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "Keep the fenced checkpoint transaction and its rollback paths together"
+)]
+pub async fn park_call_with_history(
+    pool: &PgPool,
+    run: RunFence,
+    call: Uuid,
+    checkpoint: &str,
+    destination: Destination<'_>,
+    partial: Option<&crate::session_history::PartialTurn>,
 ) -> Result<Parked, StoreError> {
     use patina_tools::InputWait;
     let app = run.application_id;
@@ -617,6 +631,9 @@ pub async fn park_call(
             return Ok(Parked::DeadlineExceeded);
         }
     }
+    if let Some(partial) = partial {
+        partial.stage(&mut tx, run).await?;
+    }
     tx.commit().await?;
     Ok(Parked::Parked)
 }
@@ -839,6 +856,12 @@ async fn end_unreadable_task(pool: &PgPool, row: &ClaimRow, owner: &str) -> Resu
     .execute(&mut *tx)
     .await?;
     if ended.rows_affected() > 0 {
+        crate::session_history::finish_wait(
+            &mut tx,
+            ApplicationId(row.application_id),
+            RunId(row.run_id),
+        )
+        .await?;
         // Delete any cancelling row left by clear_run_parked_turn: its task id cannot be opened.
         query("DELETE FROM run_mcp_task WHERE (application_id, run_id) = ($1, $2)")
             .bind(row.application_id)
@@ -1089,6 +1112,7 @@ pub async fn reject_workflow(
     call: Uuid,
     checkpoint: &str,
     reason: crate::workflows::CallRefusal,
+    partial: Option<&crate::session_history::PartialTurn>,
 ) -> Result<Parked, StoreError> {
     let mut tx = pool.begin().await?;
     if let Some(guard) = crate::ledger::Guard::for_fence(&mut tx, run).await?
@@ -1135,6 +1159,9 @@ pub async fn reject_workflow(
          SELECT last_event_seq FROM released")
         .bind(app.0).bind(run.run_id.0).bind(run.fence).fetch_one(&mut *tx).await?;
     status_changed(&mut tx, app, run.run_id, seq, "queued").await?;
+    if let Some(partial) = partial {
+        partial.stage(&mut tx, run).await?;
+    }
     tx.commit().await?;
     Ok(Parked::Parked)
 }
@@ -1410,7 +1437,8 @@ pub async fn expire_parked(
     application: Option<ApplicationId>,
 ) -> Result<u64, StoreError> {
     crate::run_inputs::expire(pool, application).await?;
-    let written = query(end_parked_runs_sql!(
+    let mut tx = pool.begin().await?;
+    let written = query_as::<_, (Uuid, Uuid)>(end_parked_runs_sql!(
         "SELECT r.application_id, r.id, parked_tool_call(r.application_id, r.id) AS tool_call_id,
                 EXISTS (SELECT FROM gateway_operation o
                         WHERE (o.application_id, o.run_id) = (r.application_id, r.id)
@@ -1428,9 +1456,11 @@ pub async fn expire_parked(
     ))
     .bind(application.map(|app| app.0))
     .bind(crate::execution::LEGACY_POLICIES)
-    .execute(pool)
+    .fetch_all(&mut *tx)
     .await?;
-    Ok(written.rows_affected())
+    let count = finish_waits(&mut tx, written).await?;
+    tx.commit().await?;
+    Ok(count)
 }
 
 /// Ends every run parked on, or woken from, a task of `server_id` in the caller's transaction,
@@ -1458,7 +1488,7 @@ pub(crate) async fn end_for_server(
     .bind(server_id)
     .execute(&mut *tx)
     .await?;
-    let written = query(end_parked_runs_sql!(
+    let written = query_as::<_, (Uuid,Uuid)>(end_parked_runs_sql!(
         "SELECT r.application_id, r.id, parked_tool_call(r.application_id, r.id) AS tool_call_id,
                 EXISTS (SELECT FROM gateway_operation o
                         WHERE (o.application_id, o.run_id) = (r.application_id, r.id)
@@ -1477,9 +1507,17 @@ pub(crate) async fn end_for_server(
     ))
     .bind(app.0)
     .bind(server_id)
-    .execute(tx)
+    .fetch_all(&mut *tx)
     .await?;
-    Ok(written.rows_affected())
+    finish_waits(tx, written).await
+}
+
+async fn finish_waits(conn: &mut PgConnection, rows: Vec<(Uuid, Uuid)>) -> Result<u64, StoreError> {
+    let count = rows.len() as u64;
+    for (app, id) in rows {
+        crate::session_history::finish_wait(conn, ApplicationId(app), RunId(id)).await?;
+    }
+    Ok(count)
 }
 
 /// Where and how a supervisor reaches a claimed task's server.

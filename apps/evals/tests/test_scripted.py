@@ -224,7 +224,7 @@ def test_retry_and_missing_usage(scenario):
 
 
 def test_cancel_parked_root(scenario):
-    case = scenario(ASK)
+    case = scenario(ASK, {"text": "Continued", "usage": usage(180, 8, 0, 0)})
     run = case.run("Arrange delivery")
     pending(case.api, run)
     case.api.cancel(run)
@@ -232,6 +232,14 @@ def test_cancel_parked_root(scenario):
     types = [e["type"] for e in case.api.events(run)]
     assert types.count("run.cancelled") == types.count("input.resolved") == 1
     assert len(case.requests()) == 1
+    assert case.api.wait(case.run("Continue delivery"))["status"] == "succeeded"
+    _, continued = case.requests()
+    items = json.loads(continued)["input"]
+    assert [
+        item.get("type") for item in items if item.get("call_id") == "call_ask"
+    ] == ["function_call", "function_call_output"]
+    assert "This turn ended without an answer: the run was cancelled." in continued
+    assert continued.index("the run was cancelled.") < continued.index("Continue delivery")
 
 
 def cancel_order_scenario(scenario, *, gateway_owns_writes=False):

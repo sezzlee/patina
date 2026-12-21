@@ -512,6 +512,34 @@ describe('generated SDK compatibility', () => {
     await expect(actor.getRun(id)).rejects.toBeInstanceOf(PatinaProtocolError);
   });
 
+  it('exposes the blocking run and passes the bounded wait to cancelRun', async () => {
+    const actor = createPatinaClient({
+      baseUrl: 'https://router.example',
+      apiKey: 'fixture',
+      fetch: async (input, init) => {
+        const url = new URL(new Request(input, init).url);
+        if (url.pathname.endsWith('/cancel')) {
+          expect(url.search).toBe('?wait=15');
+          return Response.json(runResponse('cancelled'));
+        }
+        return Response.json(
+          { code: 'session_busy', message: 'Busy', requestId: id, runId: id },
+          { status: 409 },
+        );
+      },
+    }).forActor({ tenantId: 'shop', actorId: 'reader' });
+    await expect(
+      actor.submitRun(
+        id,
+        { input: { kind: 'text', text: 'Next' } },
+        { idempotencyKey: 'next' },
+      ),
+    ).rejects.toMatchObject({ code: 'session_busy', status: 409, runId: id });
+    await expect(actor.cancelRun(id, { wait: 15 })).resolves.toMatchObject({
+      status: 'cancelled',
+    });
+  });
+
   it('exposes the offending workflow node and bound on submission errors', async () => {
     const details = {
       limit: 'maxInvocations',

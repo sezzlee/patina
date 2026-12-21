@@ -1,6 +1,5 @@
 import {
   zErrorResponse,
-  zRunId,
   UnsafeJsonNumberError,
 } from '@sezzlee/patina-contracts/v1';
 import {
@@ -38,15 +37,7 @@ export function throwApiError(response: Response, payload: unknown): never {
       retryAfterSeconds,
     );
   }
-  const runId =
-    typeof payload === 'object' && payload !== null && 'runId' in payload
-      ? zRunId.safeParse(payload.runId).data
-      : undefined;
-  throw new PatinaApiError(
-    response.status,
-    { ...error.data, runId },
-    retryAfterSeconds,
-  );
+  throw new PatinaApiError(response.status, error.data, retryAfterSeconds);
 }
 
 function checkResult<T>(result: Result<T>): Response {

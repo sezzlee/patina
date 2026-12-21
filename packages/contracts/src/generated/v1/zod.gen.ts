@@ -612,14 +612,6 @@ export const zPlanLimitExceeded = z.object({
     path: z.string()
 });
 
-export const zErrorResponse = z.object({
-    code: zErrorCode,
-    details: zPlanLimitExceeded.optional(),
-    message: z.string(),
-    requestId: z.uuid(),
-    resetsAt: z.iso.datetime({ offset: true }).optional()
-});
-
 export const zPlanPublicationApproval = z.strictObject({
     acknowledgeSchemaChange: z.boolean().optional(),
     approved: z.boolean(),
@@ -974,6 +966,15 @@ export const zRunFailure = z.object({
 });
 
 export const zRunId = z.uuid();
+
+export const zErrorResponse = z.object({
+    code: zErrorCode,
+    details: zPlanLimitExceeded.optional(),
+    message: z.string(),
+    requestId: z.uuid(),
+    resetsAt: z.iso.datetime({ offset: true }).optional(),
+    runId: zRunId.optional()
+});
 
 export const zMemberTask = z.strictObject({
     member: z.string(),
@@ -3534,8 +3535,12 @@ export const zCancelRunPath = z.strictObject({
     run_id: zRunId
 });
 
+export const zCancelRunQuery = z.strictObject({
+    wait: z.int().gte(1).lte(60).optional()
+});
+
 /**
- * Cancellation requested.
+ * The run is terminal and has released its session.
  */
 export const zCancelRunResponse = zRunResponse;
 
