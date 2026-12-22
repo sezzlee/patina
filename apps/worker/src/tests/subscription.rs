@@ -1215,8 +1215,7 @@ async fn refused_refresh_fails_the_run_waiting_for_it() -> TestResult {
     let (fixture, key, id) = subscription(Utc::now() - chrono::Duration::minutes(1)).await?;
     let backend = Server::backend("unused".to_owned()).await;
     let run = fixture.enqueue(10_000).await?;
-    // A lease renewal also notices the lost account and would cancel the run,
-    // so the first renewal must come after the waiting run's next check.
+    // Keep lease renewal from noticing the lost account before the waiting run does.
     let timing = Timing {
         lease_ms: 60_000,
         ..Fixture::timing(Duration::from_millis(150))
@@ -1235,7 +1234,7 @@ async fn refused_refresh_fails_the_run_waiting_for_it() -> TestResult {
 }
 
 #[tokio::test]
-async fn refused_refresh_cancels_a_run_during_its_model_request() -> TestResult {
+async fn refused_refresh_fails_a_run_during_its_model_request() -> TestResult {
     let (fixture, key, id) = subscription(Utc::now() + chrono::Duration::hours(1)).await?;
     let sent = Arc::new(Notify::new());
     let notify = Arc::clone(&sent);
@@ -1257,9 +1256,43 @@ async fn refused_refresh_cancels_a_run_during_its_model_request() -> TestResult 
         refuse_refresh(&fixture, &key, &backend, id).await
     }))
     .await?;
+    assert_eq!(row.status, "failed");
+    assert_eq!(row.failure_code.as_deref(), Some("provider_auth_expired"));
+    assert!(row.input_tokens.is_none() && row.output_tokens.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_requested_cancellation_wins_over_an_expired_sign_in() -> TestResult {
+    let (fixture, key, id) = subscription(Utc::now() + chrono::Duration::hours(1)).await?;
+    let sent = Arc::new(Notify::new());
+    let notify = Arc::clone(&sent);
+    let backend = Server::start_async(move |_, _| {
+        notify.notify_one();
+        std::future::pending()
+    })
+    .await;
+    let run = fixture.enqueue(10_000).await?;
+    let worker = fixture
+        .worker()
+        .with_subscription(key, backends(backend.client()));
+    let row = Box::pin(run_subscription(&fixture, worker, run, async {
+        sent.notified().await;
+        query(
+            "WITH expired AS (
+                 UPDATE subscription_account SET status='expired',sealed_auth=NULL,access_expires_at=NULL
+                 WHERE id=$1)
+             UPDATE run SET cancel_requested_at=clock_timestamp() WHERE id=$2",
+        )
+        .bind(id)
+        .bind(run.0)
+        .execute(&fixture.pool)
+        .await?;
+        Ok(())
+    }))
+    .await?;
     assert_eq!(row.status, "cancelled");
     assert_eq!(row.failure_code, None);
-    assert!(row.input_tokens.is_none() && row.output_tokens.is_none());
     Ok(())
 }
 
