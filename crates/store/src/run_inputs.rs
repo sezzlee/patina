@@ -526,6 +526,9 @@ pub async fn answer(
     .fetch_one(&mut *tx)
     .await?;
     let recorded = receipt["state"] == "answered";
+    if recorded && matches!(answer, Answer::ApproveAlways) {
+        external_writes::always_allow(&mut tx, fence, input).await?;
+    }
     ready(&mut tx, scope.application_id, run).await?;
     if let Some(guard) = ledger
         && !guard.sync_wait(&mut tx, run, None).await?
