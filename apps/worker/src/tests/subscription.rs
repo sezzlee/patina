@@ -1181,9 +1181,12 @@ async fn forbidden_request_fails_at_deadline_without_a_new_token() -> TestResult
     Ok(())
 }
 
-#[tokio::test]
-async fn refused_refresh_expires_account_and_cancels_ledger_run() -> TestResult {
-    let (fixture, key, id) = subscription(Utc::now() - chrono::Duration::minutes(1)).await?;
+async fn refuse_refresh(
+    fixture: &Fixture,
+    key: &Arc<SubscriptionKey>,
+    backend: &Server,
+    id: Uuid,
+) -> TestResult {
     let issuer = Server::start(|_, _| {
         response(
             StatusCode::BAD_REQUEST,
@@ -1192,30 +1195,71 @@ async fn refused_refresh_expires_account_and_cancels_ledger_run() -> TestResult 
         )
     })
     .await;
-    let backend = Server::backend("unused".to_owned()).await;
-    let keeper = SubscriptionKeeper::new(
+    SubscriptionKeeper::new(
         fixture.pool.clone(),
-        Arc::clone(&key),
+        Arc::clone(key),
         ChatGptAuth::with_issuer(&issuer.base)?,
         backend.client(),
-    );
-    let run = fixture.enqueue(10_000).await?;
-    let worker = fixture
-        .worker()
-        .with_subscription(key, backends(backend.client()));
-    let row = Box::pin(run_subscription(&fixture, worker, run, async {
-        wait_for_refresh_request(&fixture, id).await?;
-        keeper.tick(Some(id), &CancellationToken::new()).await?;
-        Ok(())
-    }))
+    )
+    .tick(Some(id), &CancellationToken::new())
     .await?;
-    // Loss of the pinned credential revokes authority before another send.
-    assert_eq!(row.status, "cancelled");
-    assert!(row.input_tokens.is_none() && row.output_tokens.is_none());
     let state: (String, bool) = sqlx::query_as(
         "SELECT status, sealed_auth IS NULL AND keeper_lease IS NULL FROM subscription_account WHERE id = $1",
     ).bind(id).fetch_one(&fixture.pool).await?;
     assert_eq!(state, ("expired".to_owned(), true));
+    Ok(())
+}
+
+#[tokio::test]
+async fn refused_refresh_fails_the_run_waiting_for_it() -> TestResult {
+    let (fixture, key, id) = subscription(Utc::now() - chrono::Duration::minutes(1)).await?;
+    let backend = Server::backend("unused".to_owned()).await;
+    let run = fixture.enqueue(10_000).await?;
+    // A lease renewal also notices the lost account and would cancel the run,
+    // so the first renewal must come after the waiting run's next check.
+    let timing = Timing {
+        lease_ms: 60_000,
+        ..Fixture::timing(Duration::from_millis(150))
+    };
+    let worker = Worker::new(fixture.pool.clone(), timing, None)
+        .with_subscription(Arc::clone(&key), backends(backend.client()));
+    let row = Box::pin(run_subscription(&fixture, worker, run, async {
+        wait_for_refresh_request(&fixture, id).await?;
+        refuse_refresh(&fixture, &key, &backend, id).await
+    }))
+    .await?;
+    assert_eq!(row.status, "failed");
+    assert_eq!(row.failure_code.as_deref(), Some("provider_auth_expired"));
+    assert!(row.input_tokens.is_none() && row.output_tokens.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn refused_refresh_cancels_a_run_during_its_model_request() -> TestResult {
+    let (fixture, key, id) = subscription(Utc::now() + chrono::Duration::hours(1)).await?;
+    let sent = Arc::new(Notify::new());
+    let notify = Arc::clone(&sent);
+    let backend = Server::start_async(move |_, _| {
+        notify.notify_one();
+        std::future::pending()
+    })
+    .await;
+    let run = fixture.enqueue(10_000).await?;
+    let worker = fixture
+        .worker()
+        .with_subscription(Arc::clone(&key), backends(backend.client()));
+    let row = Box::pin(run_subscription(&fixture, worker, run, async {
+        sent.notified().await;
+        query("UPDATE subscription_account SET refresh_requested_at=clock_timestamp() WHERE id=$1")
+            .bind(id)
+            .execute(&fixture.pool)
+            .await?;
+        refuse_refresh(&fixture, &key, &backend, id).await
+    }))
+    .await?;
+    assert_eq!(row.status, "cancelled");
+    assert_eq!(row.failure_code, None);
+    assert!(row.input_tokens.is_none() && row.output_tokens.is_none());
     Ok(())
 }
 
