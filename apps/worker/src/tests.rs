@@ -1299,10 +1299,16 @@ async fn profile_queue_timeout_keeps_a_run_waiting_past_the_worker_default() -> 
     .execute(&fixture.pool)
     .await?;
 
+    let before = root_locker(&fixture, run).await?;
     assert_eq!(
         expire_queued_runs(&fixture.pool, Some(fixture.app), QUEUE).await?,
         0
     );
+    assert_eq!(
+        patina_store::execution::expire_parked_runs(&fixture.pool, Some(fixture.app), 100).await?,
+        0
+    );
+    assert_eq!(root_locker(&fixture, run).await?, before);
     let worker = fixture.registration(true).await?;
     let claimed = claim_run(&fixture.pool, &worker, Some(fixture.app), LEASE, QUEUE).await?;
     assert_eq!(claimed.map(|claim| claim.fence.run_id), Some(run));
@@ -1343,6 +1349,7 @@ async fn box_run_longer_than_every_launcher_fails_without_waiting() -> TestResul
             60_000,
         )
         .await?;
+    let before = root_locker(&fixture, short).await?;
     let failed = fail_unhostable_box_runs(&fixture.pool, Some(fixture.app)).await;
     let plain_failed = fail_unhostable_box_runs(&fixture.pool, Some(plain_fixture.app)).await;
     worker.expire(&fixture.pool).await?;
@@ -1364,8 +1371,22 @@ async fn box_run_longer_than_every_launcher_fails_without_waiting() -> TestResul
     assert_eq!(dispatch, 0);
 
     assert_eq!(fixture.snapshot(short).await?.status, "queued");
+    assert_eq!(root_locker(&fixture, short).await?, before);
     assert_eq!(plain_fixture.snapshot(plain).await?.status, "queued");
     Ok(())
+}
+
+/// The last transaction that locked the run's root. A claim skips a locked root.
+async fn root_locker(fixture: &Fixture, run: RunId) -> TestResult<String> {
+    Ok(query_scalar(
+        "SELECT e.xmax::text FROM execution_root e JOIN run r
+           ON (r.application_id,r.execution_root_id)=(e.application_id,e.id)
+         WHERE (r.application_id,r.id)=($1,$2)",
+    )
+    .bind(fixture.app.0)
+    .bind(run.0)
+    .fetch_one(&fixture.pool)
+    .await?)
 }
 
 #[tokio::test]

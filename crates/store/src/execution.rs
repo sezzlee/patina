@@ -1845,13 +1845,13 @@ pub async fn expire_queued_runs(
         eligible_profile!(),
         "AND r.status = 'queued' AND r.step_sequence = 0 AND r.execution_deadline_at IS NULL
          AND r.execution_policy_version = $4
-          AND EXISTS (
+         -- CASE fixes the order: a claim skips a locked root, so only a due run may lock its root.
+         AND CASE WHEN workflow_deadline(w.deadline_at,w.paused_budget) <= statement_timestamp() OR r.created_at <= clock_timestamp() - ",
+        queue_timeout_ms!("$3"),
+        " * interval '1 ms' THEN EXISTS (
                SELECT FROM execution_root e WHERE (e.application_id,e.id)=(r.application_id,r.execution_root_id)
                AND e.ledger_format=2 AND e.state='open' AND e.wall_deadline_at>statement_timestamp()
-               FOR NO KEY UPDATE SKIP LOCKED)
-         AND (workflow_deadline(w.deadline_at,w.paused_budget) <= statement_timestamp() OR r.created_at <= clock_timestamp() - ",
-        queue_timeout_ms!("$3"),
-        " * interval '1 ms')
+               FOR NO KEY UPDATE SKIP LOCKED) ELSE false END
          ORDER BY r.created_at, r.id LIMIT 100 FOR NO KEY UPDATE OF r SKIP LOCKED
          ), expired AS (
              UPDATE run r SET status = 'failed',
@@ -1904,13 +1904,15 @@ pub async fn fail_unhostable_box_runs(
              FROM run r",
         eligible_profile!(),
         "AND r.execution_policy_version = $3
-          AND EXISTS (
+         AND (r.status = 'queued' OR (r.status='waiting_mcp_task' AND r.box_wait_tool_call_id IS NOT NULL))
+         -- CASE fixes the order: a claim skips a locked root, so only a due run may lock its root.
+         AND CASE WHEN ", needs_box!(), "
+              AND (", box_lifetime_ms!(), " > (SELECT max_run_ms FROM hostable)
+                   OR (s.execution_policy ? 'network' AND NOT (SELECT named_network FROM hostable)))
+              THEN EXISTS (
                SELECT FROM execution_root e WHERE (e.application_id,e.id)=(r.application_id,r.execution_root_id)
                AND e.ledger_format=2 AND e.state='open' AND e.wall_deadline_at>statement_timestamp()
-               FOR NO KEY UPDATE SKIP LOCKED)
-         AND (r.status = 'queued' OR (r.status='waiting_mcp_task' AND r.box_wait_tool_call_id IS NOT NULL)) AND ", needs_box!(), "
-         AND (", box_lifetime_ms!(), " > (SELECT max_run_ms FROM hostable)
-              OR (s.execution_policy ? 'network' AND NOT (SELECT named_network FROM hostable)))
+               FOR NO KEY UPDATE SKIP LOCKED) ELSE false END
          ORDER BY r.created_at, r.id LIMIT 100 FOR NO KEY UPDATE OF r SKIP LOCKED
          ), failed AS (
              UPDATE run r SET
@@ -1971,12 +1973,13 @@ pub async fn expire_parked_runs(
              FROM run r JOIN application a ON a.id = r.application_id
              WHERE ($1::uuid IS NULL OR r.application_id = $1)
                AND r.execution_policy_version = $3
-          AND EXISTS (
-               SELECT FROM execution_root e WHERE (e.application_id,e.id)=(r.application_id,r.execution_root_id)
-               AND e.ledger_format=2
-               FOR NO KEY UPDATE SKIP LOCKED)
                AND r.status = 'needs_attention'
-               AND r.attention_at < now() - make_interval(hours => a.attention_timeout_hours)
+               -- CASE fixes the order: a claim skips a locked root, so only a due run may lock its root.
+               AND CASE WHEN r.attention_at < now() - make_interval(hours => a.attention_timeout_hours)
+               THEN EXISTS (
+                    SELECT FROM execution_root e WHERE (e.application_id,e.id)=(r.application_id,r.execution_root_id)
+                    AND e.ledger_format=2
+                    FOR NO KEY UPDATE SKIP LOCKED) ELSE false END
              ORDER BY r.attention_at, r.id
              LIMIT $2 FOR NO KEY UPDATE OF r SKIP LOCKED
          ), expired AS (
