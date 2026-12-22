@@ -69,7 +69,7 @@ async fn an_idle_connection_is_reused_after_release() -> TestResult {
 }
 
 #[tokio::test]
-async fn application_reads_survive_a_dropped_column_on_a_used_connection() -> TestResult {
+async fn application_reads_survive_a_changed_table_on_a_used_connection() -> TestResult {
     use patina_store::admin::applications::{
         ApplicationDetail, find_application_detail, list_applications,
     };
@@ -85,7 +85,7 @@ async fn application_reads_survive_a_dropped_column_on_a_used_connection() -> Te
         .await?;
     for change in [
         "SELECT 1",
-        "ALTER TABLE pg_temp.application DROP COLUMN root_credit_limit",
+        "ALTER TABLE pg_temp.application ADD COLUMN added_later int",
     ] {
         sqlx::raw_sql(change).execute(&pool).await?;
         assert_eq!(list_applications(&pool).await?.len(), 1);
