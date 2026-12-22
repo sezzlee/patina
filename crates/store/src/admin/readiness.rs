@@ -95,6 +95,7 @@ pub(crate) async fn inspect(conn: &mut PgConnection) -> Result<ExecutionReadines
     for app in query_as::<_, ApplicationRecord>(
         "SELECT *, to_jsonb(monthly_budget_usd::text) AS budget FROM application ORDER BY name",
     )
+    .persistent(false)
     .fetch_all(&mut *conn)
     .await?
     {

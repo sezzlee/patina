@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use sqlx::query;
 
-use crate::common::{TestResult, test_pool};
+use crate::common::{Fixture, TestResult, test_pool};
 
 /// A future dropped while `pool.begin()` waits for the server leaves the
 /// connection inside a transaction sqlx does not know about. A raw `BEGIN`
@@ -65,5 +65,34 @@ async fn an_idle_connection_is_reused_after_release() -> TestResult {
         1,
         "the pool reconnected after an idle release"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn application_reads_survive_a_dropped_column_on_a_used_connection() -> TestResult {
+    use patina_store::admin::applications::{
+        ApplicationDetail, find_application_detail, list_applications,
+    };
+
+    let fixture = Fixture::new(1, None).await?;
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&std::env::var("TEST_DATABASE_URL")?)
+        .await?;
+    query("CREATE TEMP TABLE application AS SELECT * FROM public.application WHERE id=$1")
+        .bind(fixture.id.0)
+        .execute(&pool)
+        .await?;
+    for change in [
+        "SELECT 1",
+        "ALTER TABLE pg_temp.application DROP COLUMN root_credit_limit",
+    ] {
+        sqlx::raw_sql(change).execute(&pool).await?;
+        assert_eq!(list_applications(&pool).await?.len(), 1);
+        assert!(matches!(
+            find_application_detail(&pool, fixture.id).await?,
+            ApplicationDetail::Found { .. }
+        ));
+    }
     Ok(())
 }
