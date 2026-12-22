@@ -1428,6 +1428,12 @@ pub async fn finish_run_with_history(
     ) && let Some(failure) = guard.exhaustion(&mut tx).await?
     {
         Finished::Failed(failure)
+    } else if matches!(outcome, Finished::Cancelled) && lost_sign_in(&mut tx, run).await? {
+        Finished::Failed(RunFailure {
+            code: FailureCode::ProviderAuthExpired,
+            message: "The configured subscription is unavailable.".into(),
+            reason: None,
+        })
     } else {
         outcome
     };
@@ -1495,6 +1501,23 @@ pub async fn finish_run_with_history(
         tx.commit().await?;
     }
     Ok(state)
+}
+
+/// An expired sign-in ends the run's authority, which stops the worker the same way a
+/// cancellation does.
+async fn lost_sign_in(conn: &mut PgConnection, run: RunFence) -> Result<bool, StoreError> {
+    Ok(query_scalar(
+        "SELECT EXISTS (
+             SELECT FROM run r JOIN attempt a ON (a.run_id, a.fence) = (r.id, r.fence)
+             JOIN subscription_account s ON s.id = a.subscription_account_id
+             WHERE (r.application_id, r.id, r.fence) = ($1, $2, $3)
+               AND r.cancel_requested_at IS NULL AND s.status = 'expired' AND s.revoked_at IS NULL)",
+    )
+    .bind(run.application_id.0)
+    .bind(run.run_id.0)
+    .bind(run.fence)
+    .fetch_one(conn)
+    .await?)
 }
 
 async fn confirm_turn(
