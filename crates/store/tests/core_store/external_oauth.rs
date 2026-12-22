@@ -1001,10 +1001,13 @@ async fn an_always_allowed_tool_writes_without_asking_until_its_definition_chang
     assert!(writes::settle(&fixture.pool, run, pending.operation_id, true).await?);
 
     let second = write(1);
-    assert!(matches!(
-        external_writes::permission(&fixture.pool, run, second).await?,
-        Permission::Ask
-    ));
+    let Permission::Allowed(pending) =
+        external_writes::permission(&fixture.pool, run, second).await?
+    else {
+        return Err("an always allowed tool does not ask again".into());
+    };
+    assert!(external_writes::authorize(&fixture.pool, run, second, pending).await?);
+    assert!(writes::settle(&fixture.pool, run, pending.operation_id, true).await?);
     let asked: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM run_event WHERE application_id = $1 AND run_id = $2
            AND type = 'input.requested'",
@@ -1023,6 +1026,55 @@ async fn an_always_allowed_tool_writes_without_asking_until_its_definition_chang
         "a changed tool definition asks again"
     );
 
+    Ok(())
+}
+
+#[tokio::test]
+async fn withdrawing_a_standing_permission_stops_a_write_that_was_not_sent() -> TestResult {
+    use patina_store::gateway::{
+        external_writes::{self, ExternalWrite, Permission},
+        oauth::ConnectionOwner,
+        tool_permissions::{self, Standing},
+    };
+
+    let fixture = Fixture::new(4, None).await?;
+    let (run, id, connection) = writing_connection(&fixture).await?;
+    let owner = ConnectionOwner {
+        app: fixture.id,
+        tenant: "mine",
+        actor: "actor",
+    };
+    let write = || ExternalWrite {
+        server_id: id,
+        tool_call_id: Uuid::now_v7(),
+        tool_name: "create_issue",
+        definition_sha256: [1; 32],
+        arguments_sha256: [2; 32],
+    };
+    for (withdrawn, name) in [
+        (Standing::Default, "asking again"),
+        (Standing::Never, "never"),
+        (Standing::AlwaysAllow(&[9; 32]), "another definition"),
+    ] {
+        let allow = Standing::AlwaysAllow(&[1; 32]);
+        assert!(
+            tool_permissions::set(&fixture.pool, owner, connection, "create_issue", allow).await?
+        );
+        let write = write();
+        let Permission::Allowed(pending) =
+            external_writes::permission(&fixture.pool, run, write).await?
+        else {
+            return Err("a standing permission allows the write".into());
+        };
+        assert!(
+            tool_permissions::set(&fixture.pool, owner, connection, "create_issue", withdrawn)
+                .await?
+        );
+        assert!(
+            !external_writes::authorize(&fixture.pool, run, write, pending).await?,
+            "{name}"
+        );
+    }
     Ok(())
 }
 

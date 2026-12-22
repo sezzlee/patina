@@ -873,6 +873,7 @@ fn task_fixture<'a>(
 
 #[derive(Clone, Copy)]
 enum WriteTaskReply {
+    Immediate,
     Inline,
     Completed,
     CompletedBeforeRemoval,
@@ -914,6 +915,10 @@ async fn write_task_server(reply: WriteTaskReply) -> TestResult<super::subscript
                     },
                 },
             }),
+            Some("tools/call") if matches!(reply, WriteTaskReply::Immediate) => {
+                let content = json!([{"type": "text", "text": "issue #42 created"}]);
+                json!({"jsonrpc":"2.0","id":message["id"],"result":{"resultType":"complete","content":content}})
+            }
             Some("tools/call") if matches!(reply, WriteTaskReply::Inline) => {
                 let result = match params["requestState"].as_str() {
                     None => json!({"resultType":"input_required", "requestState":"first"}),
@@ -946,7 +951,9 @@ async fn write_task_server(reply: WriteTaskReply) -> TestResult<super::subscript
                 json!({"jsonrpc": "2.0", "id": message["id"], "result": created})
             }
             Some("tasks/get") if params["taskId"] == "t-write-1" => match reply {
-                WriteTaskReply::Inline => panic!("inline input must not poll"),
+                WriteTaskReply::Immediate | WriteTaskReply::Inline => {
+                    panic!("a write without a task must not poll")
+                }
                 WriteTaskReply::Completed | WriteTaskReply::CompletedBeforeRemoval => {
                     let mut done = task("completed");
                     done["result"] =
@@ -1277,6 +1284,102 @@ async fn run_write_task(reply: WriteTaskReply) -> TestResult<WriteTaskOutcome> {
         parked_write_state,
         responses,
     })
+}
+
+#[tokio::test]
+async fn an_always_approved_tool_writes_again_without_asking() -> TestResult {
+    use super::tool_calls::{ProviderScript, answer_write, turn};
+    use crate::{agent::ModelSource, gateway::RunTools};
+    use patina_contracts::v1::AnswerRunInputRequest;
+
+    let server_handle = write_task_server(WriteTaskReply::Immediate).await?;
+    let server_url = format!("https://{}.mcp.example/mcp", Uuid::now_v7());
+    TASK_SERVERS
+        .lock()
+        .unwrap()
+        .insert(server_url.clone(), format!("{}/mcp", server_handle.base));
+    let fixture = Fixture::new(None).await?;
+    let (claim, server) = enqueue_external_write(&fixture, &server_url).await?;
+    let run = claim.fence.run_id;
+    let live =
+        patina_store::gateway::external::live_servers(&fixture.pool, claim.fence, Some(server))
+            .await?
+            .pop()
+            .ok_or("missing live connection")?;
+    let catalog =
+        ExternalTools::write_fixture(&fixture.pool, claim.fence, server, "mcp_docs_create")
+            .with_connector(&live, task_fixture)
+            .catalog()
+            .map_err(|_| "external catalog failed")?
+            .with_discovery(true)?;
+    let reference = catalog.deferred().next().unwrap().1.reference.clone();
+    let call = |id: &'static str| {
+        turn(&[(
+            id,
+            "call_tool",
+            json!({"ref": reference, "arguments_json": "{}"}),
+        )])
+    };
+    let provider = ProviderScript::new(
+        &catalog,
+        [
+            Ok(call("first")),
+            Ok(call("second")),
+            Ok(Message::assistant().with_text("done")),
+        ],
+    );
+    let worker = fixture.worker();
+    let stop = CancellationToken::new();
+    let mut claim = claim;
+    for status in ["waiting_mcp_task", "succeeded"] {
+        let external =
+            ExternalTools::write_fixture(&fixture.pool, claim.fence, server, "mcp_docs_create")
+                .with_connector(&live, task_fixture);
+        let tools = RunTools {
+            reporting: None,
+            workspace: None,
+            gateway: None,
+            external: Some(&external),
+            platform: None,
+            skills: None,
+            delivery: None,
+        };
+        worker
+            .supervise(&claim, &stop, |agent| {
+                let (provider, catalog, tools) = (&provider, &catalog, &tools);
+                async move {
+                    agent
+                        .execute_with_tools(ModelSource::ApiKey(provider), catalog, tools)
+                        .await
+                }
+            })
+            .await;
+        assert_eq!(fixture.snapshot(run).await?.status, status);
+        if status == "waiting_mcp_task" {
+            answer_write(&fixture, run, AnswerRunInputRequest::ApproveAlways).await?;
+            claim = fixture.claim().await?;
+        }
+    }
+    TASK_SERVERS.lock().unwrap().remove(&server_url);
+
+    let (writes, asked): (i64, i64) = query_as(
+        "SELECT (SELECT count(*) FROM gateway_operation
+                 WHERE (application_id,run_id)=($1,$2) AND effect='write' AND state='succeeded'),
+                (SELECT count(*) FROM run_input WHERE (application_id,run_id)=($1,$2))",
+    )
+    .bind(fixture.app.0)
+    .bind(run.0)
+    .fetch_one(&fixture.pool)
+    .await?;
+    assert_eq!((writes, asked), (2, 1));
+    let responses = provider.responses.lock().unwrap().clone();
+    let results: Vec<_> = responses
+        .iter()
+        .flatten()
+        .map(|(id, is_error, text)| (id.as_str(), *is_error, text.contains("issue #42 created")))
+        .collect();
+    assert_eq!(results, [("first", false, true), ("second", false, true)]);
+    Ok(())
 }
 
 #[tokio::test]

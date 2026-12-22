@@ -1234,7 +1234,7 @@ async fn write_consent_and_remote_cleanup_remain_bound_to_the_operation() -> Tes
             f.scope("mine"),
             initial.run_id,
             pending.input_id.ok_or("missing consent")?,
-            &patina_contracts::v1::AnswerRunInputRequest::ApproveAlways
+            &patina_contracts::v1::AnswerRunInputRequest::Approve
         )
         .await?,
         Decided::Recorded(_)
