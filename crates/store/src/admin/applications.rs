@@ -126,10 +126,13 @@ pub enum ProfileAccess {
     ProfileNotFound,
 }
 
+// These queries read every column. A prepared statement kept by a connection would fail
+// after a migration changes the table, so they are not kept.
 pub async fn list_applications(pool: &PgPool) -> Result<Vec<ApplicationRecord>, StoreError> {
     Ok(query_as(
         "SELECT *, to_jsonb(monthly_budget_usd::text) AS budget FROM application ORDER BY name",
     )
+    .persistent(false)
     .fetch_all(pool)
     .await?)
 }
@@ -173,6 +176,7 @@ pub(crate) async fn find_application(
     Ok(query_as(
         "SELECT *, to_jsonb(monthly_budget_usd::text) AS budget FROM application WHERE id = $1",
     )
+    .persistent(false)
     .bind(id.0)
     .fetch_optional(&mut **tx)
     .await?)
@@ -186,6 +190,7 @@ pub async fn register_application(
     let application: Option<ApplicationRecord> = query_as(
         "INSERT INTO application (name,execution_policy_version) VALUES ($1,'root-ledger-v2') ON CONFLICT (name) DO NOTHING RETURNING *, to_jsonb(monthly_budget_usd::text) AS budget",
     )
+    .persistent(false)
     .bind(name)
     .fetch_optional(&mut *tx)
     .await?;
