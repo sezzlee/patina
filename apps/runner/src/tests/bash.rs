@@ -259,6 +259,20 @@ async fn bash_isolates_the_environment_and_cleans_up_children() {
             Some(BASH_MAX_TIMEOUT_MS),
             BashStatus::TimedOut,
         ),
+        #[cfg(target_os = "linux")]
+        (
+            r#"set -m; sleep 100 & printf '%s' "$!""#,
+            Duration::from_secs(4),
+            None,
+            BashStatus::Exited,
+        ),
+        #[cfg(target_os = "linux")]
+        (
+            r#"setsid bash -c 'trap "" TERM; sleep 100 & printf "%s" "$!"; wait' & wait"#,
+            Duration::from_secs(4),
+            Some(200),
+            BashStatus::TimedOut,
+        ),
     ] {
         let output = worker
             .execute(
@@ -275,9 +289,6 @@ async fn bash_isolates_the_environment_and_cleans_up_children() {
     let temp = tempfile::tempdir().unwrap();
     let pid_file = temp.path().join("background-pid");
     assert_cancel_reaps_child(&mut worker, &pid_file).await;
-
-    #[cfg(target_os = "linux")]
-    detached_child_makes_operation_uncertain(&mut worker, &pid_file).await;
 }
 
 async fn assert_cancel_reaps_child(worker: &mut Client, pid_file: &std::path::Path) {
@@ -315,26 +326,4 @@ async fn assert_cancel_reaps_child(worker: &mut Client, pid_file: &std::path::Pa
 fn assert_stopped(pid: &str) {
     let pid = Pid::from_raw(pid.parse().unwrap()).unwrap();
     assert_eq!(test_kill_process(pid), Err(Errno::SRCH));
-}
-
-#[cfg(target_os = "linux")]
-async fn detached_child_makes_operation_uncertain(worker: &mut Client, pid_file: &std::path::Path) {
-    use rustix::process::{Signal, WaitOptions, kill_process, waitpid};
-    fs::remove_file(pid_file).unwrap();
-    let command = format!(
-        r#"set -m; sleep 100 </dev/null >/dev/null 2>&1 & printf '%s' "$!" > '{}'"#,
-        pid_file.display()
-    );
-    let result = worker
-        .execute(
-            Operation::Bash(bash(command, None)),
-            Instant::now() + Duration::from_secs(4),
-            &CancellationToken::new(),
-        )
-        .await;
-    let pid: i32 = fs::read_to_string(pid_file).unwrap().parse().unwrap();
-    let pid = Pid::from_raw(pid).unwrap();
-    let _ = kill_process(pid, Signal::KILL);
-    waitpid(Some(pid), WaitOptions::empty()).unwrap();
-    assert!(matches!(result, Err(ClientError::UnknownOutcome { .. })));
 }
