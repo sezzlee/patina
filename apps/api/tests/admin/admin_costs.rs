@@ -189,7 +189,7 @@ async fn reported_usage_survives_session_deletion_without_links_or_tags() -> Tes
 
 #[tokio::test]
 async fn reported_usage_is_grouped_separately_from_model_costs() -> TestResult {
-    let fixture = Fixture::for_model_calls().await?;
+    let fixture = Fixture::new().await?;
     let router = router(&fixture);
     let (run, _) = claim_with_key(&fixture).await?;
     // The fallback test temporarily overrides the price of gpt-4o-2024-05-13.
@@ -564,7 +564,7 @@ async fn start(
 
 #[tokio::test]
 async fn admin_costs_run_and_period_pin_call_prices_and_count_unknowns() -> TestResult {
-    let fixture = Fixture::for_model_calls().await?;
+    let fixture = Fixture::new().await?;
     let router = router(&fixture);
     let model = format!("calls-{}", Uuid::now_v7());
     let initial = admin(
@@ -646,7 +646,7 @@ async fn admin_costs_run_and_period_pin_call_prices_and_count_unknowns() -> Test
 
 #[tokio::test]
 async fn admin_costs_catalog_fallback_is_pinned_before_an_operator_revision() -> TestResult {
-    let fixture = Fixture::for_model_calls().await?;
+    let fixture = Fixture::new().await?;
     let router = router(&fixture);
     let (run, _) = claim_with_key(&fixture).await?;
     let model = "gpt-4o-2024-05-13";
@@ -813,7 +813,7 @@ async fn finish_and_check_fence(
 
 #[tokio::test]
 async fn admin_costs_subscription_has_usage_and_separate_monthly_fees() -> TestResult {
-    let fixture = Fixture::for_model_calls().await?;
+    let fixture = Fixture::new().await?;
     let router = router(&fixture);
     let fee_month = Utc::now().date_naive().with_day(1).ok_or("missing month")?;
     let next = fee_month
@@ -898,7 +898,7 @@ async fn run_calls(router: &Router, run: RunFence) -> TestResult<Value> {
 
 #[tokio::test]
 async fn admin_costs_add_provider_search_fees_to_api_key_calls_only() -> TestResult {
-    let fixture = Fixture::for_model_calls().await?;
+    let fixture = Fixture::new().await?;
     let router = router(&fixture);
     let two_searches = WebSearchUsage {
         requests: Some(2),
@@ -977,7 +977,7 @@ async fn assert_subscription_total(
 
 #[tokio::test]
 async fn admin_costs_budgets_include_only_this_months_spend_and_budgeted_apps() -> TestResult {
-    let fixture = Fixture::for_model_calls().await?;
+    let fixture = Fixture::new().await?;
     let other = Fixture::new().await?;
     let router = router(&fixture);
     let path = format!("{}/{}", super::ADMIN_PATH, fixture.app);
@@ -1030,7 +1030,7 @@ async fn admin_costs_budgets_include_only_this_months_spend_and_budgeted_apps() 
 
 #[tokio::test]
 async fn cache_report_filters_calls_but_warns_on_the_entire_finished_run() -> TestResult {
-    let fixture = Fixture::for_model_calls().await?;
+    let fixture = Fixture::new().await?;
     let router = router(&fixture);
     let (run, _) = claim_with_key(&fixture).await?;
     let path = format!("/admin/v1/costs/runs/{}", run.run_id.0);
@@ -1130,7 +1130,7 @@ async fn cache_report_weights_physical_calls_and_bounds_the_list_without_capping
 -> TestResult {
     use patina_contracts::v1::{FailureCode, RunFailure};
 
-    let fixture = Fixture::for_model_calls().await?;
+    let fixture = Fixture::new().await?;
     let router = router(&fixture);
     let mut last = None;
     for i in 0..13 {

@@ -49,12 +49,6 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> TestResult<Self> {
-        Self::with_profile("patina", "agent", Some(1000)).await
-    }
-
-    // The first API-key call loads the pricing catalog after claim. Cost and
-    // usage assertions should not race the default one-second profile deadline.
-    async fn for_model_calls() -> TestResult<Self> {
         Self::with_profile("patina", "agent", None).await
     }
 
@@ -187,7 +181,7 @@ async fn single_step_wait_matches_polling_and_persisted_events() -> TestResult {
         execution::{Finished, WorkerRegistration, append_run_event, claim_run, finish_run},
     };
 
-    let fixture = Fixture::for_model_calls().await?;
+    let fixture = Fixture::new().await?;
     query("UPDATE profile_revision SET settings = settings || '{\"allowedReasoningEfforts\":[\"low\"]}'
            WHERE profile_id = $1 AND revision = 1")
         .bind(&fixture.profile).execute(&fixture.pool).await?;
@@ -1584,7 +1578,7 @@ async fn run_lookup_reconcile_and_cancel_goldens() -> TestResult {
 
 #[tokio::test]
 async fn cancel_wait_timeout_leaves_the_blocker_visible() -> TestResult {
-    let f = Fixture::for_model_calls().await?;
+    let f = Fixture::new().await?;
     let session = f.new_session().await?;
     let id = session.id("id");
     let submitted = f.submit(id, "first", "", prompt("hello")).await?;
@@ -1608,7 +1602,7 @@ async fn cancel_wait_timeout_leaves_the_blocker_visible() -> TestResult {
 #[tokio::test]
 async fn cancel_wait_checks_bounds_before_cancelling_and_releases_the_session() -> TestResult {
     use patina_store::execution::{Finished, finish_run, run_has_cancel_request};
-    let f = Fixture::for_model_calls().await?;
+    let f = Fixture::new().await?;
     let session = f.new_session().await?;
     let id = session.id("id");
     let submitted = f.submit(id, "first", "", prompt("hello")).await?;

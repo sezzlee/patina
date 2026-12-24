@@ -407,7 +407,7 @@ async fn purged_admin_event_history_expires_only_a_cursor_that_missed_events() -
 
 #[tokio::test]
 async fn returns_only_projected_metadata_and_usage() -> TestResult {
-    let fixture = Fixture::new().await?;
+    let fixture = Fixture::with_profile("patina", "agent", Some(1000)).await?;
     sqlx::query("WITH k AS (INSERT INTO provider_key(name,provider,hint,key_id,sealed_secret,updated_at) VALUES($1,'openai','test','test','fixture',now()) RETURNING name)
         UPDATE profile_revision SET credential_ref='apikey:'||k.name FROM k WHERE profile_id=$1").bind(&fixture.profile).execute(&fixture.pool).await?;
     let router = admin(&fixture);
@@ -1023,8 +1023,8 @@ async fn problems(router: &Router, filters: &str) -> TestResult<Value> {
 async fn merged_problems_separate_applications_and_page_after_filtering_calls() -> TestResult {
     use patina_contracts::v1::ProblemCategory::{Environment, Other};
     use patina_store::workflows::{ReportProblemOutcome, report_problem};
-    let f = Fixture::with_profile("patina", "agent", None).await?;
-    let mut other = Fixture::with_profile("patina", "agent", None).await?;
+    let f = Fixture::new().await?;
+    let mut other = Fixture::new().await?;
     let original = claim(&other, submit_in_new_session(&other).await?).await?;
     query("INSERT INTO application_profile(application_id,profile_id) VALUES ($1,$2)")
         .bind(other.app)
@@ -1117,7 +1117,7 @@ async fn problem_list_rejects_invalid_filters_and_application_keys() -> TestResu
 
 #[tokio::test]
 async fn purging_run_events_also_purges_problem_text() -> TestResult {
-    let f = Fixture::with_profile("patina", "agent", None).await?;
+    let f = Fixture::new().await?;
     let router = admin(&f);
     let scope = format!("applicationId={}", f.app);
     let id = submit_in_new_session(&f).await?;
