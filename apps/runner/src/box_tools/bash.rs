@@ -228,7 +228,10 @@ async fn confirm_stopped(group: Pid, deadline: Instant) -> Result<(), RunnerErro
                 match wait(WaitOptions::NOHANG) {
                     Err(Errno::CHILD) => break,
                     Ok(Some(_)) | Err(Errno::INTR) => tokio::task::yield_now().await,
-                    Ok(None) => sleep(child::PROCESS_POLL_INTERVAL).await,
+                    Ok(None) => {
+                        kill_children().map_err(|_| RunnerError::Cleanup)?;
+                        sleep(child::PROCESS_POLL_INTERVAL).await;
+                    }
                     Err(_) => return Err(RunnerError::Cleanup),
                 }
             }
@@ -237,6 +240,38 @@ async fn confirm_stopped(group: Pid, deadline: Instant) -> Result<(), RunnerErro
     })
     .await
     .map_err(|_| RunnerError::Cleanup)?
+}
+
+/// Kills only direct children: each death hands its own children to the runner for the next pass.
+#[cfg(target_os = "linux")]
+fn kill_children() -> std::io::Result<()> {
+    let runner = std::process::id().to_string();
+    for entry in std::fs::read_dir("/proc")? {
+        let entry = entry?;
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse().ok())
+            .and_then(Pid::from_raw)
+        else {
+            continue;
+        };
+        let Ok(stat) = std::fs::read(entry.path().join("stat")) else {
+            continue;
+        };
+        if parent(&stat) == Some(runner.as_bytes()) {
+            // The runner has not reaped this child, so its ID cannot be recycled.
+            let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn parent(stat: &[u8]) -> Option<&[u8]> {
+    // The command name may itself contain spaces and parentheses.
+    let name_end = stat.iter().rposition(|byte| *byte == b')')?;
+    stat[name_end + 1..].split(|byte| *byte == b' ').nth(2)
 }
 
 struct Capture {
