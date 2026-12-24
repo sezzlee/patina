@@ -159,7 +159,7 @@ fn measured_usage() -> ModelCallUsage {
 
 #[tokio::test]
 async fn late_cost_correction_does_not_duplicate_the_terminal_record() -> TestResult {
-    let fixture = Fixture::for_model_calls().await?;
+    let fixture = Fixture::new().await?;
     let (run, measured) = metered_run(&fixture).await?;
     finish_model_call(&fixture.pool, measured, &measured_usage()).await?;
     let call = metered_call(&fixture, run).await?;
@@ -207,7 +207,7 @@ async fn late_cost_correction_does_not_duplicate_the_terminal_record() -> TestRe
 
 #[tokio::test]
 async fn late_token_usage_preserves_a_recorded_search_charge() -> TestResult {
-    let fixture = Fixture::for_model_calls().await?;
+    let fixture = Fixture::new().await?;
     let (run, first_call) = metered_run(&fixture).await?;
     finish_model_call(&fixture.pool, first_call, &measured_usage()).await?;
 
@@ -266,7 +266,7 @@ async fn late_token_usage_preserves_a_recorded_search_charge() -> TestResult {
 
 #[tokio::test]
 async fn per_call_accounting_keeps_the_run_usage_and_event() -> TestResult {
-    let fixture = Fixture::for_model_calls().await?;
+    let fixture = Fixture::new().await?;
     let (run, call) = metered_run(&fixture).await?;
     finish_model_call(&fixture.pool, call, &measured_usage()).await?;
     let usage = json!({
@@ -304,7 +304,7 @@ async fn per_call_accounting_keeps_the_run_usage_and_event() -> TestResult {
 
 #[tokio::test]
 async fn per_call_accounting_concurrent_finish_records_usage_once() -> TestResult {
-    let fixture = Fixture::for_model_calls().await?;
+    let fixture = Fixture::new().await?;
     let (run, _) = metered_run(&fixture).await?;
     let mut terminal = fixture.pool.begin().await?;
     query(

@@ -493,7 +493,7 @@ async fn record_workflow_spend(f: &Fixture, run: patina_store::execution::RunFen
 #[tokio::test]
 async fn workflow_resources_and_scoped_resume_share_a_receipt_with_admin() -> TestResult {
     use patina_store::execution::{WorkerRegistration, claim_run};
-    let f = Fixture::for_model_calls().await?;
+    let f = Fixture::new().await?;
     query("INSERT INTO operator_model_price(provider,model,effective_from,uncached_input,cache_read,cache_write,output)
         VALUES ('openai','workflow-usd','2000-01-01',1000000,1000000,1000000,1000000)
         ON CONFLICT (provider,model,effective_from) DO NOTHING").execute(&f.pool).await?;
