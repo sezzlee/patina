@@ -66,7 +66,7 @@ async fn write_fixture(
     let fixture = Fixture::new(4, None).await?;
     register(&fixture).await?;
     let definition = json!({"description":"Cancel a test order","inputSchema":{"type":"object"},"outputSchema":null,"readOnly":false});
-    seed_gateway_tool(&fixture, "Cancel", &definition).await?;
+    discover(&fixture, &[("Cancel".into(), definition)]).await?;
     add_provider_key(&fixture).await?;
     let policy = write_policy(&fixture, boxed, approvals).await?;
     let created = patina_store::sessions::create_session(
@@ -99,46 +99,11 @@ async fn write_fixture(
     let live = gateway::live_gateway(&fixture.pool, run)
         .await?
         .ok_or("missing grant")?;
-    let server = catalog::server(
-        &fixture.pool,
-        fixture.id,
-        catalog::PatchServer::default(),
-        false,
-    )
-    .await?
-    .ok_or("missing gateway policy")?;
-
-    assert!(
-        catalog::record_discovery(
-            &fixture.pool,
-            run,
-            live.registration,
-            server.discovery_revision,
-            Some(&[("Cancel".into(), definition)])
-        )
-        .await?
-    );
-    let tools = catalog::list_tools(&fixture.pool, fixture.id)
-        .await?
-        .ok_or("missing write tool")?;
-    catalog::patch_tool(
-        &fixture.pool,
-        fixture.id,
-        tools[0].id,
-        catalog::PatchTool {
-            enabled: Some(true),
-            effect_override: catalog::EffectPatch::Unchanged,
-        },
-    )
-    .await?;
     let names = [("Cancel".into(), "mcp_fixture_cancel".into())]
         .into_iter()
         .collect::<std::collections::HashMap<_, _>>();
     assert_eq!(
-        catalog::pin(&fixture.pool, run, live.registration, &names)
-            .await?
-            .ok_or("missing pinned tool")?
-            .len(),
+        pin(&fixture, run, live.registration, &names).await?.len(),
         1
     );
     Ok((fixture, run, live))
@@ -629,7 +594,7 @@ async fn register(fixture: &Fixture) -> TestResult {
     query("UPDATE profile_revision SET settings = settings || '{\"toolPolicy\":{\"gateway\":{\"mode\":\"all\"}}}'
            WHERE profile_id = $1 AND revision = 1")
         .bind(&fixture.profile.0).execute(&fixture.pool).await?;
-    Ok(())
+    discover(fixture, &[]).await
 }
 
 async fn park_write(
@@ -841,7 +806,7 @@ async fn gateway_catalog_pins_and_rechecks_live_policy_lease_and_registration() 
     let fixture = Fixture::new(4, None).await?;
     register(&fixture).await?;
     let definition = json!({"description":"Read fixture records","inputSchema":{"type":"object"},"outputSchema":null,"readOnly":true});
-    seed_gateway_tool(&fixture, "List-Records", &definition).await?;
+    discover(&fixture, &[("List-Records".into(), definition)]).await?;
     let input = json!({});
     let admission = fixture.admission(
         fixture.session("tenant").await?,
@@ -859,41 +824,15 @@ async fn gateway_catalog_pins_and_rechecks_live_policy_lease_and_registration() 
     let live = gateway::live_gateway(&fixture.pool, run)
         .await?
         .ok_or("missing grant")?;
-    let policy = catalog::server(
-        &fixture.pool,
-        fixture.id,
-        catalog::PatchServer::default(),
-        false,
-    )
-    .await?
-    .ok_or("missing policy")?;
-
-    assert!(
-        catalog::record_discovery(
-            &fixture.pool,
-            run,
-            live.registration,
-            policy.discovery_revision,
-            Some(&[("List-Records".into(), definition)])
-        )
-        .await?
-    );
     let tools = catalog::list_tools(&fixture.pool, fixture.id)
         .await?
         .ok_or("missing list")?;
     let tool = &tools[0];
     assert!(tool.enabled);
-    let patch = catalog::PatchTool {
-        enabled: Some(true),
-        effect_override: catalog::EffectPatch::Unchanged,
-    };
-    catalog::patch_tool(&fixture.pool, fixture.id, tool.id, patch).await?;
     let names = [("List-Records".into(), "mcp_fixture_list_records".into())]
         .into_iter()
         .collect::<std::collections::HashMap<_, _>>();
-    let pinned = catalog::pin(&fixture.pool, run, live.registration, &names)
-        .await?
-        .ok_or("missing pinned catalog")?;
+    let pinned = pin(&fixture, run, live.registration, &names).await?;
     assert_eq!(pinned.len(), 1);
     assert!(
         gateway::authorize_read(&fixture.pool, run, "List-Records", Uuid::new_v4())
@@ -906,10 +845,7 @@ async fn gateway_catalog_pins_and_rechecks_live_policy_lease_and_registration() 
     };
     catalog::patch_tool(&fixture.pool, fixture.id, tool.id, patch).await?;
     assert_eq!(
-        catalog::pin(&fixture.pool, run, live.registration, &names)
-            .await?
-            .ok_or("lost pinned catalog")?
-            .len(),
+        pin(&fixture, run, live.registration, &names).await?.len(),
         1
     );
     assert!(
@@ -944,15 +880,15 @@ async fn operator_effect_override_decides_the_pinned_and_live_effect() -> TestRe
     let fixture = Fixture::new(4, None).await?;
     register(&fixture).await?;
     let definition = json!({"description":"Look up an order","inputSchema":{"type":"object"},"outputSchema":null,"readOnly":false});
-    catalog::server(
-        &fixture.pool,
-        fixture.id,
-        catalog::PatchServer::default(),
-        false,
-    )
-    .await?;
-    query("INSERT INTO mcp_tool_policy(application_id,original_name,definition,enabled,effect_override) VALUES($1, $2, $3,true,'read')")
-        .bind(fixture.id.0).bind("Get-Order").bind(&definition).execute(&fixture.pool).await?;
+    discover(&fixture, &[("Get-Order".into(), definition)]).await?;
+    let tools = catalog::list_tools(&fixture.pool, fixture.id)
+        .await?
+        .ok_or("missing list")?;
+    let patch = catalog::PatchTool {
+        enabled: Some(true),
+        effect_override: catalog::EffectPatch::Set(Some(catalog::Effect::Read)),
+    };
+    catalog::patch_tool(&fixture.pool, fixture.id, tools[0].id, patch).await?;
     let input = json!({});
     let admission = fixture.admission(
         fixture.session("tenant").await?,
@@ -967,63 +903,15 @@ async fn operator_effect_override_decides_the_pinned_and_live_effect() -> TestRe
     let live = gateway::live_gateway(&fixture.pool, run)
         .await?
         .ok_or("missing grant")?;
-    let policy = catalog::server(
-        &fixture.pool,
-        fixture.id,
-        catalog::PatchServer::default(),
-        false,
-    )
-    .await?
-    .ok_or("missing policy")?;
-
-    assert!(
-        catalog::record_discovery(
-            &fixture.pool,
-            run,
-            live.registration,
-            policy.discovery_revision,
-            Some(&[("Get-Order".into(), definition)])
-        )
-        .await?
-    );
-    let tools = catalog::list_tools(&fixture.pool, fixture.id)
-        .await?
-        .ok_or("missing list")?;
-    let patch = catalog::PatchTool {
-        enabled: Some(true),
-        effect_override: catalog::EffectPatch::Set(Some(catalog::Effect::Read)),
-    };
-    catalog::patch_tool(&fixture.pool, fixture.id, tools[0].id, patch).await?;
     let names = [("Get-Order".into(), "mcp_fixture_get_order".into())]
         .into_iter()
         .collect::<std::collections::HashMap<_, _>>();
-    let pinned = catalog::pin(&fixture.pool, run, live.registration, &names)
-        .await?
-        .ok_or("missing pinned catalog")?;
+    let pinned = pin(&fixture, run, live.registration, &names).await?;
     assert!(pinned.len() == 1 && pinned[0].effect == catalog::Effect::Read);
     assert!(
         gateway::authorize_read(&fixture.pool, run, "Get-Order", Uuid::new_v4())
             .await?
             .is_some()
-    );
-
-    query(
-        "UPDATE run SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE application_id = $1 AND id = $2",
-    )
-    .bind(fixture.id.0)
-    .bind(run.run_id.0)
-    .execute(&fixture.pool)
-    .await?;
-    assert!(
-        !catalog::record_discovery(
-            &fixture.pool,
-            run,
-            live.registration,
-            policy.discovery_revision,
-            Some(&[])
-        )
-        .await?,
-        "a run whose lease expired must not publish discovery"
     );
     Ok(())
 }
@@ -1133,17 +1021,16 @@ async fn check_gateway_pins(
     use patina_runtime::authority::{Authority, Right};
     use patina_store::sessions::{CreateSessionOutcome, create_session};
 
-    let (f, server) = setup_gateway_catalog(owned).await?;
+    let f = setup_gateway_catalog(owned).await?;
     let mut tools = Vec::new();
     let mut names = std::collections::HashMap::new();
     for i in 0..30 {
         let name = format!("operation_{i}");
         names.insert(name.clone(), format!("mcp_fixture_{name}"));
         let definition = json!({"inputSchema":{"type":"object"},"readOnly":i<10});
-        query("INSERT INTO mcp_tool_policy(application_id, original_name, definition, enabled) VALUES ($1,$2,$3,true)")
-                .bind(f.id.0).bind(&name).bind(&definition).execute(&f.pool).await?;
         tools.push((name, definition));
     }
+    discover(&f, &tools).await?;
     let CreateSessionOutcome::Created(session) =
         create_session(&f.pool, f.scope("mine"), &f.profile, 1, policy).await?
     else {
@@ -1182,19 +1069,8 @@ async fn check_gateway_pins(
         json!({"inputSchema":{"type":"object"},"readOnly":true}),
     ));
     names.insert("late".into(), "mcp_fixture_late".into());
-    assert!(
-        catalog::record_discovery(
-            &f.pool,
-            run,
-            live.registration,
-            server.discovery_revision,
-            Some(&tools)
-        )
-        .await?
-    );
-    let pinned = catalog::pin(&f.pool, run, live.registration, &names)
-        .await?
-        .ok_or("missing catalog")?;
+    discover(&f, &tools).await?;
+    let pinned = pin(&f, run, live.registration, &names).await?;
     assert_eq!(
         pinned
             .iter()
@@ -1218,24 +1094,44 @@ async fn check_gateway_pins(
     Ok(())
 }
 
-async fn seed_gateway_tool(
-    fixture: &Fixture,
-    name: &str,
-    definition: &serde_json::Value,
-) -> TestResult {
-    catalog::server(
-        &fixture.pool,
-        fixture.id,
-        catalog::PatchServer::default(),
-        false,
-    )
-    .await?;
-    query("INSERT INTO mcp_tool_policy(application_id,original_name,definition,enabled,effect_override) VALUES($1, $2, $3,true,NULL)")
-        .bind(fixture.id.0).bind(name).bind(definition).execute(&fixture.pool).await?;
+pub(super) async fn discover(f: &Fixture, tools: &[(String, serde_json::Value)]) -> TestResult {
+    let patch = catalog::PatchServer {
+        enable_new_tools: Some(true),
+        ..Default::default()
+    };
+    catalog::server(&f.pool, f.id, patch, true)
+        .await?
+        .ok_or("missing gateway registration")?;
+    let pending = catalog::pending_discovery(&f.pool, f.id)
+        .await?
+        .ok_or("discovery was not requested")?;
+    assert!(
+        catalog::record_discovery(
+            &f.pool,
+            f.id,
+            pending.registration,
+            pending.revision,
+            Some(tools)
+        )
+        .await?
+    );
     Ok(())
 }
 
-async fn setup_gateway_catalog(owned: bool) -> TestResult<(Fixture, catalog::ServerPolicy)> {
+async fn pin(
+    f: &Fixture,
+    run: patina_store::execution::RunFence,
+    registration: i64,
+    names: &std::collections::HashMap<String, String>,
+) -> TestResult<Vec<catalog::PinnedTool>> {
+    match catalog::pin(&f.pool, run, registration, names).await? {
+        catalog::PinOutcome::Pinned(tools) => Ok(tools),
+        catalog::PinOutcome::ContractChanged => Err("the tool contract changed".into()),
+        catalog::PinOutcome::Unavailable => Err("missing pinned catalog".into()),
+    }
+}
+
+async fn setup_gateway_catalog(owned: bool) -> TestResult<Fixture> {
     let f = Fixture::new(4, None).await?;
     register(&f).await?;
     query("UPDATE profile_revision SET settings=settings-'toolPolicy' WHERE profile_id=$1")
@@ -1248,16 +1144,75 @@ async fn setup_gateway_catalog(owned: bool) -> TestResult<(Fixture, catalog::Ser
             .execute(&f.pool)
             .await?;
     }
-    let server = catalog::server(
-        &f.pool,
-        f.id,
-        catalog::PatchServer {
-            enable_new_tools: Some(true),
+    Ok(f)
+}
+
+#[tokio::test]
+async fn only_runs_that_may_use_the_gateway_wait_for_discovery() -> TestResult {
+    use patina_store::sessions::{CreateSessionOutcome, create_session};
+    let denied = json!({"version":1,"tools":{"gateway":{"mode":"allowlist","tools":[]}}});
+    for (policy, enabled, waits) in [
+        (None, true, true),
+        (Some(&denied), true, false),
+        (None, false, false),
+    ] {
+        let f = Fixture::new(4, None).await?;
+        register(&f).await?;
+        let patch = catalog::PatchServer {
+            enabled: Some(enabled),
             ..Default::default()
-        },
-        false,
-    )
-    .await?
-    .ok_or("missing gateway")?;
-    Ok((f, server))
+        };
+        catalog::server(&f.pool, f.id, patch, true).await?;
+        let CreateSessionOutcome::Created(session) =
+            create_session(&f.pool, f.scope("tenant"), &f.profile, 1, policy).await?
+        else {
+            return Err("session refused".into());
+        };
+        let input = json!({});
+        let admission = f.admission(session.id, "pending", &[8; 32], &input);
+        let outcome = accept_run_with_tools(&f.pool, &admission, with_gateway(&grant()?)).await?;
+        let runs: i64 = query_scalar("SELECT count(*) FROM run WHERE application_id = $1")
+            .bind(f.id.0)
+            .fetch_one(&f.pool)
+            .await?;
+        if waits {
+            assert!(matches!(
+                outcome,
+                AcceptRunOutcome::GatewayDiscoveryRequired
+            ));
+        } else {
+            assert!(matches!(outcome, AcceptRunOutcome::Accepted(_)));
+        }
+        assert_eq!(runs, i64::from(!waits));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn discovery_started_before_a_newer_request_is_discarded() -> TestResult {
+    let f = Fixture::new(4, None).await?;
+    register(&f).await?;
+    let request = || catalog::server(&f.pool, f.id, catalog::PatchServer::default(), true);
+    request().await?;
+    let stale = catalog::pending_discovery(&f.pool, f.id)
+        .await?
+        .ok_or("discovery was not requested")?;
+    request().await?;
+    let tools = [("Stale".into(), json!({"readOnly":true}))];
+    assert!(
+        !catalog::record_discovery(
+            &f.pool,
+            f.id,
+            stale.registration,
+            stale.revision,
+            Some(&tools)
+        )
+        .await?
+    );
+    let listed = catalog::list_tools(&f.pool, f.id)
+        .await?
+        .ok_or("missing gateway registration")?;
+    assert!(listed.is_empty());
+    assert!(catalog::pending_discovery(&f.pool, f.id).await?.is_some());
+    Ok(())
 }

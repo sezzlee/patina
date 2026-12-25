@@ -431,7 +431,6 @@ def test_lost_nested_write_receipt_stops_caller(fixture_worker, request, expande
     write["calls"][0].update(refFrom="lookup", tool="cancel_order")
     profile, secret, url, review, options = seed(
         [
-            {"text": "Ready", "usage": usage(100, 8, 0, 0)},
             *script(True)[:2],
             call("search_tools", "lookup", query="cancel_order"),
             write,
@@ -450,14 +449,6 @@ def test_lost_nested_write_receipt_stops_caller(fixture_worker, request, expande
         "grantGeneration": 1,
     }
 
-    # Discover the signed gateway tools before the review root pins authority.
-    warm = api.submit(
-        api.session(agent(profile), **options),
-        uuid4().hex,
-        input={"kind": "text", "text": "Connect the gateway"},
-        toolGateway=grant,
-    )
-    assert api.wait(warm)["status"] == "succeeded"
     pin = {"type": "catalog", "id": review["entryId"], "version": review["version"]}
     flow, deadline = launch(
         api,
@@ -480,7 +471,7 @@ def test_lost_nested_write_receipt_stops_caller(fixture_worker, request, expande
         assert finish(api, flow, deadline)["status"] == "failed"
         assert run_status(caller, deadline) == "needs_attention"
         assert orders.evidence(leaf, {}) == {"one_cancellation"}
-    _, first, discovered, search, dispatched = (
+    first, discovered, search, dispatched = (
         httpx.get(url, trust_env=False).raise_for_status().json()
     )
     assert_extends(first, discovered)

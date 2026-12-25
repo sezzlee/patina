@@ -7491,7 +7491,7 @@
             }
           },
           "503": {
-            "description": "The policy requires compatible workers and resource limits.",
+            "description": "The policy requires compatible workers and resource limits, or the application tool gateway could not list its tools. No run was created.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -10646,7 +10646,7 @@
             }
           },
           "503": {
-            "description": "Retry after the worker upgrade completes.",
+            "description": "A worker upgrade is in progress, or the application tool gateway could not list its tools. No workflow was created.",
             "headers": {
               "X-Request-Id": {
                 "schema": {

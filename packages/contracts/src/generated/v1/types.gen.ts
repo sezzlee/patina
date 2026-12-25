@@ -5325,7 +5325,7 @@ export type SubmitRunErrors = {
      */
     500: ErrorResponse;
     /**
-     * The policy requires compatible workers and resource limits.
+     * The policy requires compatible workers and resource limits, or the application tool gateway could not list its tools. No run was created.
      */
     503: ErrorResponse;
 };
@@ -6264,7 +6264,7 @@ export type SubmitWorkflowErrors = {
      */
     500: ErrorResponse;
     /**
-     * Retry after the worker upgrade completes.
+     * A worker upgrade is in progress, or the application tool gateway could not list its tools. No workflow was created.
      */
     503: ErrorResponse;
 };

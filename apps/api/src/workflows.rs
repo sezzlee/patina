@@ -2,7 +2,7 @@
 pub(super) mod openapi;
 
 use axum::{
-    Json,
+    Extension, Json,
     extract::{Query, Request, State, rejection::QueryRejection},
     http::{HeaderMap, StatusCode},
 };
@@ -23,6 +23,7 @@ use crate::{
     NoStore,
     error::ApiError,
     extract::{ResourceId, Scope, decode, idempotency_key},
+    gateway_discovery::{self, GatewayDiscoveries},
     no_store,
 };
 
@@ -42,12 +43,22 @@ fn missing() -> ApiError {
 pub(crate) async fn submit(
     State(pool): State<PgPool>,
     scope: Scope,
+    Extension(discoveries): Extension<GatewayDiscoveries>,
     mut request: Request,
 ) -> Result<(StatusCode, NoStore<Json<Workflow>>), ApiError> {
     let key = idempotency_key(request.headers())?.to_owned();
     let body: SubmitWorkflowRequest = decode(&mut request)?;
-    match workflows::submit_workflow(&pool, scope.as_store_scope(), &key, &body, Utc::now()).await?
+    let scope = scope.as_store_scope();
+    let mut outcome = workflows::submit_workflow(&pool, scope, &key, &body, Utc::now()).await?;
+    if let (SubmitWorkflowOutcome::GatewayDiscoveryRequired, Some(grant)) =
+        (&outcome, &body.tool_gateway)
     {
+        discoveries
+            .refresh(&pool, scope.application_id, grant)
+            .await?;
+        outcome = workflows::submit_workflow(&pool, scope, &key, &body, Utc::now()).await?;
+    }
+    match outcome {
         SubmitWorkflowOutcome::Accepted(workflow) | SubmitWorkflowOutcome::Replayed(workflow) => {
             Ok((StatusCode::ACCEPTED, no_store(Json(workflow))))
         }
@@ -66,6 +77,7 @@ pub(crate) async fn submit(
         SubmitWorkflowOutcome::GatewayUnavailable => Err(ApiError::unsupported(
             "The application has no tool gateway registered.",
         )),
+        SubmitWorkflowOutcome::GatewayDiscoveryRequired => Err(gateway_discovery::unavailable()),
         SubmitWorkflowOutcome::LedgerUnavailable => Err(ApiError::new(
             StatusCode::SERVICE_UNAVAILABLE,
             ErrorCode::Unavailable,

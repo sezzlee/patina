@@ -178,6 +178,7 @@ async fn workflow_grant_is_sealed_without_a_plaintext_copy() -> TestResult {
     ));
     query("UPDATE application SET tool_gateway_name = 'fixture', tool_gateway_url = 'http://10.42.0.9/mcp' WHERE id = $1")
         .bind(fixture.id.0).execute(&fixture.pool).await?;
+    crate::gateway::discover(&fixture, &[]).await?;
     let id = accept(&fixture, &request).await?;
     assert!(query_scalar::<_, bool>(
         "SELECT gateway_fenced_token LIKE 'v1.%'
@@ -198,6 +199,7 @@ async fn gateway_rotation_fails_only_workflows_with_a_stale_sealed_grant() -> Te
     let scope = fixture.scope("tenant");
     query("UPDATE application SET tool_gateway_name = 'fixture', tool_gateway_url = 'http://10.42.0.9/mcp' WHERE id = $1")
         .bind(fixture.id.0).execute(pool).await?;
+    crate::gateway::discover(&fixture, &[]).await?;
     let mut wire = submission(&fixture);
     wire["toolGateway"] = json!({"mode":"fenced-v1","token":"workflow-test-only-bearer","productFence":7,"grantGeneration":2});
     wire["definition"]["definition"]["root"]["branches"][0]["gateway"] = json!(true);

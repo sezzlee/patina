@@ -158,6 +158,7 @@ These values appear in `failure.code` when `status` is `failed`. Reading the run
 | `attention_expired`         | Review the unresolved action even though the run has now ended.                                                     |
 | `unsupported_capability`    | Check the profile's `capabilities` against the requested features.                                                  |
 | `tool_gateway_unavailable`  | Check your application's tool gateway and any server supplying a required MCP prompt or resource.                   |
+| `tool_contract_changed`     | A gateway tool's definition changed after the run was accepted. Submit a new run to use the current definition.     |
 | `anomaly_detected`          | Check the anomaly kind and action in the event stream. A configured threshold or a continuing loop stopped the run. |
 | `internal`                  | Keep the run ID and report persistent failures to the service operator.                                             |
 
@@ -165,4 +166,4 @@ These values appear in `failure.code` when `status` is `failed`. Reading the run
 
 Read the run's `exhaustion` field when `failure.code` is `resource_exhausted`. Its `dimension` is `model_attempts`, `model_turns`, `execution`, `wall` or `human_wait`. The object gives the `scope`, `limit`, `consumed` and `remaining` amounts. Times are in milliseconds.
 
-At submission, `503 unavailable` can indicate missing workers or resource limits.
+At submission, `503 unavailable` can indicate missing workers or resource limits. It can also mean the application tool gateway failed to list its tools within 10 seconds. Nothing was accepted, so retry with the same idempotency key.

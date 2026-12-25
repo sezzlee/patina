@@ -101,6 +101,7 @@ mod catalog;
 mod error;
 mod events;
 mod extract;
+mod gateway_discovery;
 mod jwks;
 mod live_stream;
 mod mcp_connections;
@@ -306,6 +307,7 @@ fn build_router(
         .layer(Extension(session_files::SessionObjects(objects)))
         .layer(Extension(github_bases))
         .layer(Extension(events::StreamPermits::default()))
+        .layer(Extension(gateway_discovery::GatewayDiscoveries::default()))
         .layer(Extension(events::StreamWakeups(event_poll, wakeups.run)))
         .layer(Extension(wakeups.live_board))
         .layer(middleware::from_fn(request_metadata))

@@ -57,6 +57,7 @@ impl Scenario {
         query("UPDATE application SET tool_gateway_name = 'fixture', tool_gateway_url = 'http://10.42.0.9/mcp',
                 max_active_workflow_runs = 3, max_active_runs=$2, max_active_runs_per_tenant=$2 WHERE id = $1")
             .bind(fixture.id.0).bind(parallel).execute(&fixture.pool).await?;
+        crate::gateway::discover(&fixture, &[]).await?;
         wire["toolGateway"] = json!({"mode":"fenced-v1","token":"workflow-test-only-bearer","productFence":7,"grantGeneration":2});
         let request: SubmitWorkflowRequest = serde_json::from_value(wire)?;
         let id = accept(&fixture, &request).await?;

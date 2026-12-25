@@ -108,7 +108,6 @@ async fn configure_gateway_schema(
     url: &str,
     schema: Value,
 ) -> TestResult<Value> {
-    use patina_store::gateway::catalog;
     let pool = &fixture.pool;
     query(
         "UPDATE application SET tool_gateway_name = 'fixture', tool_gateway_url = $2,
@@ -121,16 +120,37 @@ async fn configure_gateway_schema(
     query("UPDATE profile_revision SET settings = settings || '{\"toolPolicy\":{\"gateway\":{\"mode\":\"all\"}}}'
            WHERE profile_id = $1 AND revision = 1")
         .bind(&fixture.profile.0).execute(pool).await?;
-    catalog::server(pool, fixture.app, catalog::PatchServer::default(), false).await?;
-    for (name, read) in [("Read-Record", true), ("Write-Record", false)] {
-        query("INSERT INTO mcp_tool_policy(application_id,original_name,definition,enabled) VALUES($1,$2,$3,true) ON CONFLICT DO NOTHING")
-            .bind(fixture.app.0).bind(name)
-            .bind(json!({"description":"Fixture operation","inputSchema":schema,"outputSchema":null,"readOnly":read})).execute(pool).await?;
-    }
+    let tools = [("Read-Record", true), ("Write-Record", false)].map(|(name, read)| {
+        (name.to_owned(), json!({"description":"Fixture operation","inputSchema":schema,"outputSchema":null,"readOnly":read}))
+    });
+    discover(fixture, &tools).await?;
     Ok(
         json!({"version":1,"tools":{"native":"none","gateway":{"mode":"all"}},
         "approvals":"forward","gatewayApprovalKind":"gateway_tool"}),
     )
+}
+
+async fn discover(fixture: &Fixture, tools: &[(String, Value)]) -> TestResult {
+    use patina_store::gateway::catalog;
+    let patch = catalog::PatchServer {
+        enable_new_tools: Some(true),
+        ..Default::default()
+    };
+    catalog::server(&fixture.pool, fixture.app, patch, true).await?;
+    let pending = catalog::pending_discovery(&fixture.pool, fixture.app)
+        .await?
+        .ok_or("missing gateway registration")?;
+    assert!(
+        catalog::record_discovery(
+            &fixture.pool,
+            fixture.app,
+            pending.registration,
+            pending.revision,
+            Some(tools)
+        )
+        .await?
+    );
+    Ok(())
 }
 
 pub(crate) async fn enqueue_gateway_write(fixture: &Fixture, url: &str) -> TestResult<ClaimedRun> {
@@ -215,50 +235,20 @@ async fn pin_gateway_schema(
     let live = gateway::live_gateway(pool, claim.fence)
         .await?
         .ok_or("missing gateway grant")?;
-    let server = catalog::server(pool, fixture.app, catalog::PatchServer::default(), false)
-        .await?
-        .ok_or("missing gateway server")?;
     let (original, name) = match effect {
         Effect::Read => ("Read-Record", "mcp_fixture_read_record"),
         Effect::Write => ("Write-Record", "mcp_fixture_write_record"),
     };
     let definition = json!({"description":"Fixture operation","inputSchema":schema,
         "outputSchema":null,"readOnly":effect == Effect::Read});
-    assert!(
-        catalog::record_discovery(
-            pool,
-            claim.fence,
-            live.registration,
-            server.discovery_revision,
-            Some(&[(original.into(), definition)])
-        )
-        .await?
-    );
-    let tools = catalog::list_tools(pool, fixture.app)
-        .await?
-        .ok_or("missing gateway tools")?;
-    catalog::patch_tool(
-        pool,
-        fixture.app,
-        tools
-            .iter()
-            .find(|tool| tool.original_name == original)
-            .ok_or("missing discovered tool")?
-            .id,
-        catalog::PatchTool {
-            enabled: Some(true),
-            effect_override: catalog::EffectPatch::Unchanged,
-        },
-    )
-    .await?;
+    discover(fixture, &[(original.into(), definition)]).await?;
     let names = std::collections::HashMap::from([(original.into(), name.into())]);
-    assert_eq!(
-        catalog::pin(pool, claim.fence, live.registration, &names)
-            .await?
-            .ok_or("missing pinned tool")?
-            .len(),
-        1
-    );
+    let catalog::PinOutcome::Pinned(pinned) =
+        catalog::pin(pool, claim.fence, live.registration, &names).await?
+    else {
+        return Err("missing pinned tool".into());
+    };
+    assert_eq!(pinned.len(), 1);
     Ok(name)
 }
 
@@ -5056,7 +5046,6 @@ async fn discovered_reads_stop_after_five_equivalent_polls_but_writes_continue()
 
 #[tokio::test]
 async fn changed_gateway_description_hides_pinned_tool_and_prevents_rpc() -> TestResult {
-    use patina_store::gateway::{catalog, live_gateway};
     let f = Fixture::new(None).await?;
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let server = echoing_gateway(calls.clone()).await?;
@@ -5078,26 +5067,8 @@ async fn changed_gateway_description_hides_pinned_tool_and_prevents_rpc() -> Tes
         .map_err(|_| "catalog")?
         .with_discovery(true)?;
     let reference = &registry.get(name).unwrap().remote().unwrap().reference;
-    let other = claim_gateway_session(&f, f.session_with_policy(Some(&policy)).await?).await?;
-    let registration = live_gateway(&f.pool, other.fence)
-        .await?
-        .unwrap()
-        .registration;
-    let revision = catalog::server(&f.pool, f.app, catalog::PatchServer::default(), true)
-        .await?
-        .unwrap()
-        .discovery_revision;
     let changed = json!({"description":"Amount in cents","inputSchema":{"type":"object","additionalProperties":false},"outputSchema":null,"readOnly":true});
-    assert!(
-        catalog::record_discovery(
-            &f.pool,
-            other.fence,
-            registration,
-            revision,
-            Some(&[("Read-Record".into(), changed)])
-        )
-        .await?
-    );
+    discover(&f, &[("Read-Record".into(), changed)]).await?;
     let provider = ProviderScript::discovery(&registry, reference);
     let tools = crate::gateway::RunTools {
         reporting: None,
@@ -5125,6 +5096,47 @@ async fn changed_gateway_description_hides_pinned_tool_and_prevents_rpc() -> Tes
         json!([])
     );
     assert!(responses[1][0].1 && responses[1][0].2.contains("unavailable"));
+    Ok(())
+}
+
+async fn claimed_gateway_run(f: &Fixture) -> TestResult<ClaimedRun> {
+    let policy = configure_gateway(f, "http://10.42.0.10/mcp").await?;
+    claim_gateway_session(f, f.session_with_policy(Some(&policy)).await?).await
+}
+
+#[tokio::test]
+async fn tool_changed_between_admission_and_start_fails_before_the_model() -> TestResult {
+    let f = Fixture::new(None).await?;
+    let claim = claimed_gateway_run(&f).await?;
+    let changed = json!({"description":"Amount in cents","inputSchema":{"type":"object","additionalProperties":false},"outputSchema":null,"readOnly":true});
+    discover(&f, &[("Read-Record".into(), changed)]).await?;
+    let prepared = crate::gateway::Gateways::default()
+        .prepare(&f.pool, claim.fence, None)
+        .await;
+    let Err(RunError::Failed(failure)) = prepared else {
+        return Err("the changed tool was not refused".into());
+    };
+    assert!(matches!(
+        failure.code,
+        patina_contracts::v1::FailureCode::ToolContractChanged
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn admitted_run_keeps_its_tools_while_rediscovery_is_pending() -> TestResult {
+    use patina_store::gateway::catalog;
+    let f = Fixture::new(None).await?;
+    let claim = claimed_gateway_run(&f).await?;
+    catalog::server(&f.pool, f.app, catalog::PatchServer::default(), true).await?;
+    let gateways = crate::gateway::Gateways::default();
+    let gateway = gateways
+        .prepare(&f.pool, claim.fence, None)
+        .await
+        .map_err(|_| "prepare")?
+        .ok_or("missing gateway")?;
+    let catalog = gateway.catalog().map_err(|_| "catalog")?;
+    assert!(catalog.get("mcp_fixture_read_record").is_some());
     Ok(())
 }
 

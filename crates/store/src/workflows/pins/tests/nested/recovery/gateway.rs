@@ -54,9 +54,10 @@ async fn prepare_write(
         request.tool_name.to_owned(),
         "mcp_orders_cancel_order".into(),
     )]);
-    catalog::pin(&f.pool, leaf, grant.registration, &names)
-        .await?
-        .ok_or("missing catalog")?;
+    assert!(matches!(
+        catalog::pin(&f.pool, leaf, grant.registration, &names).await?,
+        catalog::PinOutcome::Pinned(_)
+    ));
     if owned {
         let Some(writes::Permission::Send(pending)) =
             writes::permitted(&f.pool, leaf, request, None).await?
