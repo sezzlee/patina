@@ -6,8 +6,6 @@ from uuid import uuid4
 
 import httpx
 
-from .client import Patina
-
 API = "http://127.0.0.1:18080"
 FIXTURE = "http://127.0.0.1:18081"
 
