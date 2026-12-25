@@ -90,6 +90,7 @@ pub enum AcceptRunOutcome {
     UnsupportedLimit(LimitField),
     SessionBusy(RunId),
     GatewayUnavailable,
+    GatewayDiscoveryRequired,
     McpServerRefused(SelectionRefusal),
     SkillRefused(crate::skills::PinRefusal),
     PolicyRefused(PolicyRefusal),
@@ -424,8 +425,13 @@ async fn fund_run(
         return Ok(Err(unavailable()));
     }
     let mut a = match binding::resolve_root(tx, scope, admission, gateway, external).await {
-        Ok(Some(a)) => a,
-        Ok(None) => return Ok(Err(AcceptRunOutcome::AuthorityExceeded)),
+        Ok(binding::RootAuthority::Resolved(a)) => *a,
+        Ok(binding::RootAuthority::Exceeded) => {
+            return Ok(Err(AcceptRunOutcome::AuthorityExceeded));
+        }
+        Ok(binding::RootAuthority::GatewayDiscoveryRequired) => {
+            return Ok(Err(AcceptRunOutcome::GatewayDiscoveryRequired));
+        }
         Err(StoreError::Policy(_) | StoreError::InvalidPolicy) => {
             return Ok(Err(unavailable()));
         }

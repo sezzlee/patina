@@ -536,6 +536,17 @@ fn policy_matches(policy: Option<&Value>, matches: impl FnOnce(&[Value]) -> bool
     })
 }
 
+pub(crate) fn permits_gateway(
+    profile: Option<&Value>,
+    agent: Option<&Value>,
+    session: Option<&Value>,
+) -> bool {
+    agent.is_none_or(|agent| agent.as_array().is_some_and(|tools| !tools.is_empty()))
+        && [profile, session]
+            .into_iter()
+            .all(|policy| policy_matches(policy, |tools| !tools.is_empty()))
+}
+
 pub(crate) fn policy_allows(policy: Option<&Value>, tool: &str) -> bool {
     policy_matches(policy, |tools| tools.iter().any(|name| name == tool))
 }

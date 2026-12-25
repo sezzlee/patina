@@ -4,11 +4,7 @@ use serde_json::{Value, json};
 use sqlx::{FromRow, PgConnection, PgPool, query, query_as, query_scalar};
 use uuid::Uuid;
 
-use super::lock_registration;
-use crate::{
-    StoreError,
-    execution::{RunFence, lock_run_fence},
-};
+use crate::{StoreError, execution::RunFence};
 
 #[derive(Serialize, FromRow)]
 #[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
@@ -120,6 +116,28 @@ pub struct PinnedTool {
     pub effect: Effect,
 }
 
+pub enum PinOutcome {
+    Pinned(Vec<PinnedTool>),
+    ContractChanged,
+    Unavailable,
+}
+
+#[derive(FromRow)]
+struct PinCandidate {
+    #[sqlx(flatten)]
+    tool: ToolPolicy,
+    authorized: bool,
+    granted: bool,
+}
+
+#[derive(FromRow)]
+pub struct PendingDiscovery {
+    pub registration: i64,
+    pub revision: i64,
+    pub name: String,
+    pub url: String,
+}
+
 #[derive(FromRow)]
 pub struct PolicyInputs {
     profile_gateway: Option<Value>,
@@ -141,12 +159,11 @@ impl PolicyInputs {
 
     #[must_use]
     pub fn permits_gateway(&self) -> bool {
-        self.agent_gateway
-            .as_ref()
-            .is_none_or(|agent| agent.as_array().is_some_and(|tools| !tools.is_empty()))
-            && [self.profile_gateway.as_ref(), self.run_gateway.as_ref()]
-                .into_iter()
-                .all(|policy| super::policy_matches(policy, |tools| !tools.is_empty()))
+        super::permits_gateway(
+            self.profile_gateway.as_ref(),
+            self.agent_gateway.as_ref(),
+            self.run_gateway.as_ref(),
+        )
     }
 }
 
@@ -284,30 +301,63 @@ pub async fn patch_tool(
     Ok(row)
 }
 
+pub(crate) async fn discovery_required(
+    tx: &mut PgConnection,
+    app: ApplicationId,
+) -> Result<bool, StoreError> {
+    Ok(query_scalar(
+        "SELECT EXISTS (SELECT FROM application a LEFT JOIN mcp_server_policy s ON s.application_id = a.id
+           WHERE a.id = $1 AND a.tool_gateway_url IS NOT NULL
+             AND (s.application_id IS NULL OR (s.enabled
+               AND (s.registration_generation <> a.gateway_registration_generation OR s.discovery_state <> 'succeeded'))))",
+    )
+    .bind(app.0)
+    .fetch_one(tx)
+    .await?)
+}
+
+pub async fn pending_discovery(
+    pool: &PgPool,
+    app: ApplicationId,
+) -> Result<Option<PendingDiscovery>, StoreError> {
+    let mut tx = pool.begin().await?;
+    if !sync_server(&mut tx, app).await? {
+        return Ok(None);
+    }
+    let pending = query_as(
+        "SELECT s.registration_generation AS registration, s.discovery_revision AS revision,
+                a.tool_gateway_name AS name, a.tool_gateway_url AS url
+         FROM mcp_server_policy s JOIN application a ON a.id = s.application_id
+         WHERE s.application_id = $1 AND s.enabled AND s.discovery_state <> 'succeeded'",
+    )
+    .bind(app.0)
+    .fetch_optional(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(pending)
+}
+
 pub async fn record_discovery(
     pool: &PgPool,
-    run: RunFence,
+    app: ApplicationId,
     registration: i64,
     revision: i64,
     tools: Option<&[(String, Value)]>,
 ) -> Result<bool, StoreError> {
-    let app = run.application_id;
     let mut tx = pool.begin().await?;
-    // Same order as the live grant paths: application, then run, then policy rows.
-    lock_registration(&mut tx, app).await?;
-    lock_run_fence(&mut tx, run).await?;
     if !sync_server(&mut tx, app).await? {
         return Ok(false);
     }
     let enabled: Option<bool> = query_scalar(
         "SELECT enable_new_tools FROM mcp_server_policy
          WHERE application_id = $1 AND registration_generation = $2 AND discovery_revision = $3
-           AND enabled AND discovery_state IN ('pending', 'failed')
-           AND EXISTS (SELECT FROM run r WHERE r.application_id = $1 AND r.id = $4 AND r.fence = $5
-             AND r.status = 'running' AND r.cancel_requested_at IS NULL AND r.gateway_fenced_token IS NOT NULL
-             AND r.lease_expires_at > clock_timestamp())",
-    ).bind(app.0).bind(registration).bind(revision).bind(run.run_id.0).bind(run.fence)
-        .fetch_optional(&mut *tx).await?;
+           AND enabled AND discovery_state IN ('pending', 'failed')",
+    )
+    .bind(app.0)
+    .bind(registration)
+    .bind(revision)
+    .fetch_optional(&mut *tx)
+    .await?;
     let Some(enable_new) = enabled else {
         return Ok(false);
     };
@@ -368,17 +418,17 @@ pub async fn pin<S: std::hash::BuildHasher>(
     run: RunFence,
     registration: i64,
     names: &std::collections::HashMap<String, String, S>,
-) -> Result<Option<Vec<PinnedTool>>, StoreError> {
+) -> Result<PinOutcome, StoreError> {
     let mut tx = pool.begin().await?;
     let Some(guard) = crate::ledger::Guard::for_fence(&mut tx, run).await? else {
-        return Ok(None);
+        return Ok(PinOutcome::Unavailable);
     };
     if !guard.permits(&mut tx, run).await? {
-        return Ok(None);
+        return Ok(PinOutcome::Unavailable);
     }
     let app = run.application_id;
     if !sync_server(&mut tx, app).await? {
-        return Ok(None);
+        return Ok(PinOutcome::Unavailable);
     }
     let inputs: PolicyInputs = query_as(INPUTS)
         .bind(app.0)
@@ -388,8 +438,7 @@ pub async fn pin<S: std::hash::BuildHasher>(
         .await?;
     let ceiling: Option<Value> = query_scalar(
         "SELECT CASE WHEN enabled THEN tool_ceiling ELSE $3 END
-         FROM mcp_server_policy WHERE application_id = $1 AND registration_generation = $2
-           AND (NOT enabled OR discovery_state = 'succeeded')",
+         FROM mcp_server_policy WHERE application_id = $1 AND registration_generation = $2",
     )
     .bind(app.0)
     .bind(registration)
@@ -397,19 +446,30 @@ pub async fn pin<S: std::hash::BuildHasher>(
     .fetch_optional(&mut *tx)
     .await?;
     let Some(ceiling) = ceiling else {
-        return Ok(None);
+        return Ok(PinOutcome::Unavailable);
     };
-    let tools: Vec<ToolPolicy> = query_as(
-        "SELECT id, original_name, definition, present, enabled, effect_override
-         FROM mcp_tool_policy t WHERE application_id = $1 AND present AND enabled
-            AND EXISTS (SELECT FROM run r WHERE (r.application_id,r.id)=($1,$2) AND execution_gateway_allowed(r,$3,t.original_name,
-                coalesce(t.effect_override,CASE WHEN t.definition->'readOnly'='true' THEN 'read' ELSE 'write' END)='write',t.definition))
-            ORDER BY original_name",
+    let tools: Vec<PinCandidate> = query_as(
+        "SELECT t.id, t.original_name, t.definition, t.present, t.enabled, t.effect_override,
+            execution_gateway_allowed(r,$3,t.original_name,
+                coalesce(t.effect_override,CASE WHEN t.definition->'readOnly'='true' THEN 'read' ELSE 'write' END)='write',t.definition) AS authorized,
+            EXISTS (SELECT FROM execution_authority a, jsonb_path_query(a.effective,'$.permissions.rights[*].gateway') AS granted(item)
+                WHERE (a.application_id,a.root_id,a.node_id)=(r.application_id,r.execution_root_id,r.execution_node_id)
+                  AND (item->>'registration')::bigint=$3 AND item->>'tool'=t.original_name) AS granted
+         FROM mcp_tool_policy t JOIN run r ON r.application_id = t.application_id
+         WHERE t.application_id = $1 AND r.id = $2 AND t.present AND t.enabled
+         ORDER BY t.original_name",
     ).bind(app.0).bind(run.run_id.0).bind(registration).fetch_all(&mut *tx).await?;
     let writes = super::writes::write_mode(&mut tx, run).await?.is_some();
     let mut pinned = Vec::new();
-    for mut tool in tools {
+    for candidate in tools {
+        let mut tool = candidate.tool;
         if inputs.allows_tool(&tool.original_name, &ceiling) {
+            if !candidate.authorized {
+                if candidate.granted {
+                    return Ok(PinOutcome::ContractChanged);
+                }
+                continue;
+            }
             let effect = match tool.effect_override.as_deref() {
                 Some("read") => Effect::Read,
                 None if tool.definition["readOnly"] == true => Effect::Read,
@@ -419,7 +479,7 @@ pub async fn pin<S: std::hash::BuildHasher>(
                 continue;
             }
             let Some(model_name) = names.get(&tool.original_name) else {
-                return Ok(None);
+                return Ok(PinOutcome::Unavailable);
             };
             tool.definition["modelName"] = json!(model_name);
             pinned.push(PinnedTool {
@@ -446,7 +506,10 @@ pub async fn pin<S: std::hash::BuildHasher>(
     .fetch_optional(&mut *tx)
     .await?;
     tx.commit().await?;
-    Ok(value.map(serde_json::from_value).transpose()?)
+    Ok(match value {
+        Some(value) => PinOutcome::Pinned(serde_json::from_value(value)?),
+        None => PinOutcome::Unavailable,
+    })
 }
 
 pub(super) async fn read_enabled(

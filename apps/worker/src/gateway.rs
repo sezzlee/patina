@@ -12,7 +12,7 @@ use patina_store::{
     execution::RunFence,
     gateway::{
         self,
-        catalog::{self, Effect},
+        catalog::{self, Effect, PinOutcome},
     },
     workflows::ReportProblemOutcome,
 };
@@ -66,10 +66,6 @@ impl Gateways {
             .clone()
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "Keep discovery, registration and catalog pinning in one preparation path"
-    )]
     pub(crate) async fn prepare<'a>(
         &self,
         pool: &'a PgPool,
@@ -94,48 +90,6 @@ impl Gateways {
         {
             tools
         } else {
-            let server = catalog::server(
-                pool,
-                run.application_id,
-                catalog::PatchServer::default(),
-                false,
-            )
-            .await
-            .map_err(|_| RunError::Store)?
-            .ok_or_else(unavailable)?;
-            if server.enabled && server.discovery_state != "succeeded" {
-                let budget = call_deadline(deadline, Duration::from_secs(10));
-                let discovered = limit
-                    .run(budget, async {
-                        let grant = gateway::live_gateway(pool, run)
-                            .await
-                            .map_err(|_| GatewayError::Identity)?
-                            .filter(|current| current.registration == grant.registration)
-                            .ok_or(GatewayError::Identity)?;
-                        let mut session = Session::connect(
-                            Endpoint::ApplicationGateway,
-                            &grant.url,
-                            &grant.token,
-                            mcp::DISCOVERY_BYTES,
-                        )
-                        .await?;
-                        session.initialize().await?;
-                        let discovered = session.discover(&grant.name).await;
-                        close(session).await;
-                        discovered
-                    })
-                    .await;
-                catalog::record_discovery(
-                    pool,
-                    run,
-                    grant.registration,
-                    server.discovery_revision,
-                    discovered.as_deref().ok(),
-                )
-                .await
-                .map_err(|_| RunError::Store)?;
-                discovered.map_err(|_| unavailable())?;
-            }
             let tools = catalog::list_tools(pool, run.application_id)
                 .await
                 .map_err(|_| RunError::Store)?
@@ -148,10 +102,14 @@ impl Gateways {
                     .map(|tool| tool.original_name.as_str()),
             )
             .map_err(|_| unavailable())?;
-            catalog::pin(pool, run, grant.registration, &names)
+            match catalog::pin(pool, run, grant.registration, &names)
                 .await
                 .map_err(|_| RunError::Store)?
-                .ok_or_else(unavailable)?
+            {
+                PinOutcome::Pinned(tools) => tools,
+                PinOutcome::ContractChanged => return Err(contract_changed()),
+                PinOutcome::Unavailable => return Err(unavailable()),
+            }
         };
         let tools = pinned
             .into_iter()
@@ -236,6 +194,13 @@ fn unavailable() -> RunError {
     RunError::Failed(failure(
         FailureCode::ToolGatewayUnavailable,
         "The application tool gateway is unavailable.",
+    ))
+}
+
+pub(crate) fn contract_changed() -> RunError {
+    RunError::Failed(failure(
+        FailureCode::ToolContractChanged,
+        "The gateway tool contract changed.",
     ))
 }
 

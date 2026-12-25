@@ -216,7 +216,7 @@ fn submission() -> Route {
                     ("429", "Capacity, quota or monthly USD budget exhausted."),
                     (
                         "503",
-                        "The policy requires compatible workers and resource limits.",
+                        "The policy requires compatible workers and resource limits, or the application tool gateway could not list its tools. No run was created.",
                     ),
                 ],
             ),

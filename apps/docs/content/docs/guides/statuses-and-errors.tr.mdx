@@ -115,6 +115,7 @@ Hata yanıtında `code`, `message` ve `requestId` bulunur. Uygulamanızın ne ya
 | `attention_expired`         | Run bitmiş olsa da sonucu belirsiz kalan işlemi inceleyin.                                                                        |
 | `unsupported_capability`    | İstediğiniz özellikleri profilin `capabilities` alanıyla karşılaştırın.                                                           |
 | `tool_gateway_unavailable`  | Uygulamanızın araç ağ geçidini ve zorunlu MCP eklerini sağlayan sunucuları kontrol edin.                                          |
+| `tool_contract_changed`     | Bir gateway aracının tanımı run kabul edildikten sonra değişti. Güncel tanımı kullanmak için yeni bir run gönderin.               |
 | `anomaly_detected`          | Model uyarıdan sonra aynı araç döngüsünü sürdürdü. Kaydedilen sonuçları inceleyin ve yeniden denemeden önce yaklaşımı değiştirin. |
 | `internal`                  | Run kimliğini saklayın. Hata sürerse hizmeti yöneten kişiye bildirin.                                                             |
 
@@ -122,4 +123,4 @@ Hata yanıtında `code`, `message` ve `requestId` bulunur. Uygulamanızın ne ya
 
 `resource_exhausted` alırsanız run yanıtındaki `exhaustion` alanını okuyun. `dimension` değeri `model_attempts`, `model_turns`, `execution`, `wall` veya `human_wait` olabilir. `scope` sınırın nerede uygulandığını, `limit`, `consumed` ve `remaining` sınırı, tüketimi ve kalanı gösterir. Süreler milisaniyedir.
 
-Kabul sırasında `503 unavailable` eksik worker veya kaynak sınırlarını gösterebilir.
+Kabul sırasında `503 unavailable` eksik worker veya kaynak sınırlarını gösterebilir. Uygulamanın araç ağ geçidi araçlarını 10 saniye içinde listeleyemediğinde de bu hata döner. Hiçbir iş kabul edilmemiştir, isteği aynı idempotency anahtarıyla yineleyin.

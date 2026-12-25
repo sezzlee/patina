@@ -34,6 +34,7 @@ use crate::{
     NoStore,
     error::ApiError,
     extract::{ResourceId, Scope, decode, idempotency_key, query_flag},
+    gateway_discovery::GatewayDiscoveries,
     no_store,
     profiles::limit_enforcement,
     resources,
@@ -48,6 +49,7 @@ pub(crate) async fn submit(
     scope: Scope,
     ResourceId(session_id): ResourceId,
     axum::Extension(wakeups): axum::Extension<crate::events::StreamWakeups>,
+    axum::Extension(discoveries): axum::Extension<GatewayDiscoveries>,
     mut request: Request,
 ) -> Result<axum::response::Response, ApiError> {
     use axum::response::IntoResponse as _;
@@ -161,7 +163,14 @@ pub(crate) async fn submit(
         mcp_servers: request.mcp_servers.as_deref().unwrap_or_default(),
         skills: request.skills.as_deref(),
     };
-    let outcome = accept_run_with_tools(&pool, &admission, requested).await?;
+    let mut outcome = accept_run_with_tools(&pool, &admission, requested).await?;
+    if let (AcceptRunOutcome::GatewayDiscoveryRequired, Some(grant)) = (&outcome, requested.gateway)
+    {
+        discoveries
+            .refresh(&pool, scope.application_id, grant)
+            .await?;
+        outcome = accept_run_with_tools(&pool, &admission, requested).await?;
+    }
     let accepted = accepted(&pool, scope, outcome).await?;
     if let Some(wait) = wait
         && let Some(record) = wait_for_run(&pool, scope, accepted.run_id, &wakeups, wait).await?
@@ -340,6 +349,9 @@ async fn accepted(
             return Err(ApiError::unsupported(
                 "The application has no tool gateway registered.",
             ));
+        }
+        AcceptRunOutcome::GatewayDiscoveryRequired => {
+            return Err(crate::gateway_discovery::unavailable());
         }
         AcceptRunOutcome::McpServerRefused(refusal) => return Err(mcp_refusal(refusal)),
         AcceptRunOutcome::SkillRefused(refusal) => return Err(skill_refusal(&refusal)),

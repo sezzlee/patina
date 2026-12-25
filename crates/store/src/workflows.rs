@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use crate::{
     StoreError,
-    gateway::prepare_grant,
+    gateway::{catalog::discovery_required, permits_gateway, prepare_grant},
     sessions::{ActorScope, AdmissionLock, lock_application_for_admission},
 };
 
@@ -76,6 +76,7 @@ pub enum SubmitWorkflowOutcome {
     PlanLimitExceeded(patina_contracts::v1::PlanLimitExceeded),
     Invalid(InvalidWorkflow),
     GatewayUnavailable,
+    GatewayDiscoveryRequired,
     BudgetUnavailable,
     PolicyRefused(crate::PolicyRefusal),
     LedgerUnavailable,
@@ -134,6 +135,22 @@ async fn replay(
     Ok(SubmitWorkflowOutcome::Replayed(workflow))
 }
 
+async fn needs_discovery(
+    tx: &mut PgConnection,
+    app: ApplicationId,
+    request: &SubmitWorkflowRequest,
+) -> Result<bool, WorkflowStoreError> {
+    let policy = request
+        .policy
+        .as_ref()
+        .map(serde_json::to_value)
+        .transpose()?;
+    let session = policy.as_ref().and_then(|p| p.pointer("/tools/gateway"));
+    Ok(request.tool_gateway.is_some()
+        && permits_gateway(None, None, session)
+        && discovery_required(tx, app).await?)
+}
+
 pub async fn submit_workflow(
     pool: &PgPool,
     scope: ActorScope<'_>,
@@ -183,6 +200,16 @@ pub async fn submit_workflow(
     }
     let resolved = match crate::catalog::resolve_workflow(&mut tx, app, &request.definition).await {
         Ok(r) => r,
+        // An undiscovered tool cannot be told apart from an unknown one yet.
+        Err(crate::catalog::CatalogError::Refused(crate::catalog::Refusal::NotFound))
+            if request
+                .definition
+                .inline()
+                .is_none_or(|body| body.root.uses_gateway())
+                && needs_discovery(&mut tx, app, request).await? =>
+        {
+            return Ok(SubmitWorkflowOutcome::GatewayDiscoveryRequired);
+        }
         Err(crate::catalog::CatalogError::Refused(r)) => {
             return Ok(SubmitWorkflowOutcome::Catalog(r));
         }
@@ -278,6 +305,9 @@ async fn admit_resolved(
     } else {
         None
     };
+    if resolved.body.root.uses_gateway() && needs_discovery(tx, app, request).await? {
+        return Ok(SubmitWorkflowOutcome::GatewayDiscoveryRequired);
+    }
     let root = {
         use crate::ledger::{self, Outcome};
         let binding = match ledger::workflow::resolve(

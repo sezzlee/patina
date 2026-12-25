@@ -137,8 +137,6 @@ def seed(
         revisions = f"profiles/{name}/revisions"
         admin.post(revisions, json=profile).raise_for_status()
         admin.put(f"{path}/profiles/{name}").raise_for_status()
-        if service:
-            discover_gateway(admin, path, app["secret"], service, profile, options)
         if split or nested:
             service = (
                 admin.post(
@@ -204,53 +202,6 @@ def seed(
                     .json()
                 )
     return name, app["secret"], script, service, options
-
-
-def discover_gateway(admin, path, secret, service, profile, options):
-    """A run may use only the gateway tools known when it was admitted, and a run is
-    what discovers them. A separate script keeps this run out of the scenario's."""
-    key = uuid4().hex
-    name = f"eval-{key}"
-    httpx.put(
-        f"{FIXTURE}/scripts/{key}", json=[{"text": "Ready"}], trust_env=False
-    ).raise_for_status()
-    credential = (
-        admin.post(
-            "provider-keys",
-            json={"name": name, "provider": "openai", "secret": f"sk-eval-{key}"},
-        )
-        .raise_for_status()
-        .json()
-    )
-    admin.post(
-        f"profiles/{name}/revisions",
-        json={**profile, "credentialRef": credential["credentialRef"]},
-    ).raise_for_status()
-    admin.put(f"{path}/profiles/{name}").raise_for_status()
-    api = Patina(API, secret, "synthetic", "tester")
-    try:
-        agent = {
-            "type": "inline",
-            "definition": {
-                "formatVersion": 1,
-                "profile": {"id": name, "revision": 1},
-            },
-        }
-        run = api.submit(
-            api.session(agent, **options),
-            uuid4().hex,
-            input={"kind": "text", "text": "Connect the gateway"},
-            toolGateway={
-                "mode": "fenced-v1",
-                "token": service.token,
-                "productFence": 1,
-                "grantGeneration": 1,
-            },
-        )
-        if api.wait(run)["status"] != "succeeded":
-            raise RuntimeError("Gateway discovery run failed")
-    finally:
-        api.close()
 
 
 def publish_review(admin, path, writer, *, gateway=False):

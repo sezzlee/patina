@@ -359,10 +359,8 @@ impl Target {
         Ok(allowed)
     }
 
-    fn allows_gateway(&self, tool: &str, ceiling: &Value) -> bool {
-        crate::gateway::allows_tool(
-            tool,
-            ceiling,
+    fn gateway_policies(&self) -> [Option<&Value>; 3] {
+        [
             self.settings.pointer("/toolPolicy/gateway"),
             self.agent
                 .as_ref()
@@ -370,7 +368,17 @@ impl Target {
             self.policy
                 .as_ref()
                 .and_then(|p| p.pointer("/tools/gateway")),
-        )
+        ]
+    }
+
+    fn permits_gateway(&self) -> bool {
+        let [profile, agent, session] = self.gateway_policies();
+        crate::gateway::permits_gateway(profile, agent, session)
+    }
+
+    fn allows_gateway(&self, tool: &str, ceiling: &Value) -> bool {
+        let [profile, agent, session] = self.gateway_policies();
+        crate::gateway::allows_tool(tool, ceiling, profile, agent, session)
     }
 
     pub(super) async fn gateway(
@@ -401,23 +409,34 @@ impl Target {
     }
 }
 
+pub(crate) enum RootAuthority {
+    Resolved(Box<Authority>),
+    Exceeded,
+    GatewayDiscoveryRequired,
+}
+
 pub(crate) async fn resolve_root(
     conn: &mut PgConnection,
     scope: ActorScope<'_>,
     run: &crate::runs::RunAdmission<'_>,
     gateway: Option<&PreparedGrant>,
     external: &[McpServerSelection],
-) -> Result<Option<Authority>, StoreError> {
+) -> Result<RootAuthority, StoreError> {
     let Some(target) = Target::load(conn, scope, run.session_id).await? else {
-        return Ok(None);
+        return Ok(RootAuthority::Exceeded);
     };
     let mut a = target.resolve(run.model, run.options.tools)?;
     if !target.available().contains(&a.model) {
-        return Ok(None);
+        return Ok(RootAuthority::Exceeded);
     }
     let app = scope.application_id.0;
     target.grant_planning(conn, app, &mut a).await?;
     if let Some(grant) = gateway {
+        if target.permits_gateway()
+            && crate::gateway::catalog::discovery_required(conn, scope.application_id).await?
+        {
+            return Ok(RootAuthority::GatewayDiscoveryRequired);
+        }
         target.gateway(conn, app, grant, &mut a.permissions).await?;
     }
     for selection in external {
@@ -433,7 +452,7 @@ pub(crate) async fn resolve_root(
             write,
         });
     }
-    Ok(Some(a))
+    Ok(RootAuthority::Resolved(Box::new(a)))
 }
 
 pub(crate) async fn bind(

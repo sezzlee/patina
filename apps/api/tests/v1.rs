@@ -4,6 +4,8 @@ mod admin;
 #[path = "v1/catalog.rs"]
 mod catalog;
 mod events;
+#[path = "v1/gateway_discovery.rs"]
+mod gateway_discovery;
 #[path = "v1/mcp_connections.rs"]
 mod mcp_connections;
 #[path = "v1/messages.rs"]
@@ -1052,6 +1054,7 @@ async fn gateway_grant_http_authority_and_rotation_statuses_are_scoped() -> Test
     let fixture = Fixture::new().await?;
     query("UPDATE application SET tool_gateway_name = 'fixture', tool_gateway_url = 'http://10.42.0.9/mcp' WHERE id = $1")
         .bind(fixture.app).execute(&fixture.pool).await?;
+    discovered_tools(&fixture, &[]).await?;
     let session = fixture.new_session().await?;
     let accepted = fixture.submit(session.id("id"), "fenced", "", json!({
         "input":{"kind":"text","text":"hello"},
@@ -1104,6 +1107,32 @@ async fn gateway_grant_http_authority_and_rotation_statuses_are_scoped() -> Test
     Ok(())
 }
 
+async fn discovered_tools(fixture: &Fixture, tools: &[(String, Value)]) -> TestResult {
+    use patina_store::gateway::catalog::{
+        PatchServer, pending_discovery, record_discovery, server,
+    };
+    let app = ApplicationId(fixture.app);
+    let patch = PatchServer {
+        enable_new_tools: Some(true),
+        ..PatchServer::default()
+    };
+    server(&fixture.pool, app, patch, true).await?;
+    let pending = pending_discovery(&fixture.pool, app)
+        .await?
+        .ok_or("missing gateway registration")?;
+    assert!(
+        record_discovery(
+            &fixture.pool,
+            app,
+            pending.registration,
+            pending.revision,
+            Some(tools)
+        )
+        .await?
+    );
+    Ok(())
+}
+
 async fn gateway_caller(
     fixture: &Fixture,
     workflows: &[Value],
@@ -1123,14 +1152,7 @@ async fn gateway_caller(
     .bind(json!({"toolPolicy": {"native": "none", "gateway": {"mode": "all"}}}))
     .execute(&fixture.pool)
     .await?;
-    patina_store::gateway::catalog::server(
-        &fixture.pool,
-        ApplicationId(fixture.app),
-        patina_store::gateway::catalog::PatchServer::default(),
-        false,
-    )
-    .await?;
-    query("INSERT INTO mcp_tool_policy(application_id,original_name,definition,enabled) VALUES($1,'Cancel',$2,true)").bind(fixture.app).bind(json!({"readOnly":false})).execute(&fixture.pool).await?;
+    discovered_tools(fixture, &[("Cancel".into(), json!({"readOnly":false}))]).await?;
     let session = call(
         &fixture.router,
         fixture.request("POST", "/v1/sessions"),

@@ -245,7 +245,6 @@ def test_cancel_parked_root(scenario):
 
 def cancel_order_scenario(scenario, *, gateway_owns_writes=False):
     return scenario(
-        {"text": "Ready", "usage": usage(100, 8, 0, 0)},
         {
             "usage": usage(170, 14, 0, 0),
             "calls": [
@@ -278,12 +277,11 @@ def cancel_order_scenario(scenario, *, gateway_owns_writes=False):
 def test_gateway_owned_write_without_input(scenario, owned):
     case = cancel_order_scenario(scenario, gateway_owns_writes=owned)
     api = case.api
-    assert api.wait(case.run("Connect the gateway"))["status"] == "succeeded"
     run = case.run("Cancel order A-1001")
     assert api.wait(run)["status"] == "succeeded"
     assert all(event["type"] != "input.requested" for event in api.events(run))
     assert case.gateway.writes() == ["ok"]
-    _, search, write, result = case.requests()
+    search, write, result = case.requests()
     assert_extends(search, write)
     assert_extends(write, result)
 
@@ -291,8 +289,6 @@ def test_gateway_owned_write_without_input(scenario, owned):
 def test_approval_replay_sends_one_write(scenario):
     case = cancel_order_scenario(scenario)
     api = case.api
-    # Discovery populates the gateway catalog before the next root pins its grants.
-    assert api.wait(case.run("Connect the gateway"))["status"] == "succeeded"
     run = case.run("Cancel order A-1001")
     input_id = pending(api, run)
     assert api.input(run, input_id)["request"]["tool"] == "cancel_order"
@@ -304,7 +300,7 @@ def test_approval_replay_sends_one_write(scenario):
     assert api.answer(run, input_id, action="approve") == receipt
     assert api.wait(run)["status"] == "succeeded"
     assert case.gateway.writes() == ["ok"]
-    _, search, write, resumed = case.requests()
+    search, write, resumed = case.requests()
     assert_extends(search, write)
     assert_extends(write, resumed)
     [outcome] = [

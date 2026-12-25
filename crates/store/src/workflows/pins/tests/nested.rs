@@ -722,6 +722,17 @@ impl Tree {
         use crate::teams;
         query("UPDATE application SET tool_gateway_name='fixture',tool_gateway_url='https://gateway.example/mcp' WHERE id=$1")
             .bind(f.app.0).execute(&f.pool).await?;
+        let pending = crate::gateway::catalog::pending_discovery(&f.pool, f.app)
+            .await?
+            .ok_or("missing gateway registration")?;
+        crate::gateway::catalog::record_discovery(
+            &f.pool,
+            f.app,
+            pending.registration,
+            pending.revision,
+            Some(&[]),
+        )
+        .await?;
         let team=teams::create(&f.pool,f.scope(),&serde_json::from_value(json!({
             "members":[
                 {"name":"lead","agent":f.agent(&[]),"assign":true,"send":true,"wake":true},

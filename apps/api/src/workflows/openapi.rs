@@ -71,7 +71,10 @@ pub(crate) fn operations() -> Vec<Route> {
                             "Plan limit exceeded, unsupported definition or no registered gateway.",
                         ),
                         ("429", "The application reached its monthly USD budget."),
-                        ("503", "Retry after the worker upgrade completes."),
+                        (
+                            "503",
+                            "A worker upgrade is in progress, or the application tool gateway could not list its tools. No workflow was created.",
+                        ),
                     ],
                 ),
             ),

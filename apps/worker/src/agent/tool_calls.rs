@@ -1516,12 +1516,7 @@ impl AgentRun<'_> {
     ) -> Result<patina_store::execution::Finished, RunError> {
         use patina_contracts::v1::{FailureCode, RunResult};
         use patina_store::execution::Finished;
-        let changed = || {
-            RunError::Failed(super::failure(
-                FailureCode::ToolContractChanged,
-                "The gateway tool contract changed.",
-            ))
-        };
+        let changed = crate::gateway::contract_changed;
         let gateway = gateway.ok_or_else(changed)?;
         let target = &self.run.input["target"];
         let name = gateway
