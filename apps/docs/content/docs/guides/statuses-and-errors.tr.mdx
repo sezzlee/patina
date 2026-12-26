@@ -25,6 +25,8 @@ Bekleme nedeni `member` ise [etkin takım üyelerinde](/tr/docs/guides/teams), `
 
 MCP kullanan bir run'da `tool.requested` olayındaki `search_tools`, worker'ın izinli araçları kendi kataloğunda aradığını gösterir. Bu arama MCP sunucusuna istek göndermez. Uzak çağrıda olay `call_tool` yerine `mcp_` ile başlayan asıl araç adını taşır. Sonucu `toolCallId` ile eşleştirin.
 
+Sorgudaki tek bir sözcüğün araç adında, sunucu adında veya açıklamada geçmesi eşleşme için yeterlidir. Önce adı tam eşleşen araçlar (`sunucu.araç` biçimi dahil), ardından en iyi eşleşenler sıralanır. Az geçen ve araç adında bulunan sözcükler daha çok etkiler. Eşleşme yoksa sonuçta izinli araç adlarından bir örnek liste yer alabilir. Adlar sunucuya göre gruplanır, şemalar gösterilmez. Boş sorgu kataloğu sayfa sayfa listeler.
+
 Diğer `tool.requested` adlarını sınıflandırmak için `@sezzlee/patina-contracts` içindeki `builtinTools` listesini kullanın. Liste, Patina'nın kendi tanıttığı her aracı şu alanlarla verir: `declared` (`always` ya da `gated` ve hangi `gate`), `effect` (`none` yalnızca run'ın kendi verisini veya kutusunu okur; `box`, `runs`, `input`, `record`, `network` ve `gateway` daha ileri gider) ve `eventName` (`call_tool` için `target`; olaylar çözülen adı taşır). `isBuiltinToolName` tarafından reddedilen bir ad uygulama gateway'i, harici MCP ya da workflow aracıdır.
 
 ### MCP sunucusu seçimi
