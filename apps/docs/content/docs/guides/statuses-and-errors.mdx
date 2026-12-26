@@ -27,6 +27,8 @@ For `member`, check [active team members](/docs/guides/teams) for pending inputs
 
 For MCP runs, a `tool.requested` event named `search_tools` means the worker searched the run's permitted tools locally. It didn't call an MCP server. For a remote call, the event names the resolved `mcp_` tool, not `call_tool`. Match the result by `toolCallId`.
 
+A single query word in a tool name, server name or description can produce a match. Exact names (including `server.name`) rank first, followed by the best matches; rare words and words in the tool name count most. If nothing matches, the result can include a sample of permitted names grouped by server, without schemas. An empty query browses the catalog.
+
 To classify any other `tool.requested` name, use `builtinTools` from `@sezzlee/patina-contracts`. It lists every tool Patina declares itself, with `declared` (`always` or `gated` and its `gate`), `effect` (`none` reads only the run's own data or box; `box`, `runs`, `input`, `record`, `network` and `gateway` reach further) and `eventName` (`target` for `call_tool`, whose events carry the resolved name). A name that `isBuiltinToolName` rejects is an application gateway, external MCP or workflow tool.
 
 ### Selecting MCP servers
