@@ -13,12 +13,18 @@ const OFFER: &str = "ae9c1f0eccd9a8d129447bb468e56f5edee94e7dee9bd8eab323e5da1ae
 const READ: &str = "08bfd7525b4d8fc9f3f303bccf430f2960bc73889c05507a32b56dcca216968c";
 const WRITE: &str = "f4e17adb56f0d0500ba9c1a062b1655fda97d841c01700d9bda95a5829da30b0";
 
+const REVISED_READ: &str = "eb9592dbb5df276f048a54ccff1c40ccb1c82ab07d9b092400588497eca86d0e";
+const REVISED_WRITE: &str = "c917bc7878505860b9d494589372f7db6511a17f1f0ca6ad5f47997f8986017c";
+const EMPTY: &str = "da23bd47c0d14802ad66f6fe88e63dd5f37e34c7e448f8cf0f3c6ae543bb6ba7";
+
 #[derive(Default)]
 struct Script {
     offer: Option<&'static str>,
     listed: usize,
     rate_limited: usize,
-    changed: bool,
+    after_call: Option<&'static str>,
+    confirmations: usize,
+    races: usize,
     expired: bool,
     ambiguous: bool,
     calls: Vec<(Value, Option<Value>)>,
@@ -39,10 +45,16 @@ impl Script {
         assert_eq!(meta["scope"]["tenantId"], "tenant");
         let digest = self.offer.unwrap_or(OFFER);
         if meta["confirmOnly"] == true {
-            let digest = if self.changed { READ } else { digest };
+            self.confirmations += 1;
             return json!({"tools":[],"_meta":{"patina/gateway":{"confirmed":true,"catalogDigest":digest}}});
         }
         self.listed += 1;
+        let digest = if self.races > 0 {
+            self.races -= 1;
+            OFFER
+        } else {
+            digest
+        };
         let offered = [
             ("records.get", "read-sentinel", "read"),
             ("records.secret", "deny-sentinel", "read"),
@@ -54,14 +66,24 @@ impl Script {
                 schema["title"]=json!("schema-sentinel-731");
                 schema["properties"]=json!({"note":{"type":"string"},"values":{"type":"array","items":{"type":"integer"}}});
             }
+            let revision = match (digest, effect) {
+                (REVISED_READ, "read") if name == "records.get" => "v2",
+                (REVISED_WRITE, "write") => "v2",
+                _ => "v1",
+            };
             json!({
                 "name":name,"description":description,"inputSchema":schema,
-                "_meta":{"patina/gateway":{"sourceId":"records","connectionId":"one","authorizationRevision":"v1","effect":effect}}
+                "_meta":{"patina/gateway":{"sourceId":"records","connectionId":"one","authorizationRevision":revision,"effect":effect}}
             })
         });
         let tools: Vec<_> = tools
             .into_iter()
-            .filter(|t| self.offer.is_none() || t["name"] == "records.get")
+            .filter(|t| match digest {
+                READ => t["name"] == "records.get",
+                WRITE => t["name"] == "records.set-private-731",
+                EMPTY => false,
+                _ => true,
+            })
             .collect();
         json!({"tools":tools,"_meta":{"patina/gateway":{"catalogDigest":digest}}})
     }
@@ -108,6 +130,9 @@ async fn server(state: Arc<Mutex<Script>>) -> TestResult<Server> {
                             .unwrap()
                         });
                         script.calls.push((params.clone(), signed));
+                        if let Some(next) = script.after_call.take() {
+                            script.offer = Some(next);
+                        }
                         json!({"content":[{"type":"text","text":if script.ambiguous {ECHO_TOKEN} else {"record found"}}]})
                     }
                     _ => return response(StatusCode::METHOD_NOT_ALLOWED, "application/json", ""),
@@ -223,7 +248,7 @@ impl Case {
         &self,
         claim: &ClaimedRun,
         gateway: &GatewayTools<'_>,
-        provider: &ProviderScript,
+        provider: &dyn Provider,
     ) -> TestResult {
         let catalog = gateway
             .catalog()
@@ -271,8 +296,12 @@ impl Case {
     }
 
     pub(crate) fn check_call(&self, write: bool) {
+        self.check_current_call(write, OFFER, 1);
+    }
+
+    fn check_current_call(&self, write: bool, digest: &str, listings: usize) {
         let script = self.script.lock().unwrap();
-        assert_eq!(script.listed, 1);
+        assert_eq!(script.listed, listings);
         let [(params, claims)] = script.calls.as_slice() else {
             panic!("expected exactly one dispatch")
         };
@@ -288,7 +317,7 @@ impl Case {
         assert_eq!(metadata["sourceId"], "records");
         assert_eq!(metadata["connectionId"], "one");
         assert_eq!(metadata["authorizationRevision"], "v1");
-        assert_eq!(metadata["catalogDigest"], OFFER);
+        assert_eq!(metadata["catalogDigest"], digest);
         assert_eq!(
             metadata["definitionDigest"],
             if write { WRITE } else { READ }
@@ -334,6 +363,249 @@ async fn read_discloses_only_eligible_definitions_and_leaves_no_metadata_in_even
 }
 
 #[tokio::test]
+async fn adding_a_tool_keeps_the_prompt_prefix_and_only_the_pinned_read_can_run() -> TestResult {
+    let case = Case::with_offer(false, Some(READ)).await?;
+    let gateway = case.prepare(&case.claim).await?;
+    {
+        let mut script = case.script.lock().unwrap();
+        assert_eq!((script.confirmations, script.listed), (1, 1));
+        script.after_call = Some(OFFER);
+    }
+    let read = json!({"ref":case.reference(false),"arguments_json":"{}"});
+    let provider = ProviderScript::new(
+        &Catalog::default().with_discovery(true)?,
+        [
+            Ok(turn(&[("find", "search_tools", json!({}))])),
+            Ok(turn(&[("first", "call_tool", read.clone())])),
+            Ok(turn(&[("again", "search_tools", json!({}))])),
+            Ok(turn(&[
+                (
+                    "new",
+                    "call_tool",
+                    json!({"ref":case.reference(true),"arguments_json":"{}"}),
+                ),
+                ("second", "call_tool", read),
+            ])),
+            Ok(Message::assistant().with_text("done")),
+        ],
+    );
+    case.run(&case.claim, &gateway, &provider).await?;
+    assert_eq!(
+        case.f.snapshot(case.claim.fence.run_id).await?.status,
+        "succeeded"
+    );
+    let responses = provider.responses.lock().unwrap();
+    let page: Value = serde_json::from_str(&responses[0][0].2)?;
+    assert_eq!(page["tools"].as_array().unwrap().len(), 1);
+    assert_eq!(page["tools"][0]["ref"], case.reference(false));
+    assert_eq!(responses[0][0].2, responses[2][0].2);
+    assert_eq!(responses[3][0].2, crate::agent::UNAVAILABLE);
+    let prompts = provider.prompts.lock().unwrap();
+    assert_eq!(prompts.len(), 5);
+    for pair in prompts.windows(2) {
+        assert!(pair[1].wire.starts_with(&pair[0].wire));
+        assert!(pair[1].messages.starts_with(&pair[0].messages));
+    }
+    let script = case.script.lock().unwrap();
+    assert_eq!(script.calls.len(), 2);
+    for ((params, signed), digest) in script.calls.iter().zip([READ, OFFER]) {
+        assert_eq!(params["name"], "records.get");
+        assert_eq!(params["arguments"], json!({}));
+        assert!(signed.is_none());
+        let metadata = &params["_meta"]["patina/gateway"];
+        assert_eq!(metadata["catalogDigest"], digest);
+        assert_eq!(metadata["definitionDigest"], READ);
+    }
+    assert_eq!(script.listed, 3);
+    Ok(())
+}
+
+#[tokio::test]
+async fn removing_or_revising_a_read_redacts_replay_and_keeps_the_pinned_write() -> TestResult {
+    for digest in [WRITE, REVISED_READ] {
+        let case = Case::new(false).await?;
+        let gateway = case.prepare(&case.claim).await?;
+        case.script.lock().unwrap().after_call = Some(digest);
+        let read = json!({"ref":case.reference(false),"arguments_json":"{}"});
+        let provider = ProviderScript::new(
+            &Catalog::default().with_discovery(true)?,
+            [
+                Ok(turn(&[("find", "search_tools", json!({}))])),
+                Ok(turn(&[("first", "call_tool", read.clone())])),
+                Ok(turn(&[
+                    ("stale", "call_tool", read),
+                    (
+                        "live",
+                        "call_tool",
+                        json!({"ref":case.reference(true),"arguments_json":"{}"}),
+                    ),
+                ])),
+                Ok(Message::assistant().with_text("done")),
+            ],
+        );
+        case.run(&case.claim, &gateway, &provider).await?;
+        assert_eq!(
+            case.f.snapshot(case.claim.fence.run_id).await?.status,
+            "succeeded"
+        );
+        let prompts = provider.prompts.lock().unwrap();
+        assert!(String::from_utf8_lossy(&prompts[1].wire).contains("read-sentinel"));
+        for prompt in &prompts[2..] {
+            let wire = String::from_utf8_lossy(&prompt.wire);
+            assert!(!wire.contains("read-sentinel"));
+            assert!(wire.contains("write-sentinel"));
+        }
+        assert_eq!(
+            provider.responses.lock().unwrap()[2][0].2,
+            crate::agent::UNAVAILABLE
+        );
+        let script = case.script.lock().unwrap();
+        let [(read, None), (write, Some(claims))] = script.calls.as_slice() else {
+            panic!("expected one read followed by one signed write");
+        };
+        assert_eq!(read["name"], "records.get");
+        assert_eq!(read["_meta"]["patina/gateway"]["catalogDigest"], OFFER);
+        assert_eq!(write["name"], "records.set-private-731");
+        let metadata = &write["_meta"]["patina/gateway"];
+        assert_eq!(metadata["catalogDigest"], digest);
+        assert_eq!(metadata["definitionDigest"], WRITE);
+        assert_eq!(claims["metadata"], *metadata);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn provider_retry_rebuilds_a_revoked_page_under_the_same_decision() -> TestResult {
+    use patina_providers::{ApiKey, ApiKeyProvider, build_worker_api_key_provider_at};
+
+    let case = Case::new(false).await?;
+    let search = oi_kit_provider_types::formats::openai_responses::responses_api_to_message(
+        &serde_json::from_value(json!({
+            "id":"resp_search","object":"response","model":"scripted","status":"completed",
+            "output":[
+                {"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"opaque-retry"},
+                {"type":"function_call","id":"fc_1","call_id":"find","name":"search_tools","arguments":"{}"}
+            ]
+        }))?,
+    ).unwrap();
+    let history = ProviderScript::new(
+        &Catalog::default().with_discovery(true)?,
+        [Ok(search), Ok(Message::assistant().with_text("done"))],
+    );
+    let gateway = case.prepare(&case.claim).await?;
+    case.run(&case.claim, &gateway, &history).await?;
+    query("UPDATE application SET root_max_model_attempts=2,root_max_model_turns=1 WHERE id=$1")
+        .bind(case.f.app.0)
+        .execute(&case.f.pool)
+        .await?;
+    Case::admit(&case.f, case.claim.session_id, "retry", OFFER).await?;
+    let claim = case.f.claim().await?;
+    let gateway = case.prepare(&claim).await?;
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let captured = Arc::clone(&requests);
+    let script = Arc::clone(&case.script);
+    let server = Server::start(move |_, body| {
+        let mut captured = captured.lock().unwrap();
+        let request: Value = serde_json::from_slice(&body).unwrap();
+        let rejected = request["input"].as_array().unwrap().iter().any(|item| item["type"] == "reasoning");
+        captured.push(request);
+        if rejected {
+            script.lock().unwrap().offer = Some(WRITE);
+            response(StatusCode::BAD_REQUEST, "application/json",
+                r#"{"error":{"type":"invalid_request_error","message":"encrypted content could not be verified"}}"#)
+        } else {
+            crate::tests::subscription::success_response()
+        }
+    }).await;
+    let provider = build_worker_api_key_provider_at(
+        ApiKeyProvider::OpenAi,
+        &server.base,
+        ApiKey::new("fixture"),
+    )?;
+    case.run(&claim, &gateway, provider.as_ref()).await?;
+    assert_eq!(
+        case.f.snapshot(claim.fence.run_id).await?.status,
+        "succeeded"
+    );
+    let attempts: Vec<(Uuid, i64, String)> = sqlx::query_as(
+        "SELECT decision_id,provider_attempt_number,state FROM execution_charge
+         WHERE application_id=$1 AND run_id=$2 AND provider_attempt_number IS NOT NULL
+         ORDER BY provider_attempt_number",
+    )
+    .bind(case.f.app.0)
+    .bind(claim.fence.run_id.0)
+    .fetch_all(&case.f.pool)
+    .await?;
+    let decision = attempts[0].0;
+    assert_eq!(
+        attempts,
+        [
+            (decision, 1, "void".into()),
+            (decision, 2, "measured".into())
+        ]
+    );
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    let first = requests[0]["input"].as_array().unwrap();
+    assert!(
+        first
+            .iter()
+            .any(|item| item["type"] == "reasoning" && item["encrypted_content"] == "opaque-retry")
+    );
+    assert!(requests[0].to_string().contains("read-sentinel"));
+    let accepted = &requests[1]["input"];
+    assert!(
+        accepted
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["type"] != "reasoning")
+    );
+    let wire = accepted.to_string();
+    assert!(!wire.contains("opaque-retry"));
+    assert!(!wire.contains("read-sentinel"));
+    assert!(wire.contains("write-sentinel"));
+    assert!(wire.contains("fc_1"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn mismatched_content_is_refused_and_only_racing_listings_are_retried() -> TestResult {
+    for (offer, races, pairs) in [(OTHER, 0, 1), (READ, 4, 3), (READ, 1, 2)] {
+        let case = Case::new(false).await?;
+        {
+            let mut script = case.script.lock().unwrap();
+            script.offer = Some(offer);
+            script.races = races;
+        }
+        let result = Gateways::default()
+            .prepare(&case.f.pool, case.claim.fence, None)
+            .await;
+        if races == 1 {
+            let gateway = result
+                .map_err(|_| "retry failed")?
+                .ok_or("missing gateway")?;
+            let catalog = gateway.catalog().map_err(|_| "catalog")?;
+            assert_eq!(
+                catalog
+                    .deferred()
+                    .map(|(_, t)| t.reference.clone())
+                    .collect::<Vec<_>>(),
+                [case.reference(false)]
+            );
+        } else {
+            assert!(
+                matches!(result, Err(RunError::Failed(failure)) if matches!(failure.code, patina_contracts::v1::FailureCode::ToolGatewayUnavailable))
+            );
+        }
+        let script = case.script.lock().unwrap();
+        assert_eq!((script.confirmations, script.listed), (pairs, pairs + 1));
+        assert!(script.calls.is_empty());
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn forwarded_write_reopens_the_same_pin_on_a_new_worker_and_sends_once() -> TestResult {
     let case = Case::new(true).await?;
     let provider = case.call(true).await?;
@@ -341,6 +613,7 @@ async fn forwarded_write_reopens_the_same_pin_on_a_new_worker_and_sends_once() -
     assert!(case.script.lock().unwrap().calls.is_empty());
     let op:String=query_scalar("SELECT tool_name FROM gateway_operation WHERE application_id=$1 AND run_id=$2 AND state='pending'").bind(case.f.app.0).bind(id.0).fetch_one(&case.f.pool).await?;
     assert_eq!(op, case.reference(true));
+    case.script.lock().unwrap().offer = Some(WRITE);
     let input = private_approval(&case).await?;
     answer_write(&case.f, id, AnswerRunInputRequest::Approve).await?;
     let retained:bool=query_scalar("SELECT EXISTS(SELECT FROM gateway_approval_arguments WHERE (application_id,run_id,input_id)=($1,$2,$3))")
@@ -351,7 +624,8 @@ async fn forwarded_write_reopens_the_same_pin_on_a_new_worker_and_sends_once() -
     assert!(resumed.resumed && resumed.fence.fence > case.claim.fence.fence);
     let gateway = case.prepare(&resumed).await?;
     case.run(&resumed, &gateway, &provider).await?;
-    case.check_call(true);
+    // Admission, detail, approval, preparation/dispatch and the separate provider worker.
+    case.check_current_call(true, WRITE, 5);
     assert_eq!(case.f.snapshot(id).await?.status, "succeeded");
     Ok(())
 }
@@ -460,27 +734,28 @@ async fn policy_revocation_before_search_hides_denied_tools_and_never_grants_new
 }
 
 #[tokio::test]
-async fn expired_grant_and_changed_digest_after_approval_prevent_resume_without_relisting()
+async fn expired_grant_refuses_resume_but_removal_after_approval_settles_without_sending()
 -> TestResult {
     let case = Case::new(true).await?;
-    case.call(true).await?;
-    answer_write(
-        &case.f,
-        case.claim.fence.run_id,
-        AnswerRunInputRequest::Approve,
-    )
-    .await?;
+    let provider = case.call(true).await?;
+    let run = case.claim.fence.run_id;
+    answer_write(&case.f, run, AnswerRunInputRequest::Approve).await?;
     let resumed = case.f.claim().await?;
     case.script.lock().unwrap().expired = true;
     assert!(case.prepare(&resumed).await.is_err());
+    assert_eq!(case.script.lock().unwrap().listed, 1);
     case.script.lock().unwrap().expired = false;
-    case.script.lock().unwrap().changed = true;
-    assert!(
-        matches!(Gateways::default().prepare(&case.f.pool,resumed.fence,None).await,Err(RunError::Failed(failure)) if matches!(failure.code,patina_contracts::v1::FailureCode::ToolContractChanged))
+    case.script.lock().unwrap().offer = Some(READ);
+    let gateway = case.prepare(&resumed).await?;
+    case.run(&resumed, &gateway, &provider).await?;
+    assert_eq!(case.f.snapshot(run).await?.status, "succeeded");
+    assert_eq!(
+        provider.responses.lock().unwrap().last().unwrap()[0].2,
+        crate::agent::UNAVAILABLE
     );
     let script = case.script.lock().unwrap();
     assert!(script.calls.is_empty());
-    assert_eq!(script.listed, 1);
+    assert_eq!(script.listed, 3);
     Ok(())
 }
 
@@ -549,7 +824,7 @@ async fn adding_a_write_on_followup_preserves_read_reference_internal_name_and_p
 }
 
 #[tokio::test]
-async fn changed_catalog_while_waiting_closes_the_approval_without_dispatch() -> TestResult {
+async fn revised_write_while_waiting_closes_the_approval_without_dispatch() -> TestResult {
     let logs = Arc::new(Mutex::new(Vec::new()));
     let subscriber = tracing_subscriber::fmt()
         .without_time()
@@ -559,7 +834,7 @@ async fn changed_catalog_while_waiting_closes_the_approval_without_dispatch() ->
         .finish();
     let _guard = tracing::subscriber::set_default(subscriber);
     let case = Case::new(true).await?;
-    case.call(true).await?;
+    let provider = case.call(true).await?;
     let run = case.claim.fence.run_id;
     let f = &case.f;
     let input = query_scalar(
@@ -569,7 +844,7 @@ async fn changed_catalog_while_waiting_closes_the_approval_without_dispatch() ->
     .bind(run.0)
     .fetch_one(&f.pool)
     .await?;
-    case.script.lock().unwrap().changed = true;
+    case.script.lock().unwrap().offer = Some(REVISED_WRITE);
     let detail = patina_store::run_inputs::application_detail(&f.pool, f.scope(), run, input)
         .await?
         .ok_or("input")?;
@@ -588,6 +863,15 @@ async fn changed_catalog_while_waiting_closes_the_approval_without_dispatch() ->
         .await?,
         patina_store::run_inputs::Decided::Closed
     ));
+    assert_eq!(case.script.lock().unwrap().listed, 3);
+    let resumed = f.claim().await?;
+    let gateway = case.prepare(&resumed).await?;
+    case.run(&resumed, &gateway, &provider).await?;
+    assert_eq!(f.snapshot(run).await?.status, "succeeded");
+    assert_eq!(
+        provider.responses.lock().unwrap().last().unwrap()[0].2,
+        crate::agent::UNAVAILABLE
+    );
     assert!(case.script.lock().unwrap().calls.is_empty());
     Ok(())
 }
@@ -597,7 +881,7 @@ async fn revoked_after_resolution_stops_both_effects_before_tools_call() -> Test
     let case = Case::new(false).await?;
     let gateway = case.prepare(&case.claim).await?;
     let catalog = gateway.catalog().map_err(|_| "catalog")?;
-    case.script.lock().unwrap().changed = true;
+    case.script.lock().unwrap().offer = Some(EMPTY);
     let tools = RunTools {
         gateway: Some(&gateway),
         reporting: None,
@@ -614,12 +898,14 @@ async fn revoked_after_resolution_stops_both_effects_before_tools_call() -> Test
             .dispatch(definition.name(), &json!({}), &context)
             .await;
         assert!(
-            matches!(result,DispatchOutcome::RejectedWithMessage(message) if message=="The gateway catalog changed.")
+            matches!(result,DispatchOutcome::RejectedWithMessage(message) if message==crate::agent::UNAVAILABLE)
         );
         assert!(!context.was_sent());
     }
     assert_eq!(catalog.deferred().count(), 2);
-    assert!(case.script.lock().unwrap().calls.is_empty());
+    let script = case.script.lock().unwrap();
+    assert_eq!((script.confirmations, script.listed), (3, 2));
+    assert!(script.calls.is_empty());
     Ok(())
 }
 

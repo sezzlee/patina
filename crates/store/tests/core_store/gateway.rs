@@ -836,7 +836,7 @@ async fn gateway_catalog_pins_and_rechecks_live_policy_lease_and_registration() 
     let pinned = pin(&fixture, run, live.registration, &names).await?;
     assert_eq!(pinned.len(), 1);
     assert!(
-        gateway::authorize_read(&fixture.pool, run, "List-Records", Uuid::new_v4())
+        gateway::authorize_read(&fixture.pool, run, "List-Records", Uuid::new_v4(), &live)
             .await?
             .is_some()
     );
@@ -850,7 +850,7 @@ async fn gateway_catalog_pins_and_rechecks_live_policy_lease_and_registration() 
         1
     );
     assert!(
-        gateway::authorize_read(&fixture.pool, run, "List-Records", Uuid::new_v4())
+        gateway::authorize_read(&fixture.pool, run, "List-Records", Uuid::new_v4(), &live)
             .await?
             .is_none()
     );
@@ -910,7 +910,7 @@ async fn operator_effect_override_decides_the_pinned_and_live_effect() -> TestRe
     let pinned = pin(&fixture, run, live.registration, &names).await?;
     assert!(pinned.len() == 1 && pinned[0].effect == catalog::Effect::Read);
     assert!(
-        gateway::authorize_read(&fixture.pool, run, "Get-Order", Uuid::new_v4())
+        gateway::authorize_read(&fixture.pool, run, "Get-Order", Uuid::new_v4(), &live)
             .await?
             .is_some()
     );

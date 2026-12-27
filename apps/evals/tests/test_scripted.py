@@ -592,3 +592,53 @@ def test_record_discovery_reaches_same_record_with_one_less_gateway_call(
         if (row := json.loads(line)).get("method") == "tools/call"
     ]
     assert calls == (["ok", "ok"] if mode == "wrapper" else ["ok"])
+
+
+def test_catalog_change_removes_a_pinned_read_without_adding_its_replacement(scenario):
+    case = scenario(
+        {"calls": [{"name": "search_tools", "id": "find", "arguments": {}}]},
+        {
+            "calls": [
+                {
+                    "name": "call_tool",
+                    "id": key,
+                    "refFrom": "find",
+                    "tool": tool,
+                    "arguments": {},
+                }
+                for key, tool in [
+                    ("first", "records.get"),
+                    ("removed", "records.previous"),
+                ]
+            ]
+        },
+        {"calls": [{"name": "search_tools", "id": "refresh", "arguments": {}}]},
+        {"text": "Read complete."},
+        discovery="changing",
+    )
+    run = case.run("Read both records")
+    assert case.api.wait(run)["status"] == "succeeded"
+    requests = case.requests()
+    initial, listed, changed, refreshed = requests
+    assert_extends(initial, listed)
+    assert_extends(changed, refreshed)
+    assert "records.previous" in listed
+    assert all("records.recent" not in request for request in requests)
+    for request in (changed, refreshed):
+        assert "records.get" in request
+        assert "records.previous" not in request
+    outputs = {
+        item["call_id"]: str(item["output"])
+        for item in json.loads(refreshed)["input"]
+        if item.get("type") == "function_call_output"
+    }
+    assert "records.get" in outputs["find"]
+    assert "records.get" in outputs["refresh"]
+    assert "fixture-record-731" in outputs["first"]
+    assert "Tool unavailable. Search again with search_tools." in outputs["removed"]
+    calls = [
+        (row.get("tool"), row["outcome"])
+        for line in case.gateway.log.read_text().splitlines()
+        if (row := json.loads(line)).get("method") == "tools/call"
+    ]
+    assert calls == [("records.get", "ok")]

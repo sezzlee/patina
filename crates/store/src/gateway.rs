@@ -4,12 +4,17 @@ use patina_contracts::{
     ApplicationId, RunId, WorkflowId,
     v1::{FencedGrant, GatewayGrantAuthority, RotateGatewayGrant},
 };
-use patina_tools::mcp::GatewayError;
+use patina_tools::mcp::{
+    self, GatewayError, Session,
+    user_catalog::{CatalogCache, Confirmation},
+};
 use rand::{TryRng, rngs::SysRng};
 use serde_json::Value;
 use sha2::Sha256;
 use sqlx::{AssertSqlSafe, FromRow, PgConnection, PgPool, query, query_as, query_scalar};
+use std::time::Duration;
 use subtle::ConstantTimeEq;
+use tokio::time::{Instant, timeout_at};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -36,7 +41,11 @@ macro_rules! grant_query { ($suffix:literal)=>{concat!("
            r.workflow_id, r.gateway_registration_generation AS registration,
            r.gateway_fenced_token AS envelope, r.gateway_token_digest AS digest,
            a.tool_gateway_name AS name, a.tool_gateway_url AS url,
-           s.tenant_id, s.actor_id, r.user_catalog_digest, r.session_id
+           s.tenant_id, s.actor_id, r.user_catalog_digest, r.session_id,
+           CASE WHEN r.user_catalog_digest IS NOT NULL THEN
+               (SELECT (p.user_catalog_rules->>'maxDiscoveryMs')::bigint FROM mcp_server_policy p
+                WHERE p.application_id=r.application_id AND p.registration_generation=r.gateway_registration_generation)
+           END AS max_discovery_ms
     FROM run r
     JOIN session s ON (s.application_id, s.id) = (r.application_id, r.session_id)
     JOIN application a ON a.id = r.application_id
@@ -276,6 +285,7 @@ pub(crate) async fn prepare_grant(
 
 #[derive(FromRow)]
 struct GrantRow {
+    max_discovery_ms: Option<i64>,
     user_catalog_digest: Option<String>,
     session_id: Uuid,
     run_id: Uuid,
@@ -397,6 +407,8 @@ pub async fn rotate_grant(
 }
 
 pub struct LiveGateway {
+    confirmed: Option<Confirmation>,
+    discovery_budget: Duration,
     pub catalog: Option<patina_tools::mcp::user_catalog::CatalogKey>,
     pub authority: GatewayGrantAuthority,
     pub registration: i64,
@@ -414,7 +426,7 @@ pub(crate) async fn confirm_approval(
     scope: ActorScope<'_>,
     run: RunId,
     input: Uuid,
-) -> Result<Option<i32>, StoreError> {
+) -> Result<Option<LiveGateway>, StoreError> {
     let Some(row): Option<GrantRow> = query_as(grant_query!(
         "AND r.status='waiting_mcp_task' AND r.user_catalog_digest IS NOT NULL
          AND s.tenant_id=$3 AND s.actor_id=$4 AND EXISTS (
@@ -436,9 +448,9 @@ pub(crate) async fn confirm_approval(
         run_id: run,
         fence: row.router_fence,
     };
-    let grant = open_gateway(fence, row)?;
-    match Box::pin(grant.confirm_catalog()).await {
-        Ok(()) => Ok(Some(grant.authority.grant_generation)),
+    let mut grant = open_gateway(fence, row)?;
+    match Box::pin(grant.confirm_catalog(&CatalogCache::default())).await {
+        Ok(()) => Ok(Some(grant)),
         Err(code @ (GatewayError::Identity | GatewayError::CatalogChanged)) => {
             tracing::warn!(?code, "gateway approval refused");
             Ok(None)
@@ -448,26 +460,51 @@ pub(crate) async fn confirm_approval(
 }
 
 impl LiveGateway {
-    pub async fn confirm_catalog(&self) -> Result<(), GatewayError> {
-        use patina_tools::mcp::{self, Endpoint, Session};
-        let key = self.catalog.as_ref().ok_or(GatewayError::Policy)?;
-        let confirm = async {
+    pub async fn connect(&mut self, cache: &CatalogCache) -> Result<Session, GatewayError> {
+        self.connect_until(cache, Instant::now() + self.discovery_budget)
+            .await
+    }
+
+    async fn connect_until(
+        &mut self,
+        cache: &CatalogCache,
+        deadline: Instant,
+    ) -> Result<Session, GatewayError> {
+        self.confirmed = None;
+        let connect = async {
             let mut session = Session::connect(
-                Endpoint::ApplicationGateway,
+                mcp::Endpoint::ApplicationGateway,
                 &self.url,
                 &self.token,
                 mcp::DISCOVERY_BYTES,
             )
             .await?;
             session.initialize().await?;
-            let result = mcp::user_catalog::confirm(&mut session, key).await;
-            let _ =
-                tokio::time::timeout(std::time::Duration::from_millis(100), session.close()).await;
-            result
+            if let Some(key) = &self.catalog {
+                self.confirmed = Some(mcp::user_catalog::confirm(&mut session, key, cache).await?);
+            }
+            Ok(session)
         };
-        tokio::time::timeout(std::time::Duration::from_secs(10), confirm)
-            .await
-            .unwrap_or(Err(GatewayError::Transport))
+        if self.catalog.is_some() {
+            timeout_at(deadline, connect)
+                .await
+                .unwrap_or(Err(GatewayError::Transport))
+        } else {
+            connect.await
+        }
+    }
+
+    pub async fn confirm_catalog(&mut self, cache: &CatalogCache) -> Result<(), GatewayError> {
+        let deadline = Instant::now() + self.discovery_budget;
+        let session = self.connect_until(cache, deadline).await?;
+        let close_by = deadline.min(Instant::now() + Duration::from_millis(100));
+        let _ = timeout_at(close_by, session.close()).await;
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn confirmed_digest(&self) -> Option<&str> {
+        self.confirmed.as_ref().map(|c| c.digest.as_str())
     }
 }
 
@@ -513,6 +550,13 @@ fn open_gateway(run: RunFence, row: GrantRow) -> Result<LiveGateway, StoreError>
     );
     let token = key.open(&row.envelope, aad.as_bytes())?;
     Ok(LiveGateway {
+        confirmed: None,
+        discovery_budget: Duration::from_millis(
+            row.max_discovery_ms
+                .and_then(|n| u64::try_from(n).ok())
+                .unwrap_or(10_000)
+                .min(10_000),
+        ),
         catalog: row.user_catalog_digest.as_ref().map(|digest| {
             patina_tools::mcp::user_catalog::CatalogKey {
                 application_id: run.application_id,
@@ -538,6 +582,7 @@ pub async fn authorize_read(
     run: RunFence,
     original_name: &str,
     invocation: Uuid,
+    initial: &LiveGateway,
 ) -> Result<Option<(LiveGateway, Uuid)>, StoreError> {
     let mut tx = pool.begin().await?;
     let Some(guard) = crate::ledger::Guard::for_fence(&mut tx, run).await? else {
@@ -550,7 +595,7 @@ pub async fn authorize_read(
         return Ok(None);
     };
     let permitted = if row.user_catalog_digest.is_some() {
-        user_catalog::allowed(&mut tx, run, &row)
+        user_catalog::allowed(&mut tx, run, &row, Some(initial))
             .await?
             .is_some_and(|tools| {
                 tools.iter().any(|t| {

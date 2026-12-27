@@ -83,12 +83,13 @@ async fn authorized(
     run: RunFence,
     row: &GrantRow,
     tool_name: &str,
+    confirmed: Option<&LiveGateway>,
 ) -> Result<Option<(WriteMode, Value, Option<super::user_catalog::BoundTool>)>, StoreError> {
     let Some(mode) = write_mode(tx, run).await? else {
         return Ok(None);
     };
     if row.user_catalog_digest.is_some() {
-        let bound = super::user_catalog::allowed(tx, run, row)
+        let bound = super::user_catalog::allowed(tx, run, row, confirmed)
             .await?
             .into_iter()
             .flatten()
@@ -129,7 +130,8 @@ pub async fn permitted(
     let Some(row) = lock_live_grant(&mut tx, run).await? else {
         return Ok(None);
     };
-    let Some((mode, schema, _)) = authorized(&mut tx, run, &row, request.tool_name).await? else {
+    let Some((mode, schema, _)) = authorized(&mut tx, run, &row, request.tool_name, None).await?
+    else {
         return Ok(None);
     };
     let pending = match (mode, pending) {
@@ -198,7 +200,7 @@ pub(crate) async fn prepare(
         return Ok(None);
     };
     let Some((WriteMode::Forward, schema, _)) =
-        authorized(tx, run, &row, request.tool_name).await?
+        authorized(tx, run, &row, request.tool_name, None).await?
     else {
         return Ok(None);
     };
@@ -283,13 +285,13 @@ pub(crate) async fn input_open(
     run: RunFence,
     id: Uuid,
     approving: bool,
-    confirmed: Option<i32>,
+    confirmed: Option<&LiveGateway>,
 ) -> Result<Option<CheckedInput>, StoreError> {
     let Some(row) = super::waiting_grant(tx, run).await? else {
         return Ok(None);
     };
     let sealed = if approving && row.user_catalog_digest.is_some() {
-        if confirmed != Some(row.grant_generation) {
+        if confirmed.is_none() {
             return Ok(None);
         }
         let Some(sealed) = query_scalar::<_, String>(
@@ -322,7 +324,12 @@ pub(crate) async fn input_open(
     else {
         return Ok(None);
     };
-    let Some((WriteMode::Forward, schema, tool)) = authorized(tx, run, &row, &name).await? else {
+    let Some((WriteMode::Forward, schema, tool)) =
+        authorized(tx, run, &row, &name, confirmed).await?
+    else {
+        if sealed.is_some() {
+            tracing::warn!("gateway approval refused");
+        }
         return Ok(None);
     };
     let hash = hash.try_into().map_err(|_| StoreError::InvalidPolicy)?;
@@ -383,7 +390,8 @@ pub async fn authorize_write(
     {
         return Ok(None);
     }
-    let Some((current, schema, _)) = authorized(&mut tx, run, &row, request.tool_name).await?
+    let Some((current, schema, _)) =
+        authorized(&mut tx, run, &row, request.tool_name, Some(initial)).await?
     else {
         return Ok(None);
     };

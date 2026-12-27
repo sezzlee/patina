@@ -18,7 +18,7 @@ use patina_store::{
 };
 use patina_tools::{
     Catalog, DispatchContext, DispatchOutcome, Dispatcher, ToolOutput,
-    mcp::{self, DiscoveredTool, Endpoint, GatewayError, Session},
+    mcp::{self, DiscoveredTool, GatewayError, Session, user_catalog::CatalogCache},
 };
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -40,6 +40,7 @@ pub(crate) use external::ExternalTools;
 
 #[derive(Default)]
 pub(crate) struct Gateways {
+    catalogs: Arc<CatalogCache>,
     applications: Mutex<HashMap<ApplicationId, Arc<ServerLimit>>>,
     external: Mutex<HashMap<Uuid, Arc<external::ExternalLimit>>>,
     lists: Arc<external::ToolLists>,
@@ -70,14 +71,14 @@ impl Gateways {
         &self,
         pool: &PgPool,
         run: RunFence,
-        grant: &gateway::LiveGateway,
+        grant: &mut gateway::LiveGateway,
         deadline: Option<Instant>,
         timeout: Duration,
     ) -> Result<Vec<BoundTool>, RunError> {
         self.limit(run.application_id)
             .run(
                 call_deadline(deadline, timeout),
-                confirmed(pool, run, grant),
+                confirmed(pool, run, grant, &self.catalogs),
             )
             .await
             .map_err(|e| {
@@ -102,7 +103,7 @@ impl Gateways {
         if !inputs.permits_gateway() {
             return Ok(None);
         }
-        let grant = gateway::live_gateway(pool, run)
+        let mut grant = gateway::live_gateway(pool, run)
             .await
             .map_err(|_| unavailable())?
             .ok_or_else(unavailable)?;
@@ -111,7 +112,7 @@ impl Gateways {
             Duration::from_secs(u64::try_from(inputs.timeout_seconds).map_err(|_| unavailable())?);
         let tools = if grant.catalog.is_some() {
             let eligible = self
-                .confirmed_tools(pool, run, &grant, deadline, timeout)
+                .confirmed_tools(pool, run, &mut grant, deadline, timeout)
                 .await?;
             user_tools(eligible)?
         } else {
@@ -164,6 +165,7 @@ impl Gateways {
                 .collect::<Result<_, RunError>>()?
         };
         Ok(Some(GatewayTools {
+            catalogs: Arc::clone(&self.catalogs),
             session: grant.catalog.map(|k| k.session_id.0),
             server: grant.name,
             tenant: grant.tenant_id,
@@ -238,19 +240,13 @@ pub(crate) fn contract_changed() -> RunError {
 
 use gateway::user_catalog::{self, BoundTool};
 
-async fn confirm(session: &mut Session, grant: &gateway::LiveGateway) -> Result<(), GatewayError> {
-    if let Some(key) = &grant.catalog {
-        mcp::user_catalog::confirm(session, key).await?;
-    }
-    Ok(())
-}
-
 async fn confirmed(
     pool: &PgPool,
     run: RunFence,
-    grant: &gateway::LiveGateway,
+    grant: &mut gateway::LiveGateway,
+    cache: &CatalogCache,
 ) -> Result<Vec<BoundTool>, GatewayError> {
-    grant.confirm_catalog().await?;
+    grant.confirm_catalog(cache).await?;
     let tools = user_catalog::eligible(pool, run, grant)
         .await
         .map_err(|_| GatewayError::Policy)?
@@ -326,6 +322,7 @@ impl RemoteTool {
 }
 
 pub(crate) struct GatewayTools<'a> {
+    catalogs: Arc<CatalogCache>,
     session: Option<Uuid>,
     server: String,
     tenant: String,
@@ -357,6 +354,7 @@ impl GatewayTools<'_> {
         })
         .collect();
         GatewayTools {
+            catalogs: Arc::default(),
             session: None,
             server: "fixture".into(),
             tenant: "tenant".into(),
@@ -424,30 +422,27 @@ impl GatewayTools<'_> {
         context: &DispatchContext<'_>,
         boxed: bool,
     ) -> Result<String, GatewayError> {
-        let initial = gateway::live_gateway(self.pool, self.run)
+        let mut initial = gateway::live_gateway(self.pool, self.run)
             .await
             .map_err(|_| GatewayError::Identity)?
             .ok_or(GatewayError::Identity)?;
-        let mut session = Session::connect(
-            Endpoint::ApplicationGateway,
-            &initial.url,
-            &initial.token,
-            mcp::DISCOVERY_BYTES,
+        let mut session = initial.connect(&self.catalogs).await?;
+        let (grant, operation) = gateway::authorize_read(
+            self.pool,
+            self.run,
+            tool.identifier(),
+            Uuid::now_v7(),
+            &initial,
         )
-        .await?;
-        session.initialize().await?;
-        confirm(&mut session, &initial).await?;
-        let (grant, operation) =
-            gateway::authorize_read(self.pool, self.run, tool.identifier(), Uuid::now_v7())
-                .await
-                .map_err(|_| GatewayError::Identity)?
-                .ok_or(GatewayError::Policy)?;
+        .await
+        .map_err(|_| GatewayError::Identity)?
+        .ok_or(GatewayError::Policy)?;
         if initial.authority.grant_generation != grant.authority.grant_generation
             || initial.registration != grant.registration
         {
             return Err(GatewayError::Policy);
         }
-        let metadata = self.metadata(&grant, operation, tool);
+        let metadata = self.metadata(&initial, operation, tool);
         if !context.mark_sent() {
             return Err(GatewayError::Transport);
         }
@@ -500,7 +495,7 @@ impl GatewayTools<'_> {
         if let (Some(user), Some(key)) = (&tool.user, &grant.catalog) {
             metadata["registrationGeneration"] = json!(key.registration);
             metadata["sessionId"] = json!(key.session_id);
-            metadata["catalogDigest"] = json!(key.digest);
+            metadata["catalogDigest"] = json!(grant.confirmed_digest());
             metadata["sourceId"] = json!(user.source);
             metadata["connectionId"] = json!(user.connection);
             metadata["authorizationRevision"] = json!(user.revision);
@@ -570,7 +565,7 @@ impl GatewayTools<'_> {
         };
         match result {
             Ok(model) => fit_result(model, context, workspace).await,
-            Err(error) => dispatch_failure(&error, context),
+            Err(error) => dispatch_failure(&error, context, tool),
         }
     }
 }
@@ -589,7 +584,14 @@ fn validate_direct_result(
     Ok(model)
 }
 
-fn dispatch_failure(error: &GatewayError, context: &DispatchContext<'_>) -> DispatchOutcome {
+fn dispatch_failure(
+    error: &GatewayError,
+    context: &DispatchContext<'_>,
+    tool: &RemoteTool,
+) -> DispatchOutcome {
+    if tool.user.is_some() && !context.was_sent() && matches!(error, GatewayError::Policy) {
+        return DispatchOutcome::RejectedWithMessage(crate::agent::UNAVAILABLE.into());
+    }
     if context.workflow_schema().is_some()
         && matches!(error, GatewayError::Schema | GatewayError::Limit)
     {
@@ -978,6 +980,7 @@ mod tests {
         let _held = limit.permits.acquire_many(4).await.unwrap();
         let name = "mcp_fixture_write";
         let gateway = GatewayTools {
+            catalogs: Arc::default(),
             session:None, server: "fixture".into(),
             tenant: "tenant".into(),
             actor: "actor".into(),

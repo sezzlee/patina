@@ -66,6 +66,14 @@ impl CatalogRules {
         Some(rules)
     }
 
+    fn within_limits(&self, catalog: &VerifiedCatalog) -> bool {
+        self.max_tools
+            .is_none_or(|max| catalog.definitions().len() <= max)
+            && self
+                .max_bytes
+                .is_none_or(|max| catalog.encoded().len() <= max)
+    }
+
     fn allows(&self, name: &str, write: bool) -> bool {
         let allow = if write { &self.write } else { &self.read };
         !self.deny.iter().any(|m| m.matches(name)) && allow.iter().any(|m| m.matches(name))
@@ -137,14 +145,7 @@ impl Listed<'_> {
         {
             return Err(Refusal::Mismatch);
         }
-        let rules = &current.rules;
-        if rules
-            .max_tools
-            .is_some_and(|max| self.catalog.definitions().len() > max)
-            || rules
-                .max_bytes
-                .is_some_and(|max| self.catalog.encoded().len() > max)
-        {
+        if !current.rules.within_limits(&self.catalog) {
             return Err(Refusal::LimitExceeded);
         }
         Ok(())
@@ -331,27 +332,37 @@ pub async fn eligible(
     let Some(row) = super::lock_live_grant(&mut tx, run).await? else {
         return Ok(None);
     };
-    if confirmed.authority.run_id != run.run_id.0
-        || confirmed.authority.router_fence != run.fence
-        || confirmed.catalog.as_ref().is_none_or(|key| {
-            key.application_id != run.application_id || key.session_id.0 != row.session_id
-        })
-        || row.registration != confirmed.registration
-        || row.grant_generation != confirmed.authority.grant_generation
-        || row.user_catalog_digest.as_ref() != confirmed.catalog.as_ref().map(|k| &k.digest)
-        || row.tenant_id != confirmed.tenant_id
-        || row.actor_id != confirmed.actor_id
-    {
-        return Ok(None);
-    }
-    allowed(&mut tx, run, &row).await
+    allowed(&mut tx, run, &row, Some(confirmed)).await
 }
 
 pub(super) async fn allowed(
     tx: &mut PgConnection,
     run: RunFence,
     row: &GrantRow,
+    confirmed: Option<&LiveGateway>,
 ) -> Result<Option<Vec<BoundTool>>, StoreError> {
+    let current = if let Some(grant) = confirmed {
+        let (Some(key), Some(view)) = (&grant.catalog, &grant.confirmed) else {
+            return Ok(None);
+        };
+        if grant.authority.run_id != run.run_id.0
+            || grant.authority.router_fence != run.fence
+            || grant.authority.attempt_id != row.attempt_id
+            || grant.authority.grant_generation != row.grant_generation
+            || grant.authority.product_fence != row.product_fence
+            || key.application_id != run.application_id
+            || key.session_id.0 != row.session_id
+            || key.registration != row.registration
+            || key.tenant_id != row.tenant_id
+            || key.actor_id != row.actor_id
+            || row.user_catalog_digest.as_ref() != Some(&key.digest)
+        {
+            return Ok(None);
+        }
+        view.current.as_deref()
+    } else {
+        None
+    };
     let Some((text,rules,ceiling,permissions)) = query_as::<_,(String,Value,Value,sqlx::types::Json<Permissions>)>(
         "SELECT c.catalog,p.user_catalog_rules,p.tool_ceiling,e.effective->'permissions'
          FROM run_user_gateway_catalog c
@@ -368,6 +379,9 @@ pub(super) async fn allowed(
     let Some(rules) = CatalogRules::parse(rules) else {
         return Ok(None);
     };
+    if current.is_some_and(|catalog| !rules.within_limits(catalog)) {
+        return Ok(None);
+    }
     let pin: Pin = serde_json::from_str(&text)?;
     if pin.format != "gateway-catalog-v1"
         || rules.max_tools.is_some_and(|n| pin.tools.len() > n)
@@ -404,6 +418,14 @@ pub(super) async fn allowed(
             row.registration,
             tool,
         )?;
+        if current.is_some_and(|catalog| {
+            !catalog
+                .definitions()
+                .iter()
+                .any(|d| d.digest == bound.digest)
+        }) {
+            continue;
+        }
         if permissions.rights.contains(&Right::UserGateway {
             registration: row.registration,
             write,

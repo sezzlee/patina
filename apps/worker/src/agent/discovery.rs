@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use super::{AgentRun, RunError};
 use crate::gateway::external::{connection, permits};
 
-pub(super) const UNAVAILABLE: &str = "Tool unavailable. Search again with search_tools.";
+pub(crate) const UNAVAILABLE: &str = "Tool unavailable. Search again with search_tools.";
 
 pub(super) fn has_workflows(catalog: &Catalog) -> bool {
     catalog
@@ -93,7 +93,7 @@ impl AgentRun<'_> {
         &self,
     ) -> Result<Vec<patina_store::gateway::user_catalog::BoundTool>, RunError> {
         let run = self.run.fence;
-        let Some(grant) = patina_store::gateway::live_gateway(self.pool, run).await? else {
+        let Some(mut grant) = patina_store::gateway::live_gateway(self.pool, run).await? else {
             return Ok(Vec::new());
         };
         if grant.catalog.is_none() {
@@ -106,7 +106,7 @@ impl AgentRun<'_> {
             .confirmed_tools(
                 self.pool,
                 run,
-                &grant,
+                &mut grant,
                 self.deadline,
                 std::time::Duration::from_secs(seconds),
             )

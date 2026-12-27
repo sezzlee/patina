@@ -106,7 +106,11 @@ def seed(
                         "expectedRevision": revision,
                         "policy": {
                             "mode": "perUser",
-                            "rules": {"read": [{"exact": "records.get"}]},
+                            "rules": {
+                                "read": [
+                                    {"exact": name} for name in service.catalog_reads
+                                ]
+                            },
                         },
                     },
                 ).raise_for_status()

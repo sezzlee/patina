@@ -23,6 +23,7 @@ class Gateway:
     token: str
     log: Path
     catalog_digest: str | None = None
+    catalog_reads: tuple[str, ...] = ("records.get",)
 
     def writes(self):
         return [
@@ -77,6 +78,11 @@ def start_gateway(request, tmp_path, app_key, discovery=None):
         service.catalog_digest = (
             "a173d2b3614eac5baa3d9d7c8170b6be80aaa179a286a95368e80f32692bc4b2"
         )
+    elif discovery == "changing":
+        service.catalog_digest = (
+            "25411e0afb2aaea42ce7ee58e6134ea112b9f5a942c2312126b9b9ea579d9691"
+        )
+        service.catalog_reads = ("records.get", "records.previous", "records.recent")
     with service.log.open("w") as log:
         process = subprocess.Popen(
             ["node", ROOT / "deploy/test-gateway/server.mjs"],

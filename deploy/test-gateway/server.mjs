@@ -31,7 +31,20 @@ const record = {
   inputSchema: { type: "object", additionalProperties: false },
 };
 const identity = { sourceId: "records", connectionId: "one", authorizationRevision: "v1", effect: "read" };
-const digest = "a173d2b3614eac5baa3d9d7c8170b6be80aaa179a286a95368e80f32692bc4b2";
+const previous = { ...record, name: "records.previous", description: "Read the previous record." };
+const recent = { ...record, name: "records.recent", description: "Read the latest record." };
+const direct = discovery === "direct" || discovery === "changing";
+let catalog = discovery === "changing" ? [record, previous] : [record];
+
+function digest(records) {
+  const tools = records.map((tool) => ({ ...tool, ...identity }));
+  const encoded = JSON.stringify({ format: "gateway-catalog-v1", tools }, (_, value) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+    return Object.fromEntries(Object.keys(value).sort().map((key) => [key, value[key]]));
+  });
+  return crypto.createHash("sha256").update(encoded).digest("hex");
+}
+
 const wrappers = ["find_records", "invoke_record"].map((name) => ({
   name, description: "Record directory", annotations: { readOnlyHint: true },
   inputSchema: { type: "object", properties: { name: { type: "string" } }, required: ["name"] },
@@ -192,15 +205,17 @@ async function call(params, signature, jws, raw) {
   if (!meta?.applicationId || !meta.runId || !meta.tenantId || !meta.actorId || !meta.operationId) {
     return { status: 403, reason: "metadata" };
   }
-  if (discovery === "direct") {
-    if (!authorized(meta, meta.registrationGeneration) ||
-        params.name !== record.name || meta.catalogDigest !== digest || meta.definitionDigest !== digest ||
+  if (direct) {
+    const tool = catalog.find((entry) => entry.name === params.name);
+    if (!authorized(meta, meta.registrationGeneration) || !tool ||
+        meta.catalogDigest !== digest(catalog) || meta.definitionDigest !== digest([tool]) ||
         !Object.entries(identity).every(([key, value]) => meta[key] === value)) return { status: 403 };
     if (!isDeepStrictEqual(params.arguments, {})) return { status: 400 };
   }
   const grant = await liveGrant(meta);
   if (!grant.ok) return { status: 403, reason: grant.reason };
   if (discovery) {
+    if (discovery === "changing" && catalog.includes(previous)) catalog = [record, recent];
     if (discovery === "wrapper") {
       if (params.arguments.name !== record.name) return { status: 403 };
       if (params.name === "find_records") return { result: { content: [{ type: "text", text: JSON.stringify(record) }] } };
@@ -277,12 +292,14 @@ const server = http.createServer(async (req, res) => {
       return ok({});
     case "tools/list":
       if (discovery === "wrapper") return ok({ tools: wrappers });
-      if (discovery === "direct") {
+      if (direct) {
         const request = params?._meta?.["patina/gateway"];
         if (!authorized(request?.scope, request?.scope?.registration, !request?.confirmOnly)) return reply(res, 403);
         return ok({
-          tools: request.confirmOnly ? [] : [{ ...record, _meta: { "patina/gateway": identity } }],
-          _meta: { "patina/gateway": { catalogDigest: digest, confirmed: request.confirmOnly } },
+          tools: request.confirmOnly ? [] : catalog.map((tool) => ({
+            ...tool, _meta: { "patina/gateway": identity },
+          })),
+          _meta: { "patina/gateway": { catalogDigest: digest(catalog), confirmed: request.confirmOnly } },
         });
       }
       log({ method, tools: tools.length });
@@ -292,8 +309,12 @@ const server = http.createServer(async (req, res) => {
         status: 502,
         reason: "grant check failed",
       }));
-      if (discovery) log({ method, outcome: outcome.result ? "ok" : "failed" });
-      else log({ method, tool: tools.find((tool) => tool.name === params?.name)?.name, outcome: outcome.reason ?? (outcome.result.isError ? "tool error" : "ok") });
+      if (discovery) {
+        const tool = discovery === "changing"
+          ? [record, previous, recent].find((entry) => entry.name === params?.name)?.name
+          : undefined;
+        log({ method, tool, outcome: outcome.result ? "ok" : "failed" });
+      } else log({ method, tool: tools.find((tool) => tool.name === params?.name)?.name, outcome: outcome.reason ?? (outcome.result.isError ? "tool error" : "ok") });
       return outcome.result ? ok(outcome.result) : reply(res, outcome.status);
     }
     default:

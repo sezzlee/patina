@@ -329,7 +329,7 @@ async fn catalog_approval(
         tool: Some(bound),
         hash,
         sealed: Some(sealed),
-    }) = writes::input_open(&mut tx, fence, input, true, Some(confirmed)).await?
+    }) = writes::input_open(&mut tx, fence, input, true, Some(&confirmed)).await?
     else {
         return Ok(None);
     };
@@ -512,7 +512,7 @@ async fn input_allowed(
     input: Uuid,
     request: &InputRequest,
     answer: &Answer,
-    confirmed: Option<i32>,
+    confirmed: Option<&crate::gateway::LiveGateway>,
 ) -> Result<bool, StoreError> {
     if matches!(request, InputRequest::Agent { .. }) {
         return Ok(true);
@@ -578,8 +578,8 @@ pub async fn answer(
     }
     let expired =
         row.application_only && expire_due(&mut tx, scope.application_id, run, Some(input)).await?;
-    let revoked =
-        !expired && !input_allowed(&mut tx, fence, input, &request, answer, confirmed?).await?;
+    let revoked = !expired
+        && !input_allowed(&mut tx, fence, input, &request, answer, confirmed?.as_ref()).await?;
     if revoked {
         query(
             "UPDATE run_input
