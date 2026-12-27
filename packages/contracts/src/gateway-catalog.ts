@@ -1,4 +1,8 @@
-import type { GatewayCatalogTool } from './generated/v1/types.gen.js';
+import { zFencedGrant } from './generated/v1/zod.gen.js';
+import type {
+  FencedGrant,
+  GatewayCatalogTool,
+} from './generated/v1/types.gen.js';
 import { canonicalizeSubmissionDigest } from './submission-digest.js';
 
 /** Names must be unique across the grant's projected offer. */
@@ -31,4 +35,21 @@ export async function gatewayCatalogDigest(
   return Array.from(new Uint8Array(hash), (byte) =>
     byte.toString(16).padStart(2, '0'),
   ).join('');
+}
+
+export type PerUserGatewayGrant = FencedGrant & { catalogDigest: string };
+
+/** Build a fenced grant from the complete offer for this actor and session. */
+export async function perUserGatewayGrant(
+  grant: Omit<FencedGrant, 'mode' | 'catalogDigest'>,
+  tools: readonly GatewayCatalogTool[],
+): Promise<PerUserGatewayGrant> {
+  const catalogDigest = await gatewayCatalogDigest(tools);
+  const parsed = zFencedGrant.safeParse({
+    ...grant,
+    mode: 'fenced-v1',
+    catalogDigest,
+  });
+  if (!parsed.success) throw new TypeError('Invalid gateway grant.');
+  return { ...parsed.data, catalogDigest };
 }

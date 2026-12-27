@@ -25,7 +25,7 @@ Check `pendingInputs` even on running runs. For `children`, [answer child questi
 
 For `member`, check [active team members](/docs/guides/teams) for pending inputs. For `workflow`, check [workflow invocations](/docs/guides/inputs). Use the run ID shown alongside the pending input. For `mcp_task` or `box`, keep watching the run.
 
-For MCP runs, a `tool.requested` event named `search_tools` means the worker searched the run's permitted tools locally. It didn't call an MCP server. For a remote call, the event names the resolved `mcp_` tool, not `call_tool`. Match the result by `toolCallId`.
+A `tool.requested` event named `search_tools` means the worker searched the run's permitted tools locally. For [per-user catalogs](/docs/guides/gateway-catalogs), the worker first confirms access with the gateway. A remote call emits the resolved `mcp_` name. Per-user calls use an opaque `mcp_user_` name. Match the result by `toolCallId`.
 
 To classify any other `tool.requested` name, use `builtinTools` from `@sezzlee/patina-contracts`. It lists every tool Patina declares itself, with `declared` (`always` or `gated` and its `gate`), `effect` (`none` reads only the run's own data or box; `box`, `runs`, `input`, `record`, `network` and `gateway` reach further) and `eventName` (`target` for `call_tool`, whose events carry the resolved name). A name that `isBuiltinToolName` rejects is an application gateway, external MCP or workflow tool.
 

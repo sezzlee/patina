@@ -16,6 +16,7 @@ use patina_store::gateway::{
         SecretHeadersStatus,
     },
     oauth::{ReturnUri, ServerOAuth},
+    user_catalog::{GatewayCatalogSettings, UpdateCatalogPolicy},
 };
 
 use crate::admin::applications::{
@@ -62,6 +63,8 @@ schema_roots!(
     CreateApiKeyRequest,
     IssuedApiKey,
     ApiKey,
+    GatewayCatalogSettings,
+    UpdateCatalogPolicy,
     PatchServer,
     PatchTool,
     ServerPolicy,
@@ -92,6 +95,34 @@ schema_roots!(
 )]
 pub(super) fn operations() -> Vec<Route> {
     vec![
+        route(
+            "/applications/{application_id}/gateway/catalog",
+            HttpMethod::Get,
+            errors(
+                validate(operation("getGatewayCatalogSettings", TAG))
+                    .parameter(application_id())
+                    .response(
+                        "200",
+                        json::<GatewayCatalogSettings>(
+                            "Catalog policy, fleet readiness and recent run counts.",
+                        ),
+                    ),
+                &[NOT_FOUND],
+            ),
+        ),
+        route(
+            "/applications/{application_id}/gateway/catalog",
+            HttpMethod::Put,
+            errors(
+                json_extractor::<UpdateCatalogPolicy>("updateGatewayCatalogSettings", TAG)
+                    .parameter(application_id())
+                    .response(
+                        "200",
+                        json::<GatewayCatalogSettings>("Updated catalog policy."),
+                    ),
+                &[NOT_FOUND, ("409", "The gateway configuration changed.")],
+            ),
+        ),
         route(
             "/execution-readiness",
             HttpMethod::Get,

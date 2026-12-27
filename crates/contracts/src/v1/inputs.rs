@@ -321,7 +321,28 @@ pub struct PendingInput {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CatalogApproval {
+    pub tool: String,
+    pub source_id: String,
+    pub connection_id: String,
+    pub authorization_revision: String,
+    pub definition_digest: String,
+    pub arguments: serde_json::Map<String, Value>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RunInputDetail {
+    /// Only the owning application can approve a per-user gateway write.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub application_only: Option<bool>,
+    /// Available only to the owning application for an open, confirmed write.
+    /// Withhold approval if applicationOnly is true and this field is absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub catalog_approval: Option<CatalogApproval>,
     pub input_id: Uuid,
     pub run_id: RunId,
     pub tool_call_id: Uuid,

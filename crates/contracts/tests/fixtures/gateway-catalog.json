@@ -60,14 +60,7 @@
             "": {},
             "𐀀": {},
             "a": {
-              "enum": [
-                -0.0,
-                1.0e0,
-                1e-7,
-                0.000001,
-                1e+21,
-                0.12345678901234568
-              ]
+              "enum": [-0.0, 1.0, 1e-7, 0.000001, 1e21, 0.12345678901234568]
             }
           }
         },
@@ -94,14 +87,7 @@
             "": {},
             "𐀀": {},
             "a": {
-              "enum": [
-                0,
-                1,
-                1e-7,
-                0.000001,
-                1e+21,
-                0.12345678901234568
-              ]
+              "enum": [0, 1, 1e-7, 0.000001, 1e21, 0.12345678901234568]
             }
           }
         },
@@ -121,5 +107,23 @@
     ],
     "canonical": "{\"format\":\"gateway-catalog-v1\",\"tools\":[{\"authorizationRevision\":\"1\",\"connectionId\":\"c\",\"description\":\"Café é\\n\\\"🧭\\\"\",\"effect\":\"read\",\"inputSchema\":{\"properties\":{\"2\":{},\"10\":{},\"a\":{\"enum\":[0,1,1e-7,0.000001,1e+21,0.12345678901234568]},\"𐀀\":{},\"\":{}},\"type\":\"object\"},\"name\":\"𐀀\",\"outputSchema\":{},\"sourceId\":\"α\"},{\"authorizationRevision\":\"1\",\"connectionId\":\"c\",\"description\":\"\",\"effect\":\"write\",\"inputSchema\":{\"type\":\"object\"},\"name\":\"\",\"sourceId\":\"α\"}]}",
     "digest": "32240c57986a7d196aa58eba8d4eb7c9b3b0df0116187d099f1423e8da687532"
+  },
+  {
+    "tools": [
+      {
+        "name": "records.get",
+        "sourceId": "records",
+        "connectionId": "one",
+        "authorizationRevision": "v1",
+        "effect": "read",
+        "description": "Read one record.",
+        "inputSchema": {
+          "type": "object",
+          "additionalProperties": false
+        }
+      }
+    ],
+    "canonical": "{\"format\":\"gateway-catalog-v1\",\"tools\":[{\"authorizationRevision\":\"v1\",\"connectionId\":\"one\",\"description\":\"Read one record.\",\"effect\":\"read\",\"inputSchema\":{\"additionalProperties\":false,\"type\":\"object\"},\"name\":\"records.get\",\"sourceId\":\"records\"}]}",
+    "digest": "a173d2b3614eac5baa3d9d7c8170b6be80aaa179a286a95368e80f32692bc4b2"
   }
 ]

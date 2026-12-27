@@ -3478,6 +3478,330 @@
         ]
       }
     },
+    "/admin/v1/applications/{application_id}/gateway/catalog": {
+      "get": {
+        "tags": ["Applications"],
+        "operationId": "getGatewayCatalogSettings",
+        "parameters": [
+          {
+            "name": "application_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ApplicationId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Catalog policy, fleet readiness and recent run counts.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayCatalogSettings"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid parameters or request.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The operator credential does not permit this action.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The application was not found.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "adminKey": []
+          }
+        ]
+      },
+      "put": {
+        "tags": ["Applications"],
+        "operationId": "updateGatewayCatalogSettings",
+        "parameters": [
+          {
+            "name": "application_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ApplicationId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateCatalogPolicy"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated catalog policy.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayCatalogSettings"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid parameters or request.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The operator credential does not permit this action.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The application was not found.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The gateway configuration changed.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body too large.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Content type must be application/json.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "adminKey": []
+          }
+        ]
+      }
+    },
     "/admin/v1/applications/{application_id}/gateway/discover": {
       "post": {
         "tags": ["Applications"],
@@ -20578,6 +20902,42 @@
           }
         }
       },
+      "CatalogApproval": {
+        "type": "object",
+        "required": [
+          "tool",
+          "sourceId",
+          "connectionId",
+          "authorizationRevision",
+          "definitionDigest",
+          "arguments"
+        ],
+        "properties": {
+          "arguments": {
+            "type": "object",
+            "additionalProperties": {},
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "authorizationRevision": {
+            "type": "string"
+          },
+          "connectionId": {
+            "type": "string"
+          },
+          "definitionDigest": {
+            "type": "string"
+          },
+          "sourceId": {
+            "type": "string"
+          },
+          "tool": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "CatalogDefinition": {
         "oneOf": [
           {
@@ -20657,6 +21017,10 @@
         },
         "additionalProperties": false
       },
+      "CatalogFleet": {
+        "type": "string",
+        "enum": ["ready", "noWorkers", "incompatible", "draining"]
+      },
       "CatalogIssue": {
         "type": "object",
         "required": ["path", "code", "message"],
@@ -20680,6 +21044,55 @@
       "CatalogMatch": {
         "type": "string",
         "enum": ["exact", "mapped", "none"]
+      },
+      "CatalogMatcher": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": ["exact"],
+            "properties": {
+              "exact": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["prefix"],
+            "properties": {
+              "prefix": {
+                "type": "string"
+              }
+            }
+          }
+        ]
+      },
+      "CatalogPolicy": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": ["mode"],
+            "properties": {
+              "mode": {
+                "type": "string",
+                "enum": ["static"]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["rules", "mode"],
+            "properties": {
+              "mode": {
+                "type": "string",
+                "enum": ["perUser"]
+              },
+              "rules": {
+                "$ref": "#/components/schemas/CatalogRules"
+              }
+            }
+          }
+        ]
       },
       "CatalogRollbackReceipt": {
         "type": "object",
@@ -20718,6 +21131,49 @@
             "$ref": "#/components/schemas/CatalogVersion"
           }
         }
+      },
+      "CatalogRules": {
+        "type": "object",
+        "properties": {
+          "deny": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CatalogMatcher"
+            },
+            "default": []
+          },
+          "maxBytes": {
+            "type": ["integer", "null"],
+            "default": null,
+            "minimum": 0
+          },
+          "maxDiscoveryMs": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "default": null,
+            "minimum": 0
+          },
+          "maxTools": {
+            "type": ["integer", "null"],
+            "default": null,
+            "minimum": 0
+          },
+          "read": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CatalogMatcher"
+            },
+            "default": []
+          },
+          "write": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CatalogMatcher"
+            },
+            "default": []
+          }
+        },
+        "additionalProperties": false
       },
       "CatalogValidation": {
         "type": "object",
@@ -22049,6 +22505,46 @@
       "Finality": {
         "type": "string",
         "enum": ["interim", "final"]
+      },
+      "GatewayCatalogSettings": {
+        "type": "object",
+        "required": [
+          "revision",
+          "policy",
+          "fleet",
+          "recentRuns",
+          "recentFailed",
+          "recentWaiting",
+          "recentAttention"
+        ],
+        "properties": {
+          "fleet": {
+            "$ref": "#/components/schemas/CatalogFleet"
+          },
+          "policy": {
+            "$ref": "#/components/schemas/CatalogPolicy"
+          },
+          "recentAttention": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "recentFailed": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "recentRuns": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Per-user runs among the latest 100 retained runs for the application."
+          },
+          "recentWaiting": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "revision": {
+            "type": "string"
+          }
+        }
       },
       "GatewayEffect": {
         "type": "string",
@@ -26034,6 +26530,14 @@
           "answerSource": {
             "$ref": "#/components/schemas/AnswerSource"
           },
+          "applicationOnly": {
+            "type": "boolean",
+            "description": "Only the owning application can approve a per-user gateway write."
+          },
+          "catalogApproval": {
+            "$ref": "#/components/schemas/CatalogApproval",
+            "description": "Available only to the owning application for an open, confirmed write.\nWithhold approval if applicationOnly is true and this field is absent."
+          },
           "createdAt": {
             "type": "string"
           },
@@ -27315,6 +27819,19 @@
                 "type": "null"
               }
             ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "UpdateCatalogPolicy": {
+        "type": "object",
+        "required": ["expectedRevision", "policy"],
+        "properties": {
+          "expectedRevision": {
+            "type": "string"
+          },
+          "policy": {
+            "$ref": "#/components/schemas/CatalogPolicy"
           }
         },
         "additionalProperties": false

@@ -72,12 +72,18 @@ pub(crate) async fn forwards_tool_approvals(
     Ok(write_mode(tx, run).await? == Some(WriteMode::Forward))
 }
 
+pub(crate) struct CheckedInput {
+    pub tool: Option<super::user_catalog::BoundTool>,
+    pub hash: [u8; 32],
+    pub sealed: Option<String>,
+}
+
 async fn authorized(
     tx: &mut PgConnection,
     run: RunFence,
     row: &GrantRow,
     tool_name: &str,
-) -> Result<Option<(WriteMode, Value)>, StoreError> {
+) -> Result<Option<(WriteMode, Value, Option<super::user_catalog::BoundTool>)>, StoreError> {
     let Some(mode) = write_mode(tx, run).await? else {
         return Ok(None);
     };
@@ -96,7 +102,7 @@ async fn authorized(
                 "inputSchema": t.tool.input_schema,
                 "outputSchema": t.tool.output_schema,
             });
-            (mode, schema)
+            (mode, schema, Some(t))
         }));
     }
     if !catalog::effect_enabled(tx, run, row.registration, tool_name, catalog::Effect::Write)
@@ -104,7 +110,7 @@ async fn authorized(
     {
         return Ok(None);
     }
-    Ok(Some((mode, write_schema(tx, run, tool_name).await?)))
+    Ok(Some((mode, write_schema(tx, run, tool_name).await?, None)))
 }
 
 pub async fn permitted(
@@ -123,7 +129,7 @@ pub async fn permitted(
     let Some(row) = lock_live_grant(&mut tx, run).await? else {
         return Ok(None);
     };
-    let Some((mode, schema)) = authorized(&mut tx, run, &row, request.tool_name).await? else {
+    let Some((mode, schema, _)) = authorized(&mut tx, run, &row, request.tool_name).await? else {
         return Ok(None);
     };
     let pending = match (mode, pending) {
@@ -186,11 +192,13 @@ pub(crate) async fn prepare(
     run: RunFence,
     request: WriteRequest<'_>,
     target_summary: &str,
+    catalog_arguments: Option<&Value>,
 ) -> Result<Option<PendingWrite>, StoreError> {
     let Some(row) = lock_live_grant(&mut *tx, run).await? else {
         return Ok(None);
     };
-    let Some((WriteMode::Forward, schema)) = authorized(tx, run, &row, request.tool_name).await?
+    let Some((WriteMode::Forward, schema, _)) =
+        authorized(tx, run, &row, request.tool_name).await?
     else {
         return Ok(None);
     };
@@ -214,6 +222,16 @@ pub(crate) async fn prepare(
         },
     )
     .await?;
+    if row.user_catalog_digest.is_some() {
+        crate::run_inputs::store_catalog_arguments(
+            tx,
+            run,
+            input_id,
+            catalog_arguments.ok_or(StoreError::LedgerInvariant)?,
+            &request.arguments_sha256,
+        )
+        .await?;
+    }
     let pending = PendingWrite {
         input_id: Some(input_id),
         operation_id,
@@ -266,13 +284,29 @@ pub(crate) async fn input_open(
     id: Uuid,
     approving: bool,
     confirmed: Option<i32>,
-) -> Result<bool, StoreError> {
+) -> Result<Option<CheckedInput>, StoreError> {
     let Some(row) = super::waiting_grant(tx, run).await? else {
-        return Ok(false);
+        return Ok(None);
     };
-    if approving && row.user_catalog_digest.is_some() && confirmed != Some(row.grant_generation) {
-        return Ok(false);
-    }
+    let sealed = if approving && row.user_catalog_digest.is_some() {
+        if confirmed != Some(row.grant_generation) {
+            return Ok(None);
+        }
+        let Some(sealed) = query_scalar::<_, String>(
+            "SELECT a.sealed_arguments FROM gateway_approval_arguments a
+             JOIN run_input i ON (i.application_id,i.run_id,i.id)=(a.application_id,a.run_id,a.input_id)
+             JOIN run_user_gateway_catalog c ON (c.application_id,c.run_id)=(a.application_id,a.run_id)
+             WHERE (a.application_id,a.run_id,a.input_id,c.tenant_id,c.actor_id)=($1,$2,$3,$4,$5)
+               AND i.state='open' AND i.expires_at>clock_timestamp()")
+            .bind(run.application_id.0).bind(run.run_id.0).bind(id)
+            .bind(&row.tenant_id).bind(&row.actor_id).fetch_optional(&mut *tx).await?
+        else {
+            return Ok(None);
+        };
+        Some(sealed)
+    } else {
+        None
+    };
     let Some((name, call, hash, operation, digest)) =
         sqlx::query_as::<_, (String, Uuid, Vec<u8>, Uuid, Vec<u8>)>(
             "SELECT tool_name, tool_call_id, arguments_sha256, id, consent_digest
@@ -286,23 +320,25 @@ pub(crate) async fn input_open(
         .fetch_optional(&mut *tx)
         .await?
     else {
-        return Ok(false);
+        return Ok(None);
     };
-    let Some((WriteMode::Forward, schema)) = authorized(tx, run, &row, &name).await? else {
-        return Ok(false);
+    let Some((WriteMode::Forward, schema, tool)) = authorized(tx, run, &row, &name).await? else {
+        return Ok(None);
     };
-    Ok(digest
+    let hash = hash.try_into().map_err(|_| StoreError::InvalidPolicy)?;
+    Ok((digest
         == approval_digest(
             &row,
             run,
             WriteRequest {
                 tool_call_id: call,
                 tool_name: &name,
-                arguments_sha256: hash.try_into().map_err(|_| StoreError::InvalidPolicy)?,
+                arguments_sha256: hash,
             },
             operation,
             &schema,
         )?)
+    .then_some(CheckedInput { tool, hash, sealed }))
 }
 
 async fn write_schema(
@@ -347,7 +383,8 @@ pub async fn authorize_write(
     {
         return Ok(None);
     }
-    let Some((current, schema)) = authorized(&mut tx, run, &row, request.tool_name).await? else {
+    let Some((current, schema, _)) = authorized(&mut tx, run, &row, request.tool_name).await?
+    else {
         return Ok(None);
     };
     if current != mode {

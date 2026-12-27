@@ -8,9 +8,9 @@ use patina_tools::mcp::user_catalog::CatalogCache;
 use sha2::{Digest, Sha256};
 use std::fmt::Write;
 
-const OFFER: &str = "c70ace6dc00e681ea9228fb954fdbbf2af0740ff627f7a9362ce5aa3309f6419";
+const OFFER: &str = "f8c3d48536ae04d852e14432a066c39e7fc5a7866a59f40ff8c36cb4491f43c9";
 const READ: &str = "08bfd7525b4d8fc9f3f303bccf430f2960bc73889c05507a32b56dcca216968c";
-const WRITE: &str = "99a11f37b311197ffd58b7d7583f7b19a152a9531a7f1da41442a4366f584354";
+const WRITE: &str = "934d3dd6a90b771e54ea6a54873c86744b8539a46bec650c61a07ae63b06ff95";
 
 #[derive(Default)]
 struct Script {
@@ -35,11 +35,16 @@ impl Script {
         let offered = [
             ("records.get", "read-sentinel", "read"),
             ("records.secret", "deny-sentinel", "read"),
-            ("records.set", "write-sentinel", "write"),
+            ("records.set-private-731", "write-sentinel", "write"),
         ];
         let tools = offered.map(|(name,description,effect)| {
+            let mut schema=json!({"type":"object","additionalProperties":false});
+            if effect=="write" {
+                schema["title"]=json!("schema-sentinel-731");
+                schema["properties"]=json!({"note":{"type":"string"}});
+            }
             json!({
-                "name":name,"description":description,"inputSchema":{"type":"object","additionalProperties":false},
+                "name":name,"description":description,"inputSchema":schema,
                 "_meta":{"patina/gateway":{"sourceId":"records","connectionId":"one","authorizationRevision":"v1","effect":effect}}
             })
         });
@@ -121,7 +126,7 @@ impl Case {
         let generation:i64=query_scalar("UPDATE application SET max_web_search='off',gateway_registration_generation=gateway_registration_generation+1 WHERE id=$1 RETURNING gateway_registration_generation")
             .bind(f.app.0).fetch_one(&f.pool).await?;
         query("UPDATE mcp_server_policy SET registration_generation=$2,user_catalog_rules=$3 WHERE application_id=$1")
-            .bind(f.app.0).bind(generation).bind(json!({"read":[{"prefix":"records."}],"deny":[{"exact":"records.secret"}],"write":[{"exact":"records.set"}]}))
+            .bind(f.app.0).bind(generation).bind(json!({"read":[{"prefix":"records."}],"deny":[{"exact":"records.secret"}],"write":[{"exact":"records.set-private-731"}]}))
             .execute(&f.pool).await?;
         query("UPDATE profile_revision SET settings=settings||$2 WHERE profile_id=$1")
             .bind(&f.profile.0)
@@ -171,7 +176,7 @@ impl Case {
 
     pub(crate) fn reference(&self, write: bool) -> String {
         let (name, effect, digest) = if write {
-            ("records.set", "write", WRITE)
+            ("records.set-private-731", "write", WRITE)
         } else {
             ("records.get", "read", READ)
         };
@@ -236,7 +241,7 @@ impl Case {
                 Ok(turn(&[(
                     "operation",
                     "call_tool",
-                    json!({"ref":self.reference(write),"arguments_json":"{}"}),
+                    json!({"ref":self.reference(write),"arguments_json":if write {r#"{"note":"argument-sentinel-731"}"#} else {"{}"}}),
                 )])),
                 Ok(Message::assistant().with_text("done")),
             ],
@@ -253,7 +258,11 @@ impl Case {
         };
         assert_eq!(
             params["name"],
-            if write { "records.set" } else { "records.get" }
+            if write {
+                "records.set-private-731"
+            } else {
+                "records.get"
+            }
         );
         let metadata = &params["_meta"]["patina/gateway"];
         assert_eq!(metadata["sourceId"], "records");
@@ -270,7 +279,7 @@ impl Case {
         assert_eq!(claims.is_some(), write);
         if let Some(claims) = claims {
             assert_eq!(claims["metadata"], *metadata);
-            assert_eq!(claims["tool"], "records.set");
+            assert_eq!(claims["tool"], "records.set-private-731");
         }
     }
 }
@@ -312,7 +321,12 @@ async fn forwarded_write_reopens_the_same_pin_on_a_new_worker_and_sends_once() -
     assert!(case.script.lock().unwrap().calls.is_empty());
     let op:String=query_scalar("SELECT tool_name FROM gateway_operation WHERE application_id=$1 AND run_id=$2 AND state='pending'").bind(case.f.app.0).bind(id.0).fetch_one(&case.f.pool).await?;
     assert_eq!(op, case.reference(true));
+    let input = private_approval(&case).await?;
     answer_write(&case.f, id, AnswerRunInputRequest::Approve).await?;
+    let retained:bool=query_scalar("SELECT EXISTS(SELECT FROM gateway_approval_arguments WHERE (application_id,run_id,input_id)=($1,$2,$3))")
+        .bind(case.f.app.0).bind(id.0).bind(input).fetch_one(&case.f.pool).await?;
+    assert!(!retained);
+    assert_private_projections(&case, input).await?;
     let resumed = case.f.claim().await?;
     assert!(resumed.resumed && resumed.fence.fence > case.claim.fence.fence);
     let gateway = case.prepare(&resumed).await?;
@@ -418,6 +432,9 @@ async fn policy_revocation_before_search_hides_denied_tools_and_never_grants_new
     assert_eq!(page["next_cursor"], Value::Null);
     assert!(responses[1][0].2.contains("Tool unavailable"));
     assert!(responses[1][1].2.contains("Invalid tool input"));
+    for (_, _, message) in &responses[1] {
+        assert!(!message.contains("records.") && !message.contains("-sentinel"));
+    }
     assert!(case.script.lock().unwrap().calls.is_empty());
     Ok(())
 }
@@ -513,6 +530,14 @@ async fn adding_a_write_on_followup_preserves_read_reference_internal_name_and_p
 
 #[tokio::test]
 async fn changed_catalog_while_waiting_closes_the_approval_without_dispatch() -> TestResult {
+    let logs = Arc::new(Mutex::new(Vec::new()));
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_writer(TestLog(logs.clone()))
+        .with_max_level(tracing::Level::DEBUG)
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
     let case = Case::new(true).await?;
     case.call(true).await?;
     let run = case.claim.fence.run_id;
@@ -525,6 +550,13 @@ async fn changed_catalog_while_waiting_closes_the_approval_without_dispatch() ->
     .fetch_one(&f.pool)
     .await?;
     case.script.lock().unwrap().changed = true;
+    let detail = patina_store::run_inputs::application_detail(&f.pool, f.scope(), run, input)
+        .await?
+        .ok_or("input")?;
+    assert!(detail.catalog_approval.is_none());
+    let text = String::from_utf8(logs.lock().unwrap().clone())?;
+    assert!(text.contains("gateway approval refused"));
+    assert!(!text.contains("records.") && !text.contains("-sentinel"));
     assert!(matches!(
         patina_store::run_inputs::answer(
             &f.pool,
@@ -569,4 +601,120 @@ async fn revoked_after_resolution_stops_both_effects_before_tools_call() -> Test
     assert_eq!(catalog.deferred().count(), 2);
     assert!(case.script.lock().unwrap().calls.is_empty());
     Ok(())
+}
+
+async fn private_approval(case: &Case) -> TestResult<Uuid> {
+    use patina_store::run_inputs::application_detail;
+    let f = &case.f;
+    let run = case.claim.fence.run_id;
+    let id = query_scalar(
+        "SELECT id FROM run_input WHERE application_id=$1 AND run_id=$2 AND state='open'",
+    )
+    .bind(f.app.0)
+    .bind(run.0)
+    .fetch_one(&f.pool)
+    .await?;
+    let scope = f.scope();
+    for foreign in [
+        patina_store::sessions::ActorScope {
+            actor_id: "other",
+            ..scope
+        },
+        patina_store::sessions::ActorScope {
+            tenant_id: "other",
+            ..scope
+        },
+        patina_store::sessions::ActorScope {
+            application_id: patina_contracts::ApplicationId(Uuid::now_v7()),
+            ..scope
+        },
+    ] {
+        assert!(
+            application_detail(&f.pool, foreign, run, id)
+                .await?
+                .is_none()
+        );
+    }
+    let detail = application_detail(&f.pool, scope, run, id)
+        .await?
+        .ok_or("application input")?;
+    assert_eq!(detail.application_only, Some(true));
+    assert_eq!(
+        serde_json::to_value(detail.catalog_approval)?,
+        json!({
+            "tool":"records.set-private-731","sourceId":"records","connectionId":"one",
+            "authorizationRevision":"v1","definitionDigest":WRITE,"arguments":{"note":"argument-sentinel-731"}
+        })
+    );
+    let gateway::user_catalog::CatalogOutcome::Found(settings) =
+        gateway::user_catalog::settings(&f.pool, f.app, None).await?
+    else {
+        return Err("missing settings".into());
+    };
+    assert_eq!((settings.recent_runs, settings.recent_waiting), (1, 1));
+    assert_private_projections(case, id).await?;
+    Ok(id)
+}
+
+async fn assert_private_projections(case: &Case, id: Uuid) -> TestResult {
+    use patina_store::{
+        admin::live,
+        events::{EventAccess, list_run_events_with_access},
+        evidence::{Access, tree},
+        run_inputs,
+    };
+    let f = &case.f;
+    let run = case.claim.fence.run_id;
+    let detail = run_inputs::detail(&f.pool, f.scope(), run, id)
+        .await?
+        .ok_or("operator input")?;
+    assert!(detail.catalog_approval.is_none());
+    let mut views = vec![serde_json::to_string(&detail)?];
+    for access in [EventAccess::Operator, EventAccess::Application] {
+        let events = list_run_events_with_access(&f.pool, f.app, access, run, 0, 1000).await?;
+        assert!(events.iter().any(|e| e.r#type == "input.requested"));
+        views.push(format!("{events:?}"));
+    }
+    for access in [Access::Actor(f.scope()), Access::Operator(f.app)] {
+        views.push(serde_json::to_string(
+            &tree(&f.pool, access, run.0)
+                .await?
+                .ok_or("execution tree")?,
+        )?);
+    }
+    let records:Vec<String>=query_scalar("SELECT to_jsonb(i)::text FROM run_input i WHERE application_id=$1 AND run_id=$2
+        UNION ALL SELECT to_jsonb(o)::text FROM gateway_operation o WHERE application_id=$1 AND run_id=$2
+        UNION ALL SELECT to_jsonb(a)::text FROM gateway_approval_arguments a WHERE application_id=$1 AND run_id=$2
+        UNION ALL SELECT to_jsonb(t)::text FROM run_tool_evidence t WHERE application_id=$1 AND run_id=$2")
+        .bind(f.app.0).bind(run.0).fetch_all(&f.pool).await?;
+    views.extend(records);
+    let board = live::board(&f.pool).await?;
+    views.push(serde_json::to_string(
+        board
+            .runs
+            .iter()
+            .find(|r| r.run_id == run)
+            .ok_or("live run")?,
+    )?);
+    for view in views {
+        assert!(!view.contains("records.") && !view.contains("-sentinel"));
+    }
+    Ok(())
+}
+
+struct TestLog(Arc<Mutex<Vec<u8>>>);
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for TestLog {
+    type Writer = Self;
+    fn make_writer(&'a self) -> Self {
+        Self(self.0.clone())
+    }
+}
+impl std::io::Write for TestLog {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }

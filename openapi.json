@@ -11799,6 +11799,42 @@
           }
         }
       },
+      "CatalogApproval": {
+        "type": "object",
+        "required": [
+          "tool",
+          "sourceId",
+          "connectionId",
+          "authorizationRevision",
+          "definitionDigest",
+          "arguments"
+        ],
+        "properties": {
+          "arguments": {
+            "type": "object",
+            "additionalProperties": {},
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "authorizationRevision": {
+            "type": "string"
+          },
+          "connectionId": {
+            "type": "string"
+          },
+          "definitionDigest": {
+            "type": "string"
+          },
+          "sourceId": {
+            "type": "string"
+          },
+          "tool": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "CatalogDefinition": {
         "oneOf": [
           {
@@ -17834,6 +17870,14 @@
           },
           "answerSource": {
             "$ref": "#/components/schemas/AnswerSource"
+          },
+          "applicationOnly": {
+            "type": "boolean",
+            "description": "Only the owning application can approve a per-user gateway write."
+          },
+          "catalogApproval": {
+            "$ref": "#/components/schemas/CatalogApproval",
+            "description": "Available only to the owning application for an open, confirmed write.\nWithhold approval if applicationOnly is true and this field is absent."
           },
           "createdAt": {
             "type": "string"

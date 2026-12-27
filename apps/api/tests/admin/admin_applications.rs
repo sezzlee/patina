@@ -1442,3 +1442,58 @@ async fn split_profile_readiness_reports_blockers_without_refusing_saves() -> Te
     worker.expire(&f.pool).await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn gateway_catalog_switch_rotates_once_and_rejects_stale_or_invalid_rules() -> TestResult {
+    let f = Fixture::new().await?;
+    let router = admin(&f);
+    let app = format!("{ADMIN_PATH}/{}", f.app);
+    let path = format!("{app}/gateway/catalog");
+    let read = || call(&router, request("GET", &path), None);
+    assert_eq!(read().await?.status, StatusCode::NOT_FOUND);
+    let set = call(
+        &router,
+        request("PATCH", &app),
+        Some(json!({"toolGateway":{"name":"records","url":"https://gateway.example"}})),
+    )
+    .await?;
+    assert_eq!(set.status, StatusCode::OK);
+    let initial = read().await?.json;
+    assert_eq!(initial["policy"], json!({"mode":"static"}));
+    assert_eq!(initial["recentRuns"], 0);
+    let version = || {
+        query_scalar::<_, i64>(
+            "SELECT gateway_registration_generation FROM application WHERE id=$1",
+        )
+        .bind(f.app)
+        .fetch_one(&f.pool)
+    };
+    let first = version().await?;
+    let put = |body| call(&router, request("PUT", &path), Some(body));
+    for rules in [
+        json!({"read":[{"prefix":""}]}),
+        json!({"maxTools":129}),
+        json!({"maxBytes":524_289}),
+        json!({"maxDiscoveryMs":0}),
+    ] {
+        assert_eq!(put(json!({"expectedRevision":initial["revision"],"policy":{"mode":"perUser","rules":rules}})).await?.status,StatusCode::BAD_REQUEST);
+    }
+    let policy = json!({"mode":"perUser","rules":{"read":[{"prefix":"records."}],"deny":[{"exact":"records.private"}],"write":[],"maxTools":40,"maxBytes":8192,"maxDiscoveryMs":1000}});
+    let body = json!({"expectedRevision":initial["revision"],"policy":policy});
+    let saved = put(body.clone()).await?;
+    assert_eq!(saved.status, StatusCode::OK);
+    assert_eq!(read().await?.json["policy"], policy);
+    assert_eq!(version().await?, first + 1);
+    assert_eq!(put(body).await?.status, StatusCode::CONFLICT);
+    let narrowed = put(
+        json!({"expectedRevision":saved.json["revision"],"policy":{"mode":"perUser","rules":{}}}),
+    )
+    .await?;
+    assert_eq!(version().await?, first + 1);
+    let restored =
+        put(json!({"expectedRevision":narrowed.json["revision"],"policy":{"mode":"static"}}))
+            .await?;
+    assert_eq!(restored.json["policy"], initial["policy"]);
+    assert_eq!(version().await?, first + 2);
+    Ok(())
+}

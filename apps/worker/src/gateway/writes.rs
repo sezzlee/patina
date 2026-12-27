@@ -56,7 +56,12 @@ impl GatewayTools<'_> {
                         server: None,
                         name: tool.identifier().to_owned(),
                         arguments: request.arguments_sha256,
-                        summary: if tool.user.is_some() {"Arguments hidden".into()} else {argument_preview(&tool.definition, input)},
+                        catalog_arguments: tool.user.is_some().then(|| input.clone()),
+                        summary: if tool.user.is_some() {
+                            "Arguments hidden".into()
+                        } else {
+                            argument_preview(&tool.definition, input)
+                        },
                     },
                 )));
             }

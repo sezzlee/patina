@@ -55,6 +55,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn published_gateway_example_matches_its_confirmation() {
+        let guide = include_str!("../../../../apps/docs/content/docs/guides/gateway-catalogs.mdx");
+        let mut examples = guide
+            .split("```json\n")
+            .skip(1)
+            .map(|block| block.split("```").next().unwrap());
+        let tools: Vec<GatewayCatalogTool> =
+            serde_json::from_str(examples.next().unwrap()).unwrap();
+        let result: Value = serde_json::from_str(examples.next().unwrap()).unwrap();
+        let digest = gateway_catalog_digest(&tools).unwrap();
+        assert_eq!(result["_meta"]["patina/gateway"]["catalogDigest"], digest);
+        assert!(guide.contains(&format!("`{digest}`")));
+    }
+
+    #[test]
     fn shared_gateway_catalog_vectors() -> Result<(), serde_json::Error> {
         #[derive(Deserialize)]
         struct Vector {

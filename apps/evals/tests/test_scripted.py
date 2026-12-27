@@ -1,6 +1,7 @@
 import json
 from decimal import Decimal
 from hashlib import sha256
+from itertools import pairwise
 
 import pytest
 
@@ -543,3 +544,51 @@ def test_ledger_human_pause_preserves_prefix_across_runs(scenario):
     first, resumed, continued = case.requests()
     assert_extends(first, resumed)
     assert_extends(resumed, continued)
+
+
+@pytest.mark.parametrize(
+    "mode,targets",
+    [("wrapper", ["find_records", "invoke_record"]), ("direct", ["records.get"])],
+)
+def test_record_discovery_reaches_same_record_with_one_less_gateway_call(
+    scenario, mode, targets
+):
+    # One search returns both static wrappers, or the single projected read.
+    script = [{"calls": [{"name": "search_tools", "id": "find", "arguments": {}}]}]
+    for index, target in enumerate(targets):
+        script.append(
+            {
+                "calls": [
+                    {
+                        "name": "call_tool",
+                        "id": f"read{index}",
+                        "refFrom": "find",
+                        "tool": target,
+                        "arguments": {"name": "records.get"}
+                        if mode == "wrapper"
+                        else {},
+                    }
+                ]
+            }
+        )
+    script.append({"text": "Read complete."})
+    case = scenario(*script, discovery=mode)
+    run = case.run("Read the record")
+    assert case.api.wait(run)["status"] == "succeeded"
+    requests = case.requests()
+    assert len(requests) == (4 if mode == "wrapper" else 3)
+    assert "fixture-record-731" in requests[-1]
+    for before, after in pairwise(requests):
+        assert_extends(before, after)
+    if mode == "wrapper":
+        assert "records.get" in requests[2]
+        assert "fixture-record-731" not in requests[2]
+    else:
+        assert "records.get" in requests[1]
+        assert "records.get" not in json.dumps(list(case.api.events(run)))
+    calls = [
+        row["outcome"]
+        for line in case.gateway.log.read_text().splitlines()
+        if (row := json.loads(line)).get("method") == "tools/call"
+    ]
+    assert calls == (["ok", "ok"] if mode == "wrapper" else ["ok"])

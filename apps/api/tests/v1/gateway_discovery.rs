@@ -544,3 +544,144 @@ async fn check_user_pin(f: &Fixture, run: patina_contracts::RunId) -> TestResult
 
     Ok(())
 }
+
+async fn parked_catalog_write(f: &Fixture, gateway: &Gateway) -> TestResult<(Uuid, Uuid)> {
+    use patina_store::mcp_tasks::{Destination, Parked, park_call};
+    use sha2::{Digest, Sha256};
+    rotate_catalog(f).await?;
+    query("UPDATE application SET allow_approval_forwarding=true WHERE id=$1")
+        .bind(f.app)
+        .execute(&f.pool)
+        .await?;
+    let generation:i64=query_scalar("UPDATE mcp_server_policy SET user_catalog_rules=$2 WHERE application_id=$1 RETURNING registration_generation")
+        .bind(f.app).bind(json!({"write":[{"prefix":"records."}]})).fetch_one(&f.pool).await?;
+    query(
+        "UPDATE profile_revision SET deadline_ms=60000,settings=settings||$2 WHERE profile_id=$1",
+    )
+    .bind(&f.profile)
+    .bind(json!({"toolPolicy":{"native":"none","gateway":{"mode":"all"}}}))
+    .execute(&f.pool)
+    .await?;
+    let session=call(&f.router,f.request("POST","/v1/sessions"),Some(json!({
+        "agent":{"type":"inline","definition":{"formatVersion":1,"profile":{"id":f.profile,"revision":1}}},
+        "policy":{"version":1,"tools":{"native":"none","gateway":{"mode":"all"}},"approvals":"forward","gatewayApprovalKind":"gateway_tool"}
+    }))).await?;
+    let digest = "934d3dd6a90b771e54ea6a54873c86744b8539a46bec650c61a07ae63b06ff95";
+    gateway
+        .script
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .catalog = Some(json!({
+        "_meta":{"patina/gateway":{"catalogDigest":digest}},"tools":[{
+            "name":"records.set-private-731","description":"write-sentinel",
+            "inputSchema":{"type":"object","additionalProperties":false,"title":"schema-sentinel-731","properties":{"note":{"type":"string"}}},
+            "_meta":{"patina/gateway":{"sourceId":"records","connectionId":"one","authorizationRevision":"v1","effect":"write"}}
+        }]
+    }));
+    let mut auth = grant();
+    auth["catalogDigest"] = json!(digest);
+    let accepted = f
+        .submit(
+            session.id("id"),
+            "approval",
+            "",
+            json!({"input":{"kind":"text","text":"write"},"toolGateway":auth}),
+        )
+        .await?;
+    assert_eq!(accepted.status, StatusCode::ACCEPTED);
+    let run = super::accounting::claim(f).await?.fence;
+    let id = run.run_id.0;
+    let identity = json!([
+        f.app,
+        generation,
+        super::TENANT,
+        super::ACTOR,
+        "records",
+        "one",
+        "v1",
+        "records.set-private-731",
+        "write",
+        digest
+    ]);
+    let name = query_scalar("SELECT encode(sha256(convert_to($1,'UTF8')),'hex')")
+        .bind(identity.to_string())
+        .fetch_one(&f.pool)
+        .await?;
+    let arguments = json!({"note":"argument-sentinel-731"});
+    let wait = patina_tools::InputWait::Write {
+        server: None,
+        name,
+        arguments: Sha256::digest(arguments.to_string()).into(),
+        catalog_arguments: Some(arguments),
+        summary: "Arguments hidden".into(),
+    };
+    assert_eq!(
+        park_call(
+            &f.pool,
+            run,
+            Uuid::now_v7(),
+            "{}",
+            Destination::Input(&wait)
+        )
+        .await?,
+        Parked::Parked
+    );
+    let input: Uuid =
+        query_scalar("SELECT id FROM run_input WHERE application_id=$1 AND run_id=$2")
+            .bind(f.app)
+            .bind(id)
+            .fetch_one(&f.pool)
+            .await?;
+    Ok((id, input))
+}
+
+#[tokio::test]
+async fn user_catalog_approval_is_disclosed_only_on_the_application_input_route() -> TestResult {
+    let f = Fixture::new().await?;
+    let gateway = registered_gateway(&f).await?;
+    let (id, input) = parked_catalog_write(&f, &gateway).await?;
+    let arguments = json!({"note":"argument-sentinel-731"});
+    let path = format!("/v1/runs/{id}/inputs/{input}");
+    let detail = call(&f.router, f.request("GET", &path), None).await?;
+    assert_eq!(detail.headers["cache-control"], "no-store");
+    assert_eq!(
+        detail.json["catalogApproval"]["tool"],
+        "records.set-private-731"
+    );
+    assert_eq!(detail.json["catalogApproval"]["arguments"], arguments);
+    let key = Uuid::now_v7().to_string();
+    let router =
+        patina_api::router_with_admin(f.pool.clone(), Duration::from_millis(500), Some(&key));
+    let panel = |method: &str, url: &str| {
+        axum::http::Request::builder()
+            .uri(url)
+            .method(method)
+            .header("authorization", format!("Bearer {key}"))
+    };
+    for url in [
+        format!("/admin{path}"),
+        format!("/admin/v1/runs/{id}/events/page"),
+        format!("/admin/v1/applications/{}/gateway/catalog", f.app),
+    ] {
+        let reply = call(&router, panel("GET", &url), None).await?;
+        assert_eq!(reply.status, StatusCode::OK);
+        let text = reply.json.to_string();
+        assert!(!text.contains("set-private-731") && !text.contains("-sentinel"));
+    }
+    let denied = call(
+        &router,
+        panel("POST", &format!("/admin{path}")),
+        Some(json!({"action":"approve"})),
+    )
+    .await?;
+    assert_eq!(denied.status, StatusCode::FORBIDDEN);
+    let receipt = call(
+        &f.router,
+        f.request("POST", &path),
+        Some(json!({"action":"approve"})),
+    )
+    .await?;
+    assert_eq!(receipt.status, StatusCode::OK);
+    assert!(!receipt.json.to_string().contains("-sentinel"));
+    Ok(())
+}

@@ -190,6 +190,7 @@ async fn ready(tx: &mut PgConnection, app: ApplicationId, run: RunId) -> Result<
 #[derive(FromRow)]
 struct Row {
     asking_run: Uuid,
+    application_only: bool,
     origin: Option<sqlx::types::Json<ChildInputOrigin>>,
     fence: i32,
     tool_call_id: Uuid,
@@ -212,7 +213,8 @@ async fn scoped(
     lock: bool,
 ) -> Result<Option<Row>, StoreError> {
     let sql = format!(
-        "SELECT route.asking_run, route.origin, r.fence, i.tool_call_id, i.source, i.kind, i.state, i.created_at, i.expires_at,
+        "SELECT route.asking_run, route.origin,
+                r.user_catalog_digest IS NOT NULL AND i.source='gateway' AS application_only, r.fence, i.tool_call_id, i.source, i.kind, i.state, i.created_at, i.expires_at,
                 i.sealed_request, i.sealed_answer, i.receipt,
                 r.status = 'waiting_mcp_task' AND r.cancel_requested_at IS NULL
                 AND r.wait_generation IS NOT NULL AND r.wait_generation = i.wait_generation
@@ -262,6 +264,8 @@ pub async fn detail(
         .map(|sealed| open(fence, input, "answer", &sealed))
         .transpose()?;
     Ok(Some(RunInputDetail {
+        application_only: row.application_only.then_some(true),
+        catalog_approval: None,
         origin: row.origin.map(|origin| origin.0),
         input_id: input,
         run_id: run,
@@ -278,6 +282,68 @@ pub async fn detail(
             .receipt
             .map(|value| public_receipt(value, run))
             .transpose()?,
+    }))
+}
+
+/// Operator reads stop at `detail()`. Never attach private fields there, even
+/// when the caller derived the correct actor from an operator run record.
+pub async fn application_detail(
+    pool: &PgPool,
+    scope: ActorScope<'_>,
+    run: RunId,
+    input: Uuid,
+) -> Result<Option<RunInputDetail>, StoreError> {
+    let Some(mut detail) = detail(pool, scope, run, input).await? else {
+        return Ok(None);
+    };
+    if detail.application_only == Some(true)
+        && detail.state == patina_contracts::v1::InputState::Open
+    {
+        detail.catalog_approval = Box::pin(catalog_approval(pool, scope, run, input)).await?;
+    }
+    Ok(Some(detail))
+}
+
+async fn catalog_approval(
+    pool: &PgPool,
+    scope: ActorScope<'_>,
+    run: RunId,
+    input: Uuid,
+) -> Result<Option<patina_contracts::v1::CatalogApproval>, StoreError> {
+    let Some(confirmed) = crate::gateway::confirm_approval(pool, scope, run, input).await? else {
+        return Ok(None);
+    };
+    let mut tx = pool.begin().await?;
+    let Some((row, _)) = locked_input(&mut tx, scope, run, input).await? else {
+        return Ok(None);
+    };
+    let fence = RunFence {
+        application_id: scope.application_id,
+        run_id: run,
+        fence: row.fence,
+    };
+    if !row.live || row.asking_run != run.0 || row.state != "open" || !row.application_only {
+        return Ok(None);
+    }
+    let Some(writes::CheckedInput {
+        tool: Some(bound),
+        hash,
+        sealed: Some(sealed),
+    }) = writes::input_open(&mut tx, fence, input, true, Some(confirmed)).await?
+    else {
+        return Ok(None);
+    };
+    let value: Value = open(fence, input, "catalog", &sealed)?;
+    if Sha256::digest(serde_json::to_vec(&value)?).as_slice() != hash {
+        return Err(StoreError::LedgerInvariant);
+    }
+    Ok(Some(patina_contracts::v1::CatalogApproval {
+        tool: bound.tool.name,
+        source_id: bound.tool.source_id,
+        connection_id: bound.tool.connection_id,
+        authorization_revision: bound.tool.authorization_revision,
+        definition_digest: bound.digest,
+        arguments: serde_json::from_value(value)?,
     }))
 }
 
@@ -458,16 +524,15 @@ async fn input_allowed(
         InputRequest::ExternalMcpWrite { .. } => {
             external_writes::input_open(tx, fence, input).await
         }
-        InputRequest::Gateway { .. } => {
-            writes::input_open(
-                tx,
-                fence,
-                input,
-                matches!(answer, Answer::Approve),
-                confirmed,
-            )
-            .await
-        }
+        InputRequest::Gateway { .. } => Ok(writes::input_open(
+            tx,
+            fence,
+            input,
+            matches!(answer, Answer::Approve),
+            confirmed,
+        )
+        .await?
+        .is_some()),
         _ => Ok(true),
     }
 }
@@ -691,13 +756,28 @@ enum ContinuationV1 {
     },
 }
 
-pub(crate) async fn prepare(
+pub(crate) async fn store_catalog_arguments(
     tx: &mut PgConnection,
     run: RunFence,
-    call: Uuid,
-    wait: &InputWait,
-) -> Result<bool, StoreError> {
-    let continuation = match wait {
+    id: Uuid,
+    value: &Value,
+    arguments: &[u8; 32],
+) -> Result<(), StoreError> {
+    let text = serde_json::to_string(value)?;
+    if !value.is_object() || Sha256::digest(text.as_bytes()).as_slice() != arguments {
+        return Err(StoreError::LedgerInvariant);
+    }
+    let sealed = key()?.seal(
+        &text,
+        aad(run.application_id, run.run_id, id, "catalog").as_bytes(),
+    )?;
+    query("INSERT INTO gateway_approval_arguments (application_id,run_id,input_id,sealed_arguments) VALUES($1,$2,$3,$4)")
+                    .bind(run.application_id.0).bind(run.run_id.0).bind(id).bind(sealed).execute(tx).await?;
+    Ok(())
+}
+
+fn continuation(wait: &InputWait) -> ContinuationV1 {
+    match wait {
         InputWait::Questions(_) => ContinuationV1::Questions,
         InputWait::Write { .. } => ContinuationV1::Write,
         InputWait::Elicitation {
@@ -715,7 +795,16 @@ pub(crate) async fn prepare(
             state: asked.state.clone(),
             operation: *operation,
         },
-    };
+    }
+}
+
+pub(crate) async fn prepare(
+    tx: &mut PgConnection,
+    run: RunFence,
+    call: Uuid,
+    wait: &InputWait,
+) -> Result<bool, StoreError> {
+    let continuation = continuation(wait);
     if !pause(tx, run, Some(&serde_json::to_string(&continuation)?)).await? {
         return Ok(false);
     }
@@ -744,6 +833,7 @@ pub(crate) async fn prepare(
             server,
             name,
             arguments,
+            catalog_arguments,
             summary,
         } => {
             let pending = if let Some((server_id, definition)) = server {
@@ -770,6 +860,7 @@ pub(crate) async fn prepare(
                         arguments_sha256: *arguments,
                     },
                     summary,
+                    catalog_arguments.as_ref(),
                 )
                 .await?
             };

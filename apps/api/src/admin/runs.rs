@@ -263,6 +263,19 @@ async fn answer_input(
             let (run, input) = inputs::ids(&run, &input)?;
             let answer = decode::<AnswerRunInputRequest>(&mut parse_body(request).await?)?;
             let owner = input_owner(&pool, run).await?;
+            if matches!(
+                answer,
+                AnswerRunInputRequest::Approve | AnswerRunInputRequest::ApproveAlways
+            ) && inputs::get_scoped(&pool, run_scope(&owner), run, input)
+                .await?
+                .0
+                .application_only
+                == Some(true)
+            {
+                return Err(ApiError::forbidden(
+                    "Only the owning application can approve this write.",
+                ));
+            }
             inputs::answer_scoped(&pool, run_scope(&owner), run, input, &answer).await
         }
         .await,

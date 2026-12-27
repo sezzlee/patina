@@ -58,6 +58,15 @@ export const zCapabilities = z.object({
     tools: z.boolean()
 });
 
+export const zCatalogApproval = z.strictObject({
+    arguments: z.record(z.string(), z.unknown()),
+    authorizationRevision: z.string(),
+    connectionId: z.string(),
+    definitionDigest: z.string(),
+    sourceId: z.string(),
+    tool: z.string()
+});
+
 export const zCatalogKind = z.enum(['agent', 'workflow']);
 
 export const zCatalogEntry = z.strictObject({
@@ -1465,6 +1474,8 @@ export const zInputRequest = z.union([
 export const zRunInputDetail = z.strictObject({
     answer: zAnswerRunInputRequest.nullish(),
     answerSource: zAnswerSource.optional(),
+    applicationOnly: z.boolean().optional(),
+    catalogApproval: zCatalogApproval.optional(),
     createdAt: z.string(),
     expiresAt: z.string(),
     inputId: z.uuid(),

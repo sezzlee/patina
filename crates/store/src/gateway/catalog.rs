@@ -188,7 +188,10 @@ pub async fn inputs(pool: &PgPool, run: RunFence) -> Result<PolicyInputs, StoreE
         .await?)
 }
 
-async fn sync_server(tx: &mut PgConnection, app: ApplicationId) -> Result<bool, StoreError> {
+pub(super) async fn sync_server(
+    tx: &mut PgConnection,
+    app: ApplicationId,
+) -> Result<bool, StoreError> {
     let generation: Option<i64> = query_scalar(
         "SELECT gateway_registration_generation FROM application
          WHERE id = $1 AND tool_gateway_url IS NOT NULL FOR SHARE",

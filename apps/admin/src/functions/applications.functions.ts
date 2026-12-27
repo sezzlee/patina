@@ -4,6 +4,7 @@ import {
   createApplicationRequestSchema,
   profileIdSchema,
   zDeleteApplicationMcpOAuthReturnUriPath,
+  zUpdateCatalogPolicy,
   zPatchServer,
   zPatchTool,
   zUpdateApplicationGatewayToolPath,
@@ -49,6 +50,15 @@ export const getApplicationGateway = createServerFn()
   .handler(async ({ data }) => {
     const { readAdmin } = await import('../server/admin.server');
     return readAdmin((admin) => admin.getGateway(data.applicationId));
+  });
+
+export const updateGatewayCatalog = createServerFn({ method: 'POST' })
+  .validator(applicationRef.extend({ update: zUpdateCatalogPolicy }))
+  .handler(async ({ data: { applicationId, update } }) => {
+    const { changeAdmin } = await import('../server/admin.server');
+    return changeAdmin((admin) =>
+      admin.updateGatewayCatalog(applicationId, update),
+    );
   });
 
 export const updateApplicationGateway = createServerFn({ method: 'POST' })

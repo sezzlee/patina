@@ -68,6 +68,7 @@ async fn prepare_write(
         return Ok((leaf, pending));
     }
     let wait = InputWait::Write {
+        catalog_arguments: None,
         server: None,
         name: request.tool_name.into(),
         arguments: request.arguments_sha256,

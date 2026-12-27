@@ -65,9 +65,11 @@ export function applicationGatewayQuery(applicationId: ApplicationId) {
     queryKey: ['applications', applicationId, 'gateway'],
     queryFn: () => getApplicationGateway({ data: { applicationId } }),
     refetchInterval: ({ state: { data } }) =>
-      data?.policy.enabled && data.policy.discoveryState === 'pending'
-        ? 5_000
-        : false,
+      data?.catalog.policy.mode === 'perUser'
+        ? 30_000
+        : data?.policy.enabled && data.policy.discoveryState === 'pending'
+          ? 5_000
+          : false,
   });
 }
 

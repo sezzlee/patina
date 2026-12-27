@@ -8,7 +8,7 @@ use patina_contracts::{
 };
 use patina_runtime::authority::{Permissions, Right};
 use patina_tools::mcp::user_catalog::{CatalogCache, CatalogKey, Refusal, VerifiedCatalog};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, PgPool, query, query_as, query_scalar};
@@ -16,14 +16,18 @@ use subtle::ConstantTimeEq;
 
 use crate::{StoreError, sessions::ActorScope};
 
-#[derive(Deserialize, PartialEq)]
+mod settings;
+pub use settings::*;
+
+#[derive(Deserialize, Serialize, PartialEq)]
+#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-enum Matcher {
+pub enum CatalogMatcher {
     Exact(String),
     Prefix(String),
 }
 
-impl Matcher {
+impl CatalogMatcher {
     fn matches(&self, name: &str) -> bool {
         match self {
             Self::Exact(value) => name == value,
@@ -32,18 +36,19 @@ impl Matcher {
     }
 }
 
-#[derive(Default, Deserialize, PartialEq)]
+#[derive(Default, Deserialize, Serialize, PartialEq)]
+#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
-struct Rules {
-    deny: Vec<Matcher>,
-    read: Vec<Matcher>,
-    write: Vec<Matcher>,
+pub struct CatalogRules {
+    deny: Vec<CatalogMatcher>,
+    read: Vec<CatalogMatcher>,
+    write: Vec<CatalogMatcher>,
     max_tools: Option<usize>,
     max_bytes: Option<usize>,
     max_discovery_ms: Option<u64>,
 }
 
-impl Rules {
+impl CatalogRules {
     fn parse(value: Value) -> Option<Self> {
         let rules: Self = serde_json::from_value(value).ok()?;
         if rules
@@ -52,8 +57,8 @@ impl Rules {
             .chain(&rules.read)
             .chain(&rules.write)
             .any(|matcher| {
-                let (Matcher::Exact(value) | Matcher::Prefix(value)) = matcher;
-                value.is_empty() || value.len() > 512
+                let (CatalogMatcher::Exact(value) | CatalogMatcher::Prefix(value)) = matcher;
+                value.trim().is_empty() || value.len() > 512 || value.contains('\0')
             })
         {
             return None;
@@ -72,7 +77,7 @@ pub struct Pending {
     key: CatalogKey,
     url: String,
     ceiling: Value,
-    rules: Rules,
+    rules: CatalogRules,
     submission: String,
 }
 
@@ -241,7 +246,7 @@ pub(crate) async fn registration(
     if !enabled || generation != registration {
         return Ok(Registration::Refused(Refusal::Disabled));
     }
-    let Some(rules) = Rules::parse(rules) else {
+    let Some(rules) = CatalogRules::parse(rules) else {
         return Ok(Registration::Refused(Refusal::Disabled));
     };
     query("SELECT pg_advisory_xact_lock_shared(hashtextextended('patina.user_catalog',0))")
@@ -360,7 +365,7 @@ pub(super) async fn allowed(
         .bind(run.application_id.0).bind(run.run_id.0).bind(row.registration)
         .bind(&row.tenant_id).bind(&row.actor_id).bind(run.fence).fetch_optional(&mut *tx).await?
     else {return Ok(None)};
-    let Some(rules) = Rules::parse(rules) else {
+    let Some(rules) = CatalogRules::parse(rules) else {
         return Ok(None);
     };
     let pin: Pin = serde_json::from_str(&text)?;
@@ -467,7 +472,7 @@ mod tests {
 
     #[test]
     fn user_catalog_rules_deny_first_and_separate_writes_from_anchored_reads() {
-        let rules: Rules = serde_json::from_value(json!({
+        let rules: CatalogRules = serde_json::from_value(json!({
             "deny":[{"exact":"records.secret"},{"prefix":"admin."}],
             "read":[{"prefix":"records."},{"exact":"admin.get"}],
             "write":[{"exact":"records.set"},{"exact":"records.secret"}]
@@ -486,7 +491,7 @@ mod tests {
             assert!(!rules.allows(name, write));
         }
         for write in [true, false] {
-            assert!(!Rules::default().allows("records.get", write));
+            assert!(!CatalogRules::default().allows("records.get", write));
         }
     }
 }

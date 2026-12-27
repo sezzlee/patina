@@ -1,0 +1,115 @@
+---
+title: Offer tools by user
+description: Bind a gateway offer to a run, confirm access before disclosure and verify calls before execution.
+---
+
+Choose **static** (the default) when everyone uses the same definitions and the operator manages each tool. Omit `toolGateway.catalogDigest`. Choose **per user** when accounts, connected sources or privacy settings change the definitions a person can see. Use ordinary runs and private read-only delegates. Workflows require a static gateway.
+
+## Build one offer
+
+On your server, project exactly the definitions allowed for this application, tenant, actor, session and access scope. Include the connection identity and advance its authorization revision when access changes. Remove private material before hashing. For example, one read-only offer is
+
+```json
+[
+  {
+    "sourceId": "records",
+    "connectionId": "one",
+    "authorizationRevision": "v1",
+    "name": "records.get",
+    "description": "Read one record.",
+    "inputSchema": { "type": "object", "additionalProperties": false },
+    "effect": "read"
+  }
+]
+```
+
+Its SHA-256 digest is `a173d2b3614eac5baa3d9d7c8170b6be80aaa179a286a95368e80f32692bc4b2`.
+
+Use the same projection for the bearer and the submission. Both TypeScript packages export the encoding and grant helpers.
+
+```ts
+import {
+  perUserGatewayGrant,
+  type GatewayCatalogTool,
+} from '@sezzlee/patina-client/v1';
+
+async function grantFor(token: string, offer: GatewayCatalogTool[]) {
+  return perUserGatewayGrant(
+    { token, productFence: 1, grantGeneration: 1 },
+    offer,
+  );
+}
+```
+
+Pass the result as `toolGateway` on the run or session turn. Keep bearer tokens on the server. Use the original idempotency key and unchanged submission to retry a lost response. The receipt binds the digest. A changed offer needs a new submission.
+
+For another language, encode `{"format":"gateway-catalog-v1","tools":[...]}` as compact UTF-8 JSON. Sort tools by original name in UTF-16 code unit order. Recursively sort object keys the same way, with JavaScript array-index keys first in numeric order. Preserve array order and Unicode spelling. Use JavaScript JSON number and string encoding. Omit absent `outputSchema`, default missing `description` to an empty string and missing `effect` to `write`. Hash those bytes with SHA-256 and use lowercase hex. `encodeGatewayCatalog` returns the string and `gatewayCatalogDigest` returns its digest. Hash a one-element offer to obtain the individual definition digest.
+
+## Serve listing and confirmation
+
+After MCP initialization, authenticate each `tools/list` request with its bearer. Under `params._meta["patina/gateway"]` expect `format` equal to `gateway-catalog-v1`, `confirmOnly` and a `scope` containing `applicationId`, `registration`, `tenantId`, `actorId` and `sessionId`. Match that scope to your own grant. Patina omits the expected digest. Recompute it independently from current access.
+
+For a full listing, put each definition's name, description and schemas on the MCP tool. Put `sourceId`, `connectionId`, `authorizationRevision` and `effect` inside that tool's `_meta["patina/gateway"]`. Set `result._meta["patina/gateway"].catalogDigest` to the complete offer digest on every page. Return `result.tools` and, if needed, a unique `nextCursor` for the next request's `params.cursor`. Optional `result.ttlMs` can shorten the five-minute cache lifetime.
+
+For `confirmOnly: true`, return an empty page without a cursor. The result for the example above is
+
+```json
+{
+  "tools": [],
+  "_meta": {
+    "patina/gateway": {
+      "confirmed": true,
+      "catalogDigest": "a173d2b3614eac5baa3d9d7c8170b6be80aaa179a286a95368e80f32692bc4b2"
+    }
+  }
+}
+```
+
+Refuse expired grants and unauthorized scopes. A changed digest prevents disclosure. Cache hits, search results, replayed provider requests and approval details require fresh confirmation. The run never acquires new tools from a subsequent listing.
+
+Keep the offer within eight pages, 128 unique names, 16 KiB per tool, 512 KiB per response and canonical offer, and ten seconds total. Operators can lower the tool, byte and time limits. Use self-contained schemas with an object input, no external references, nesting at most 32 levels and safe JSON integers. Keep names and identity fields nonblank and within 512 UTF-8 bytes each. Duplicate names across sources invalidate the offer. A third-party read hint alone cannot establish a read.
+
+## Check calls at the gateway
+
+Patina intersects the offer with exact admitted rights and live policy. Deny rules win. Separate read and write rules match exact names or case-sensitive prefixes at the beginning of the name. Private delegates can only read.
+
+The model uses `search_tools` and `call_tool`. References are opaque. Changing an unrelated tool preserves an existing tool's reference and generated name. Changing the application, registration, tenant, actor, source, connection, revision, name, effect or definition changes the reference. Cursors also depend on the session, eligible set and search filters. Restart a stale search without its cursor.
+
+Before a side effect, your gateway must perform all of these checks together with dispatch.
+
+1. Authenticate the bearer and verify `X-Patina-Signature` using HMAC-SHA-256 keyed by the token over `patina/gateway/fenced-v1\n` followed by the exact request body bytes. Compare the hex signature in constant time.
+2. Check the authenticated `params._meta["patina/gateway"]` scope and fetch the current authority with `GET /v1/runs/{run_id}/gateway-grant` under the same tenant and actor. Match run, attempt, router fence, product fence and grant generation. Check the session and registration generation against your own binding.
+3. Recompute current access, `catalogDigest` and `definitionDigest`. Match `sourceId`, `connectionId`, `authorizationRevision`, original tool name and effect. Validate the arguments. Refuse any mismatch before calling the connected service.
+4. For writes, also verify the Ed25519 JWS in `X-Patina-Call` using the trusted issuer's `/.well-known/patina-jwks.json`. Check key ID, algorithm, issuer, audience, issue and expiry times, exact body SHA-256, tool, registration generation, metadata and `jti` equal to the operation ID. Deduplicate by application and operation ID. Reject a different body for the same operation.
+
+## Show a write and renew a grant
+
+With [forwarded approval](/docs/guides/inputs#gateway-writes), read `actor.getRunInput(runId, inputId)` when the run waits. For `applicationOnly: true`, show the open input's `catalogApproval.tool`, source, connection and exact `arguments` to the authenticated user. Treat all strings as untrusted. If `catalogApproval` is absent, **do not ask for approval**. Check access and retry the read or decline. Submit the decision with `actor.answerRunInput`. The encrypted approval copy is deleted on resolution. Operators cannot approve this write.
+
+With gateway-owned approval the gateway obtains consent itself. Your application owns any remembered permissions in either mode. A write with an unknown outcome can leave the run in `needs_attention`. Reconcile the operation before taking further action.
+
+While running or waiting for input, call `actor.getGatewayGrant(runId)`. Send `actor.rotateGatewayGrant(runId, { expected, productFence, token })` with the returned `attemptId`, `routerFence`, `productFence` and `grantGeneration` in `expected`. Use a different token and a nondecreasing product fence. On conflict, read the authority again. Rotation invalidates pending consent and cannot change the pin. Obtain a new decision for a fresh operation.
+
+Keep sessions separate across users and access scopes. Start a new session when earlier conversation content should become inaccessible. A model or tool may repeat private information in ordinary text, results or messages. Restrict event and history access accordingly. Avoid logging requests, approvals or responses.
+
+## Handle refusals
+
+| Code                             | Action                                                                                            |
+| -------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `gateway_catalog_disabled`       | Check registration mode, enablement and worker readiness.                                         |
+| `gateway_catalog_digest_missing` | Supply the digest for the complete offer.                                                         |
+| `gateway_catalog_digest_invalid` | Send exactly 64 lowercase hexadecimal digits.                                                     |
+| `gateway_catalog_mismatch`       | Recheck the grant, projection, pages and registration. Submit a fresh offer if access changed.    |
+| `gateway_catalog_listing_failed` | Check bearer validity, MCP initialization, schemas, identity fields and confirmation responses.   |
+| `gateway_catalog_limit_exceeded` | Reduce the offer or latency before retrying.                                                      |
+| `gateway_catalog_unsupported`    | Use an ordinary run or a static workflow gateway.                                                 |
+| `tool_contract_changed`          | Stop using old references and approvals. Submit a new run after reconciling any writes.           |
+| `tool_gateway_unavailable`       | Check registration, grant validity and gateway availability. Check the run state before retrying. |
+
+## Roll out and roll back
+
+Apply migrations through 0190. Deploy execution and recovery workers, then the API and panel. Deploy the gateway and application support before switching an application. Confirm fleet readiness in the panel, drain existing gateway work, set the rules and limits, then switch modes and start sending digests. Empty rules deny everything.
+
+Fleet readiness covers execution and recovery. Before enabling forwarded approvals, verify that every worker stores the encrypted approval arguments and every API instance enforces application-only approval. Older workers can advertise catalog support without storing these arguments. Decline or drain any outstanding requests from those workers.
+
+To roll back, stop submitting per-user runs, drain open roots including waiting approvals and unresolved writes, then switch back to static. Rediscover and review static tools before resuming submissions without digests. A switch rotates the registration and invalidates prior grants. Running jobs lose access, queued or waiting jobs can fail, and calls already sent may finish. Workers without catalog support cannot register while a per-user root is open.

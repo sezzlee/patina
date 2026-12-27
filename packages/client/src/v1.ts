@@ -1,3 +1,15 @@
+export {
+  encodeGatewayCatalog,
+  gatewayCatalogDigest,
+  perUserGatewayGrant,
+} from '@sezzlee/patina-contracts/v1';
+export type {
+  CatalogApproval,
+  FencedGrant,
+  GatewayCatalogTool,
+  GatewayEffect,
+  PerUserGatewayGrant,
+} from '@sezzlee/patina-contracts/v1';
 export * from './workflow.js';
 export type {
   GatewayGrantAuthority,

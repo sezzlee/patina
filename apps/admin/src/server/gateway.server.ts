@@ -7,6 +7,8 @@ import {
 import * as sdk from '@sezzlee/patina-client/admin/generated';
 import {
   UnsafeJsonNumberError,
+  zGatewayCatalogSettings,
+  type UpdateCatalogPolicy,
   zCeiling,
   zEffect,
   zErrorResponse,
@@ -92,17 +94,32 @@ export function createGatewayAdminClient({
           sdk.getApplicationGateway(options(applicationId)),
           serverPolicy,
         );
+        const catalog = await readResult(
+          sdk.getGatewayCatalogSettings(options(applicationId)),
+          zGatewayCatalogSettings,
+        );
+        if (catalog.policy.mode === 'perUser')
+          return { policy, catalog, tools: [] };
         const { tools } = await readResult(
           sdk.listApplicationGatewayTools(options(applicationId)),
           toolPolicies,
         );
-        return { policy, tools };
+        return { policy, catalog, tools };
       } catch (error) {
         if (error instanceof PatinaApiError && error.status === 404) {
           return null;
         }
         throw error;
       }
+    },
+    async updateGatewayCatalog(
+      applicationId: ApplicationId,
+      body: UpdateCatalogPolicy,
+    ) {
+      await readResult(
+        sdk.updateGatewayCatalogSettings({ ...options(applicationId), body }),
+        zGatewayCatalogSettings,
+      );
     },
     async updateGateway(applicationId: ApplicationId, body: PatchServer) {
       await readResult(

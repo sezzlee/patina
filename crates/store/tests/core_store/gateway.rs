@@ -604,6 +604,7 @@ async fn park_write(
 ) -> TestResult<patina_store::gateway::writes::PendingWrite> {
     use patina_store::mcp_tasks::{Destination, Parked, park_call};
     let wait = patina_tools::InputWait::Write {
+        catalog_arguments: None,
         server: None,
         name: write.tool_name.into(),
         arguments: write.arguments_sha256,

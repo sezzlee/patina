@@ -107,6 +107,17 @@ export type Capabilities = {
     tools: boolean;
 };
 
+export type CatalogApproval = {
+    arguments: {
+        [key: string]: unknown;
+    };
+    authorizationRevision: string;
+    connectionId: string;
+    definitionDigest: string;
+    sourceId: string;
+    tool: string;
+};
+
 export type CatalogDefinition = {
     definition: AgentDefinition;
     kind: 'agent';
@@ -1925,6 +1936,15 @@ export type RunInput = RunInputText;
 export type RunInputDetail = {
     answer?: AnswerRunInputRequest | null | undefined;
     answerSource?: AnswerSource | undefined;
+    /**
+     * Only the owning application can approve a per-user gateway write.
+     */
+    applicationOnly?: boolean | undefined;
+    /**
+     * Available only to the owning application for an open, confirmed write.
+     * Withhold approval if applicationOnly is true and this field is absent.
+     */
+    catalogApproval?: CatalogApproval | undefined;
     createdAt: string;
     expiresAt: string;
     inputId: string;
