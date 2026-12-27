@@ -19,7 +19,7 @@ use super::fleet as nested_fleet;
 
 type Tx = Transaction<'static, Postgres>;
 
-fn worker() -> WorkerRegistration {
+pub(crate) fn worker() -> WorkerRegistration {
     WorkerRegistration {
         instance_id: Uuid::now_v7(),
         slots: 1,
@@ -222,6 +222,91 @@ async fn closed_nested_root_releases_fleet_gate() -> TestResult {
         ).bind(f.id.0).bind(root.0).fetch_one(&f.pool).await?);
         assert_eq!(renew().await?.rows_affected(), 1);
         old.expire(&f.pool).await?;
+        Ok(())
+    })
+    .await
+}
+
+pub(crate) const WORKFLOW_CATALOG: &str = "UPDATE worker_registration
+    SET adapters=jsonb_set(adapters,'{patina}',adapters->'patina' ||
+        '{\"executionWorkflowUserCatalogVersion\":1,\"maintenanceWorkflowUserCatalogVersion\":1}'::jsonb)
+    WHERE instance_id=$1";
+
+#[tokio::test]
+async fn workflow_user_catalog_serializes_first_chat_call_and_worker_registration() -> TestResult {
+    use ledger::mark_workflow_user_catalog_root as mark;
+    let f = Fixture::new(1, None).await?;
+    let (capable, old) = (worker(), worker());
+    let (mut tx, root) = admission(&f, &capable, &old).await?;
+    let scope = f.scope("tenant");
+    assert!(
+        query_scalar::<_, bool>(
+            "SELECT user_catalog_fleet_ready() AND NOT workflow_user_catalog_fleet_ready()"
+        )
+        .fetch_one(&mut *tx)
+        .await?
+    );
+    query(WORKFLOW_CATALOG)
+        .bind(capable.instance_id)
+        .execute(&f.pool)
+        .await?;
+    old.heartbeat(&f.pool, 120_000).await?;
+    old.drain(&f.pool).await?;
+    for missing in [
+        "executionWorkflowUserCatalogVersion",
+        "maintenanceWorkflowUserCatalogVersion",
+    ] {
+        query(WORKFLOW_CATALOG)
+            .bind(old.instance_id)
+            .execute(&f.pool)
+            .await?;
+        query("UPDATE worker_registration SET adapters=adapters #- ARRAY['patina',$2::text] WHERE instance_id=$1")
+            .bind(old.instance_id).bind(missing).execute(&f.pool).await?;
+        assert_eq!(mark(&mut tx, scope, root.0).await?, Outcome::Unavailable);
+    }
+    old.expire(&f.pool).await?;
+    let mut registration = f.pool.begin().await?;
+    query(
+        "UPDATE worker_registration SET expires_at=now()+interval '2 minutes' WHERE instance_id=$1",
+    )
+    .bind(old.instance_id)
+    .execute(&mut *registration)
+    .await?;
+    assert!(
+        query_scalar::<_, bool>("SELECT workflow_user_catalog_fleet_ready()")
+            .fetch_one(&mut *tx)
+            .await?
+    );
+    let (committed, outcome) = tokio::join!(
+        commit_when_blocking(registration),
+        mark(&mut tx, scope, root.0)
+    );
+    committed?;
+    assert_eq!(outcome?, Outcome::Unavailable);
+    old.expire(&f.pool).await?;
+    assert_eq!(
+        mark(&mut tx, f.scope("other"), root.0).await?,
+        Outcome::NotFound
+    );
+    assert_eq!(mark(&mut tx, scope, root.0).await?, Outcome::Applied(()));
+    query("DROP VIEW pg_temp.worker_registration")
+        .execute(&mut *tx)
+        .await?;
+    nested_fleet::run(f.pool.clone(), f.id.0, root.0, async move {
+        let (committed, result) =
+            tokio::join!(commit_when_blocking(tx), old.heartbeat(&f.pool, 120_000));
+        committed?;
+        let Err(patina_store::StoreError::Query(error)) = result else {
+            return Err("old worker renewed".into());
+        };
+        assert_eq!(
+            error.as_database_error().and_then(|e| e.constraint()),
+            Some("require_workflow_user_catalog_worker")
+        );
+        let scope = f.scope("tenant");
+        request_run_cancel(&f.pool, scope, root).await?;
+        ledger::drain(&f.pool, scope, root.0).await?;
+        old.heartbeat(&f.pool, 120_000).await?;
         Ok(())
     })
     .await

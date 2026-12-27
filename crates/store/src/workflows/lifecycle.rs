@@ -49,9 +49,10 @@ pub async fn delete_workflow(
     let running: Option<bool> = query_scalar(
         "SELECT w.status = 'running' OR plan_blocks_retention(w.application_id,w.execution_root_id)
            OR EXISTS(SELECT FROM workflow_call WHERE application_id=$1 AND child_workflow_id=$2 AND state IN ('waiting','ready'))
-           OR (w.execution_parent_run_id IS NOT NULL AND EXISTS (
+           OR EXISTS (
              SELECT FROM execution_root e WHERE (e.application_id,e.id)=(w.application_id,w.execution_root_id)
-               AND e.requires_nested_workflow AND e.state<>'closed'))
+               AND e.state<>'closed' AND (e.requires_workflow_user_catalog OR
+                   (w.execution_parent_run_id IS NOT NULL AND e.requires_nested_workflow)))
          FROM workflow w WHERE application_id = $1 AND id = $2
          AND tenant_id = $3 AND actor_id = $4 AND rust_owned FOR UPDATE",
     )
@@ -100,7 +101,8 @@ pub async fn delete_expired_workflows(
            AND w.finished_at < now() - a.run_retention_days * interval '24 hours'
            AND NOT EXISTS(SELECT FROM workflow_call c WHERE (c.application_id,c.child_workflow_id)=(w.application_id,w.id) AND c.state IN ('waiting','ready'))
            AND NOT EXISTS(SELECT FROM execution_root e WHERE (e.application_id,e.id)=(w.application_id,w.execution_root_id)
-             AND w.execution_parent_run_id IS NOT NULL AND e.requires_nested_workflow AND e.state<>'closed')
+             AND e.state<>'closed' AND (e.requires_workflow_user_catalog OR
+                 (w.execution_parent_run_id IS NOT NULL AND e.requires_nested_workflow)))
          ORDER BY w.finished_at, w.id LIMIT $2 FOR UPDATE OF w SKIP LOCKED",
     )
     .bind(application.map(|app| app.0))

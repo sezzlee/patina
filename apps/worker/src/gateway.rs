@@ -18,7 +18,10 @@ use patina_store::{
 };
 use patina_tools::{
     Catalog, DispatchContext, DispatchOutcome, Dispatcher, ToolOutput,
-    mcp::{self, DiscoveredTool, GatewayError, Session, user_catalog::CatalogCache},
+    mcp::{
+        self, DiscoveredTool, GatewayError, Session,
+        user_catalog::{CatalogCache, CatalogScope},
+    },
 };
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -166,7 +169,7 @@ impl Gateways {
         };
         Ok(Some(GatewayTools {
             catalogs: Arc::clone(&self.catalogs),
-            session: grant.catalog.map(|k| k.session_id.0),
+            scope: grant.catalog.map(|k| k.scope),
             server: grant.name,
             tenant: grant.tenant_id,
             actor: grant.actor_id,
@@ -323,7 +326,7 @@ impl RemoteTool {
 
 pub(crate) struct GatewayTools<'a> {
     catalogs: Arc<CatalogCache>,
-    session: Option<Uuid>,
+    scope: Option<CatalogScope>,
     server: String,
     tenant: String,
     actor: String,
@@ -355,7 +358,7 @@ impl GatewayTools<'_> {
         .collect();
         GatewayTools {
             catalogs: Arc::default(),
-            session: None,
+            scope: None,
             server: "fixture".into(),
             tenant: "tenant".into(),
             actor: "actor".into(),
@@ -384,13 +387,13 @@ impl GatewayTools<'_> {
             .filter(|(_, tool)| !reads_only || tool.effect == Effect::Read)
             .map(|(name, tool)| {
                 if let Some(user) = &tool.user {
-                    let session = self.session.ok_or(patina_tools::CatalogError::Schema)?;
+                    let scope = self.scope.ok_or(patina_tools::CatalogError::Schema)?;
                     return tool.definition.deferred(
                         name.clone(),
                         tool.effect == Effect::Write,
                         self.run.application_id,
                         mcp::discovery::Source::UserGateway {
-                            session,
+                            scope,
                             reference: user.reference.clone(),
                         },
                         &user.source,
@@ -494,7 +497,10 @@ impl GatewayTools<'_> {
         });
         if let (Some(user), Some(key)) = (&tool.user, &grant.catalog) {
             metadata["registrationGeneration"] = json!(key.registration);
-            metadata["sessionId"] = json!(key.session_id);
+            match key.scope {
+                CatalogScope::Session(id) => metadata["sessionId"] = json!(id),
+                CatalogScope::Workflow(id) => metadata["gatewayScopeId"] = json!(id),
+            }
             metadata["catalogDigest"] = json!(grant.confirmed_digest());
             metadata["sourceId"] = json!(user.source);
             metadata["connectionId"] = json!(user.connection);
@@ -981,7 +987,7 @@ mod tests {
         let name = "mcp_fixture_write";
         let gateway = GatewayTools {
             catalogs: Arc::default(),
-            session:None, server: "fixture".into(),
+            scope:None, server: "fixture".into(),
             tenant: "tenant".into(),
             actor: "actor".into(),
             registration: 1,

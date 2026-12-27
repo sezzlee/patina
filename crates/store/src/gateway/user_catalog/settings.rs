@@ -114,6 +114,8 @@ pub async fn settings(
         if next.is_some() != rules.is_some() {
             if query_scalar::<_, bool>(
                 "SELECT EXISTS (
+                    SELECT FROM execution_root WHERE application_id=$1 AND state<>'closed' AND requires_workflow_user_catalog
+                    UNION ALL
                     SELECT FROM run r JOIN execution_root e
                       ON (e.application_id,e.id)=(r.application_id,r.execution_root_id)
                     WHERE r.application_id=$1 AND e.state<>'closed'

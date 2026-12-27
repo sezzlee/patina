@@ -297,11 +297,10 @@ pub(crate) async fn input_open(
         let Some(sealed) = query_scalar::<_, String>(
             "SELECT a.sealed_arguments FROM gateway_approval_arguments a
              JOIN run_input i ON (i.application_id,i.run_id,i.id)=(a.application_id,a.run_id,a.input_id)
-             JOIN run_user_gateway_catalog c ON (c.application_id,c.run_id)=(a.application_id,a.run_id)
-             WHERE (a.application_id,a.run_id,a.input_id,c.tenant_id,c.actor_id)=($1,$2,$3,$4,$5)
+             WHERE (a.application_id,a.run_id,a.input_id)=($1,$2,$3)
                AND i.state='open' AND i.expires_at>clock_timestamp()")
             .bind(run.application_id.0).bind(run.run_id.0).bind(id)
-            .bind(&row.tenant_id).bind(&row.actor_id).fetch_optional(&mut *tx).await?
+            .fetch_optional(&mut *tx).await?
         else {
             return Ok(None);
         };

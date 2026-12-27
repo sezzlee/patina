@@ -6,7 +6,7 @@ use patina_contracts::{
 };
 use patina_tools::mcp::{
     self, GatewayError, Session,
-    user_catalog::{CatalogCache, Confirmation},
+    user_catalog::{CatalogCache, CatalogScope, Confirmation},
 };
 use rand::{TryRng, rngs::SysRng};
 use serde_json::Value;
@@ -41,7 +41,7 @@ macro_rules! grant_query { ($suffix:literal)=>{concat!("
            r.workflow_id, r.gateway_registration_generation AS registration,
            r.gateway_fenced_token AS envelope, r.gateway_token_digest AS digest,
            a.tool_gateway_name AS name, a.tool_gateway_url AS url,
-           s.tenant_id, s.actor_id, r.user_catalog_digest, r.session_id,
+           s.tenant_id, s.actor_id, r.user_catalog_digest, c.session_id, c.gateway_scope_id,
            CASE WHEN r.user_catalog_digest IS NOT NULL THEN
                (SELECT (p.user_catalog_rules->>'maxDiscoveryMs')::bigint FROM mcp_server_policy p
                 WHERE p.application_id=r.application_id AND p.registration_generation=r.gateway_registration_generation)
@@ -50,17 +50,16 @@ macro_rules! grant_query { ($suffix:literal)=>{concat!("
     JOIN session s ON (s.application_id, s.id) = (r.application_id, r.session_id)
     JOIN application a ON a.id = r.application_id
     JOIN attempt t ON (t.run_id, t.fence) = (r.id, r.fence)
+    LEFT JOIN run_gateway_catalog_pin c ON (c.application_id,c.run_id,c.digest)=
+                                         (r.application_id,r.id,r.user_catalog_digest)
     WHERE r.application_id = $1 AND r.id = $2
       AND a.gateway_registration_generation = r.gateway_registration_generation
       AND r.gateway_claim_binding = jsonb_build_object('name', a.tool_gateway_name, 'url', a.tool_gateway_url)
       AND r.gateway_version = 1 AND r.gateway_fenced_token IS NOT NULL
-      AND (r.user_catalog_digest IS NULL OR (r.workflow_id IS NULL AND EXISTS (
-          SELECT FROM run_user_gateway_catalog c
-          JOIN mcp_server_policy p ON (p.application_id,p.registration_generation)=(c.application_id,c.registration_generation)
-          WHERE (c.application_id,c.run_id,c.session_id,c.registration_generation,c.digest)=
-                (r.application_id,r.id,s.id,r.gateway_registration_generation,r.user_catalog_digest)
-            AND c.tenant_id=s.tenant_id AND c.actor_id=s.actor_id
-            AND p.enabled AND p.user_catalog_rules IS NOT NULL)))
+      AND (r.user_catalog_digest IS NULL OR EXISTS (
+          SELECT FROM mcp_server_policy p
+          WHERE (p.application_id,p.registration_generation)=(c.application_id,c.registration_generation)
+            AND p.enabled AND p.user_catalog_rules IS NOT NULL))
       AND r.cancel_requested_at IS NULL ",$suffix)};}
 const LIVE_GRANT: &str = grant_query!(
     "AND r.status='running' AND t.ended_at IS NULL AND t.worker_id=r.lease_owner AND r.lease_expires_at>clock_timestamp()"
@@ -287,7 +286,8 @@ pub(crate) async fn prepare_grant(
 struct GrantRow {
     max_discovery_ms: Option<i64>,
     user_catalog_digest: Option<String>,
-    session_id: Uuid,
+    session_id: Option<Uuid>,
+    gateway_scope_id: Option<Uuid>,
     run_id: Uuid,
     attempt_id: Uuid,
     router_fence: i32,
@@ -304,6 +304,14 @@ struct GrantRow {
 }
 
 impl GrantRow {
+    fn catalog_scope(&self) -> Option<CatalogScope> {
+        match (self.session_id, self.gateway_scope_id) {
+            (Some(id), None) => Some(CatalogScope::Session(patina_contracts::SessionId(id))),
+            (None, Some(id)) => Some(CatalogScope::Workflow(id)),
+            _ => None,
+        }
+    }
+
     fn authority(&self) -> GatewayGrantAuthority {
         GatewayGrantAuthority {
             run_id: self.run_id,
@@ -557,16 +565,18 @@ fn open_gateway(run: RunFence, row: GrantRow) -> Result<LiveGateway, StoreError>
                 .unwrap_or(10_000)
                 .min(10_000),
         ),
-        catalog: row.user_catalog_digest.as_ref().map(|digest| {
-            patina_tools::mcp::user_catalog::CatalogKey {
+        catalog: if let Some(digest) = &row.user_catalog_digest {
+            Some(patina_tools::mcp::user_catalog::CatalogKey {
                 application_id: run.application_id,
                 registration: row.registration,
                 tenant_id: row.tenant_id.clone(),
                 actor_id: row.actor_id.clone(),
-                session_id: patina_contracts::SessionId(row.session_id),
+                scope: row.catalog_scope().ok_or(StoreError::LedgerInvariant)?,
                 digest: digest.clone(),
-            }
-        }),
+            })
+        } else {
+            None
+        },
         authority: row.authority(),
         registration: row.registration,
         name: row.name,

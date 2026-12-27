@@ -10,7 +10,9 @@ use patina_contracts::{
     },
 };
 use patina_runtime::authority::{Names, Permissions, Right};
-use patina_tools::mcp::user_catalog::{CatalogCache, CatalogKey, Refusal, VerifiedCatalog};
+use patina_tools::mcp::user_catalog::{
+    CatalogCache, CatalogKey, CatalogScope, CatalogTools, Refusal, VerifiedCatalog,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -154,6 +156,10 @@ impl Listed<'_> {
         Ok(())
     }
 
+    pub fn tools(&self) -> Result<CatalogTools, Refusal> {
+        CatalogTools::decode(self.catalog.encoded(), &self.pending.key.digest)
+    }
+
     pub(crate) fn grant(
         &self,
         permissions: &mut Permissions,
@@ -186,23 +192,37 @@ impl Listed<'_> {
             .collect()
     }
 
-    pub(crate) async fn pin(&self, conn: &mut PgConnection, run: RunId) -> Result<(), StoreError> {
+    pub(crate) async fn pin_root(
+        &self,
+        conn: &mut PgConnection,
+        root: uuid::Uuid,
+    ) -> Result<(), StoreError> {
         let key = &self.pending.key;
-        query(
-            "INSERT INTO run_user_gateway_catalog
-               (application_id,run_id,registration_generation,tenant_id,actor_id,session_id,digest,catalog)
-             VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
-        )
-        .bind(key.application_id.0)
-        .bind(run.0)
-        .bind(key.registration)
-        .bind(&key.tenant_id)
-        .bind(&key.actor_id)
-        .bind(key.session_id.0)
-        .bind(&key.digest)
-        .bind(self.catalog.encoded())
-        .execute(conn)
-        .await?;
+        let (sql, scope) = match key.scope {
+            CatalogScope::Session(id) => (
+                "INSERT INTO run_user_gateway_catalog
+                 (application_id,run_id,registration_generation,tenant_id,actor_id,session_id,digest,catalog)
+                 VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
+                id.0,
+            ),
+            CatalogScope::Workflow(id) => (
+                "INSERT INTO workflow_user_gateway_catalog
+                 (application_id,workflow_id,registration_generation,tenant_id,actor_id,gateway_scope_id,digest,catalog)
+                 VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
+                id,
+            ),
+        };
+        query(sql)
+            .bind(key.application_id.0)
+            .bind(root)
+            .bind(key.registration)
+            .bind(&key.tenant_id)
+            .bind(&key.actor_id)
+            .bind(scope)
+            .bind(&key.digest)
+            .bind(self.catalog.encoded())
+            .execute(conn)
+            .await?;
         Ok(())
     }
 }
@@ -213,7 +233,7 @@ pub async fn pinned(
     run: RunId,
 ) -> Result<Option<String>, StoreError> {
     Ok(query_scalar(
-        "SELECT catalog FROM run_user_gateway_catalog
+        "SELECT catalog FROM run_gateway_catalog_pin
         WHERE application_id=$1 AND run_id=$2 AND tenant_id=$3 AND actor_id=$4",
     )
     .bind(scope.application_id.0)
@@ -247,7 +267,8 @@ pub(crate) enum Registration {
 pub(crate) async fn registration(
     conn: &mut PgConnection,
     scope: ActorScope<'_>,
-    run: &crate::runs::RunAdmission<'_>,
+    catalog_scope: CatalogScope,
+    submission: &str,
     registration: i64,
     digest: Option<&str>,
 ) -> Result<Registration, StoreError> {
@@ -275,13 +296,7 @@ pub(crate) async fn registration(
     let Some(rules) = CatalogRules::parse(rules) else {
         return Ok(Registration::Refused(Refusal::Disabled));
     };
-    query("SELECT pg_advisory_xact_lock_shared(hashtextextended('patina.user_catalog',0))")
-        .execute(&mut *conn)
-        .await?;
-    if !query_scalar::<_, bool>("SELECT user_catalog_fleet_ready()")
-        .fetch_one(conn)
-        .await?
-    {
+    if !crate::execution::catalog_fleet_ready(conn, catalog_scope).await? {
         return Ok(Registration::Refused(Refusal::Disabled));
     }
     Ok(Registration::Dynamic(Box::new(Pending {
@@ -290,10 +305,10 @@ pub(crate) async fn registration(
             registration,
             tenant_id: scope.tenant_id.into(),
             actor_id: scope.actor_id.into(),
-            session_id: run.session_id,
+            scope: catalog_scope,
             digest: digest.into(),
         },
-        submission: run.idempotency_key.into(),
+        submission: submission.into(),
         url,
         ceiling,
         rules,
@@ -334,12 +349,6 @@ impl BoundTool {
     }
 }
 
-#[derive(Deserialize)]
-struct Pin {
-    format: String,
-    tools: Vec<GatewayCatalogTool>,
-}
-
 /// Re-open after the network round trip. A rotated grant cannot use the
 /// previous grant's confirmation, even when both cover identical definitions.
 pub async fn eligible(
@@ -376,7 +385,7 @@ pub(super) async fn allowed(
             || grant.authority.grant_generation != row.grant_generation
             || grant.authority.product_fence != row.product_fence
             || key.application_id != run.application_id
-            || key.session_id.0 != row.session_id
+            || Some(key.scope) != row.catalog_scope()
             || key.registration != row.registration
             || key.tenant_id != row.tenant_id
             || key.actor_id != row.actor_id
@@ -390,13 +399,12 @@ pub(super) async fn allowed(
     };
     let Some((text,rules,ceiling,permissions)) = query_as::<_,(String,Value,Value,sqlx::types::Json<Permissions>)>(
         "SELECT c.catalog,p.user_catalog_rules,p.tool_ceiling,e.effective->'permissions'
-         FROM run_user_gateway_catalog c
-         JOIN run r ON (r.application_id,r.id,r.session_id,r.user_catalog_digest)=
-                        (c.application_id,c.run_id,c.session_id,c.digest)
+         FROM run_gateway_catalog_pin c
+         JOIN run r ON (r.application_id,r.id)=(c.application_id,c.run_id)
          JOIN mcp_server_policy p ON (p.application_id,p.registration_generation)=(c.application_id,c.registration_generation)
          JOIN execution_authority e ON (e.application_id,e.root_id,e.node_id)=(r.application_id,r.execution_root_id,r.execution_node_id)
          WHERE c.application_id=$1 AND c.run_id=$2 AND c.registration_generation=$3
-           AND c.tenant_id=$4 AND c.actor_id=$5 AND r.fence=$6 AND r.workflow_id IS NULL
+           AND c.tenant_id=$4 AND c.actor_id=$5 AND r.fence=$6
            AND p.enabled AND p.user_catalog_rules IS NOT NULL FOR SHARE OF p")
         .bind(run.application_id.0).bind(run.run_id.0).bind(row.registration)
         .bind(&row.tenant_id).bind(&row.actor_id).bind(run.fence).fetch_optional(&mut *tx).await?
@@ -407,9 +415,14 @@ pub(super) async fn allowed(
     if current.is_some_and(|catalog| !rules.within_limits(catalog)) {
         return Ok(None);
     }
-    let pin: Pin = serde_json::from_str(&text)?;
-    if pin.format != "gateway-catalog-v1"
-        || rules.max_tools.is_some_and(|n| pin.tools.len() > n)
+    let Some(digest) = &row.user_catalog_digest else {
+        return Ok(None);
+    };
+    let Ok(pin) = CatalogTools::decode(&text, digest) else {
+        return Ok(None);
+    };
+    let tools = pin.into_tools();
+    if rules.max_tools.is_some_and(|n| tools.len() > n)
         || rules.max_bytes.is_some_and(|n| text.len() > n)
     {
         return Ok(None);
@@ -426,7 +439,7 @@ pub(super) async fn allowed(
         None => false,
     };
     let mut result = Vec::new();
-    for tool in pin.tools {
+    for tool in tools {
         let write = tool.effect != GatewayEffect::Read;
         if (write && !writes)
             || !rules.allows(&tool.name, write)

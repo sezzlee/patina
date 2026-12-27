@@ -90,23 +90,52 @@ pub async fn mark_nested_workflow_root(
     scope: ActorScope<'_>,
     root_id: Uuid,
 ) -> ResultOf<()> {
-    let mut save = tx.begin().await?;
-    let result = query(
+    mark_root(
+        tx,
+        scope,
+        root_id,
         "UPDATE execution_root SET requires_nested_workflow=true
          WHERE (application_id,id,tenant_id,actor_id)=($1,$2,$3,$4) AND state='open'",
+        "nested_workflow_fleet_ready",
     )
-    .bind(scope.application_id.0)
-    .bind(root_id)
-    .bind(scope.tenant_id)
-    .bind(scope.actor_id)
-    .execute(&mut *save)
-    .await;
+    .await
+}
+
+pub async fn mark_workflow_user_catalog_root(
+    tx: &mut Tx<'_>,
+    scope: ActorScope<'_>,
+    root_id: Uuid,
+) -> ResultOf<()> {
+    mark_root(
+        tx,
+        scope,
+        root_id,
+        "UPDATE execution_root SET requires_workflow_user_catalog=true
+         WHERE (application_id,id,tenant_id,actor_id)=($1,$2,$3,$4) AND state='open'",
+        "workflow_user_catalog_fleet_ready",
+    )
+    .await
+}
+
+async fn mark_root(
+    tx: &mut Tx<'_>,
+    scope: ActorScope<'_>,
+    root_id: Uuid,
+    sql: &'static str,
+    refusal: &str,
+) -> ResultOf<()> {
+    let mut save = tx.begin().await?;
+    let result = query(sql)
+        .bind(scope.application_id.0)
+        .bind(root_id)
+        .bind(scope.tenant_id)
+        .bind(scope.actor_id)
+        .execute(&mut *save)
+        .await;
     let outcome = match result {
         Ok(row) if row.rows_affected() == 1 => Ok(Outcome::Applied(())),
         Ok(_) => Ok(Outcome::NotFound),
-        Err(sqlx::Error::Database(error))
-            if error.constraint() == Some("nested_workflow_fleet_ready") =>
-        {
+        Err(sqlx::Error::Database(error)) if error.constraint() == Some(refusal) => {
             Ok(Outcome::Unavailable)
         }
         Err(error) => Err(error.into()),

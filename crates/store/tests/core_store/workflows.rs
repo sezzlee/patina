@@ -484,3 +484,6 @@ async fn workflow_digest_conflict_and_invocation_limit_reject_entire_batches() -
     assert_eq!(workflow.last_event_seq, 2);
     Ok(())
 }
+
+#[path = "workflow_user_catalog.rs"]
+mod user_catalog;

@@ -161,7 +161,7 @@ mod admission;
 pub(crate) mod fleet;
 
 #[path = "ledger_nested_workflow.rs"]
-mod nested_workflow;
+pub(crate) mod nested_workflow;
 
 #[path = "ledger_plans.rs"]
 pub(crate) mod plans;
