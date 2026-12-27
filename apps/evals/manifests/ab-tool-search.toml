@@ -2,6 +2,8 @@
 # Each API fronts a separate queue with only that build's worker. A/A repeats control.
 # Review false resolutions and cost separately. Confirm only on fresh holdout.
 # Both arms use the same Anthropic subscription and high effort by profile default.
+# Set after the A/A and before any candidate result: control solved 30 of 30 dev runs,
+# so success cannot rise. It made 1.67 and 1.33 empty searches per run.
 # The token estimate uses per-attempt medians from 10 recorded Sol quotation trials
 # with 2–5 tool calls. Run a canary first to measure actual Opus usage.
 # 5 tasks x 3 epochs x 2 arms, no retries or model graders. Estimated subscription
@@ -11,12 +13,12 @@ suite = "discovery"
 change = "Replace all-word tool search with ranked partial matches and empty-page hints"
 variant_id = "ab-tool-search"
 differences = ["worker"]
-hypothesis = "Partial matches and recovery hints help agents complete deferred lookups with fewer empty searches."
-prediction = [0.0, 0.15]
-falsifier = "No improvement in mean task success or no reduction in empty searches per task."
+hypothesis = "Partial matches and recovery hints let agents complete the same deferred lookups with fewer empty searches."
+prediction = [0.0, 0.0]
+falsifier = "Lower mean task success, or empty searches per run above half of control."
 mechanism = "empty_searches"
 diagnostics = ["search_calls", "empty_searches"] # search_tools invocations and successful empty pages per task
-stop_rule = "One fixed round. Reject any boundary violation. Stop without promotion on missing evidence, no score gain or no reduction in empty searches."
+stop_rule = "One fixed round. Reject any boundary violation. Stop without promotion on missing evidence, a lower score, empty searches above half of control or more total tokens (uncached, cached, cache writes and output) per run than control."
 direction = "decrease"
 primary = "score"
 protected = ["full_success", "boundary", "discovery", "uncached_input", "output"]
