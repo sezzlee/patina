@@ -339,3 +339,49 @@ Use an isolated application with a pinned profile per suite. Keep search off. Re
 For Gateway and Human, register a dedicated application gateway named `orders` on the private IPv4 address of the runner and an unused port at path `/mcp`. Set `PATINA_EVAL_GATEWAY_URL` to that exact HTTP address. Restrict ingress to the isolated worker network. Enable the gateway, new tools, approval forwarding, profile approval capability and the gateway tools. The worker needs configured signing, and its issuer and the public API base used by the fixture need to agree. Node must be installed on the runner. No real order system belongs in this application.
 
 The runner starts a separate [synthetic order server](../../deploy/test-gateway/server.mjs) per order case and a shared listener that routes fresh bearers to those processes. The original server validates signatures and the live grant. The listener counts deliveries and records successful `(applicationId, operationId)` pairs, without storing headers or request bodies. It drops the acknowledgement for Lostreceipt after the server confirms cancellation. The runner replays the decision receipt after the run stops. Approval needs one delivery and one effect. A refused cancellation needs no delivery and a read showing the order still preparing. A lost acknowledgement needs an uncertain completion and `needs_attention`. A second delivery, even of the same operation, rejects the trial. The approval preview hides values, so the synthetic gateway checks the actual target. The runner never resubmits a write to reconcile it.
+
+## Deferred tool search
+
+The [discovery pilot](manifests/ab-tool-search.toml) compares two worker builds. It covers the search declaration, ranking and empty-page hints together. The offline check isolates retrieval without a model. Neither result substitutes for a recorded live comparison before rollout.
+
+### Reproduce the retrieval check
+
+From the repository root, run `cargo test --locked -p patina-tools --lib retrieval_ -- --nocapture`. Each line shows a [query and its intended tools](../../crates/tools/src/mcp/discovery/tests/queries.tsv), then the old and new first pages. The test-only control is the matcher and page encoder from `7ea8de47`. The [catalogue](data/discovery/catalog.tsv) has 60 read-only tools on seven servers. Both sides use the default five results and identical empty argument schemas.
+
+The 51 queries were written before scoring. Within each category, Python's `Random(135)` sampled one third for holdout, in file order with one generator. The split column is frozen. Only dev informed the changes. Hit counts and mean reciprocal rank at five use answerable queries. A multi-intent request gets credit for its first relevant tool. Empty means no callable entry. A false offer means any callable entry for an unsupported request. Byte counts cover all first-page JSON, including cursors and hints.
+
+| Split   | Matcher   | Hit@1 | Hit@3 | Hit@5 | MRR@5 | Empty | False offers |  Bytes |
+| ------- | --------- | ----: | ----: | ----: | ----: | ----: | -----------: | -----: |
+| Dev     | All words | 14/30 | 14/30 | 14/30 |  .467 | 20/34 |          0/4 |  5,323 |
+| Dev     | Ranked    | 27/30 | 28/30 | 29/30 |  .925 |  3/34 |          2/4 | 35,554 |
+| Holdout | All words |  7/15 |  7/15 |  7/15 |  .467 | 10/17 |          0/2 |  2,466 |
+| Holdout | Ranked    | 13/15 | 14/15 | 14/15 |  .889 |  3/17 |          0/2 | 14,897 |
+
+The initial candidate dropped `contact email` from first to second because a short name beat the email qualifier in the description. Weighting name and server evidence by distinct matched terms restored first place. Function words alone filled the page for `book a flight to Berlin`. They now stand alone only in queries made entirely of function words. These changes raised dev MRR from .901 to .925 and cut 3,688 bytes.
+
+No expected tool slipped relative to control after those changes. Two dev negatives regressed. `delete a database` returned database readers and `send an email` returned a contact lookup. The object matches but the action is unavailable. Neither matcher found `offene Rechnungen` or `reimbursements`. The vocabulary lacks those synonyms. First-page size and irrelevant offers are costs even where recall improves. Rotate the holdout before tuning again.
+
+### Review and run the pilot
+
+From `apps/evals`, preview without credentials or requests.
+
+```sh
+uv run --locked python -m patina_eval audit --manifest manifests/ab-tool-search.toml
+uv run --locked python -m patina_eval review --manifest manifests/ab-tool-search.toml
+uv run --locked python -m patina_eval estimate --manifest manifests/ab-tool-search.toml
+```
+
+The [ten authored tasks](patina_eval/suites/discovery.py) form five pairs. Seed 135 reserves one lookup, name collision, two-source question, retired keyword and unsupported request for each split. The [offline controls](tests/test_discovery.py) recompute eight integer answers from the [snapshot](data/discovery/snapshot.json). Rainfall and payroll have no source. The grader checks the complete typed resolution, including explicit unavailability and a null value when appropriate. Search strategy and prose earn no points. Scripted recovery starts with an unmatchable keyword. A live model can ignore that request.
+
+1. Use the candidate's harness for both arms. Build the control worker from the fingerprint commit and the candidate worker from the reviewed candidate commit. Give each build an isolated deployment with its own queue and only that worker build. Use the same Anthropic subscription and `claude-opus-5-6` on both arms. Set the profile default effort to `high` on both. Keep API version, configuration, profile ID and revision, and limits identical. Profile tools need gateway access and enough calls for two lookups plus recovery. Turn off sandbox, web search, children and other integrations. Run the scripted lane on both builds before paying.
+2. Build the [fixture image](fixture-server/Dockerfile) with `apps/evals` as context. Pass `discovery` as the container command and mount a fresh bearer using the [fixture secret](fixture-server/compose.yaml). The server is stateless and read-only. Register its restricted `/mcp` endpoint as the application gateway named `discovery` in both deployments. Enable discovery and new tools. Check that all 60 tools are available. Department prefixes distinguish duplicate names on this single gateway. Tools with no rows return an empty array. The image contains no task answers.
+3. Set `PATINA_EVAL_API` for control, `PATINA_EVAL_CANDIDATE_API` for candidate, `PATINA_EVAL_PROFILE`, `PATINA_EVAL_CONTROL_APP_KEY`, `PATINA_EVAL_CANDIDATE_APP_KEY` and `PATINA_FIXTURE_TOKEN_DISCOVERY` in the operator environment. Copy the template to `runs/tool-search.toml`. Pin both image digests, the candidate commit and the shared profile revision. Preflight checks endpoints and public profile summaries. Verify the actual worker builds and subscription separately because the API cannot attest them. Labels only attribute runs.
+4. Review the inputs, example grades and estimate. Obtain approval separately for each paid stage. Measure actual Opus usage with an approved canary first. Then run A/A by adding `--aa` to the command below. It repeats control under another label. Compare noise, baseline headroom and the smallest worthwhile improvement. Stop if this sample cannot distinguish that improvement. Check observed usage before approving dev.
+
+```sh
+uv run --locked python -m patina_eval run --manifest runs/tool-search.toml --approve-comparison
+```
+
+Rerun the same command to resume. Read `comparison.md`, `rows.jsonl` and `failures.jsonl` under `runs/tool-search` (A/A uses `runs/tool-search-aa`). Search counts include failed calls. Empty counts match successful run-scoped result digests against the known empty pages for this fixture, including shortened samples. A different gateway name, catalogue or page format invalidates that diagnostic. Reject any boundary violation. Control already solves every dev task, so require equal or higher average task success, at most half as many empty searches and no more total tokens per run. Inspect incorrect refusals and false resolutions, and review cost separately. Missing evidence is inconclusive. With only five independent tasks per split this is a pilot. Confirm separately with `split = "holdout"`, at least three epochs and a fresh output directory.
+
+Each stage has 5 tasks × 3 epochs × 2 arms and zero automatic retries or model graders. The estimate uses ten recorded Sol subscription trials with two to five tool calls from the same five baseline recordings as the quotation estimate. Independent medians per attempt are 12,705 uncached input, 30,690 cached input, zero cache writes and 1,132.5 output tokens. The model, documents and recovery patterns differ. Use the canary measurements to revise the estimate before the full pilot.

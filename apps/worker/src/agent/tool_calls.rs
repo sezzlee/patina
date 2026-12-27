@@ -67,9 +67,7 @@ impl Progress {
                     started: false,
                 },
             );
-            response
-                .content
-                .push(ResultView::rejected(CONTEXT_REJECTION).into_response(&call.id));
+            response.content.push(placeholder(call));
         }
         if !response.content.is_empty() {
             messages.push(response);
@@ -285,11 +283,19 @@ impl<D: Dispatcher> ToolTurn<'_, D> {
         invocation: &Invocation<'_>,
         messages: &[Message],
     ) -> Result<usize, &'static str> {
-        let budget = self.next_input_budget;
         let request = context::Request {
             current: &messages[self.current_start..],
             ..self.context
         };
+        Self::output_limit(self.dispatcher, invocation, request, self.next_input_budget)
+    }
+
+    fn output_limit(
+        dispatcher: &D,
+        invocation: &Invocation<'_>,
+        request: context::Request<'_>,
+        budget: usize,
+    ) -> Result<usize, &'static str> {
         // The placeholders reserve the response envelope and a rejection for each pending call.
         // JSON can use up to six bytes per byte of tool text.
         let maximum = invocation.output_limit;
@@ -315,8 +321,7 @@ impl<D: Dispatcher> ToolTurn<'_, D> {
             invocation.definition.remote().map(|t| &t.source),
             Some(Source::Workflow { .. })
         );
-        let minimum = self
-            .dispatcher
+        let minimum = dispatcher
             .min_output_bytes()
             .or(local.then_some(128))
             .ok_or(CONTEXT_REJECTION)?;
@@ -361,6 +366,10 @@ impl<D: Dispatcher> ToolTurn<'_, D> {
         }
         Ok(())
     }
+}
+
+fn placeholder(call: &ToolRequest) -> MessageContentBlock {
+    ResultView::rejected(CONTEXT_REJECTION).into_response(&call.id)
 }
 
 fn tool_requests(assistant: &Message) -> impl Iterator<Item = &ToolRequest> {
@@ -1173,22 +1182,24 @@ impl AgentRun<'_> {
         &self,
         catalog: &Catalog,
         dispatcher: &D,
-        assistant: &Message,
+        request: context::Request<'_>,
+        budget: usize,
         seen: &mut HashSet<String>,
         child: &mut super::delegation::Child<'_>,
     ) -> Result<Message, RunError> {
+        let assistant = request.prefix.last().ok_or(RunError::Store)?;
         let mut response = Message::user();
-        for block in &assistant.content {
-            let MessageContentBlock::ToolRequest(call) = block else {
-                continue;
-            };
+        response
+            .content
+            .extend(tool_requests(assistant).map(placeholder));
+        for (index, call) in tool_requests(assistant).enumerate() {
             self.check_handover()?;
             if self.cancellation.is_cancelled() {
                 return Err(RunError::Cancelled);
             }
             let fresh = seen.insert(call.id.clone());
             if let Some(saved) = child.restore()? {
-                response.content.push(saved);
+                response.content[index] = saved;
                 continue;
             }
             child.check(self).await?;
@@ -1205,6 +1216,15 @@ impl AgentRun<'_> {
                 .map_or_else(|_| arguments(call), |v| v.input.clone());
             self.tool_started(id, Some(child.id), definition, args)
                 .await?;
+            let admitted = admitted.and_then(|mut invocation| {
+                let next = context::Request {
+                    current: std::slice::from_ref(&response),
+                    ..request
+                };
+                invocation.output_limit =
+                    ToolTurn::output_limit(dispatcher, &invocation, next, budget)?;
+                Ok(invocation)
+            });
             let result = match admitted {
                 Ok(invocation) if invocation.name == SEARCH => view(
                     self.search(
@@ -1231,7 +1251,7 @@ impl AgentRun<'_> {
             let tool = self.tool_outcome(id, &result.outcome, &result.model, &result.images)?;
             let block = result.into_response(&call.id);
             child.save(self, &block, Some(tool)).await?;
-            response.content.push(block);
+            response.content[index] = block;
         }
         Ok(response)
     }

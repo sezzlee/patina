@@ -1,0 +1,51 @@
+dev	name	getInvoice	accounting.getInvoice
+dev	name	files.listComments	files.listComments
+dev	name	freeBusy	calendar.freeBusy
+holdout	name	query_logs	monitoring.query_logs
+holdout	name	list tables	databases.list_tables
+holdout	name	get sla	tickets.getSla
+dev	name	deal history	crm.deal_history
+dev	name	invoice pdf	accounting.invoicePdf
+dev	name	service status	monitoring.serviceStatus
+dev	short	file permissions	files.getPermissions
+holdout	short	table permissions	databases.getPermissions
+dev	short	ticket comments	tickets.listComments
+holdout	short	incident timeline	monitoring.getIncident
+holdout	short	meeting minutes	calendar.meeting_notes
+dev	short	account balance	accounting.accountBalance
+dev	short	contact email	crm.find_contacts
+dev	short	list open tickets	tickets.listTickets
+dev	short	file versions	files.file_history
+holdout	sentence	which invoices are overdue this week?	accounting.list_invoices
+dev	sentence	who is on call tonight	monitoring.on_call
+dev	sentence	how much space is left for files?	files.storage_usage
+dev	sentence	find me a free room for ten people	calendar.room_availability
+holdout	sentence	what is the billing address of this company	crm.get_account
+dev	sentence	show the last successful database backup	databases.backupStatus
+dev	sentence	what time is the next ticket response due	tickets.getSla
+dev	sentence	which customers have deals closing soon	crm.listDeals
+holdout	sentence	find a document by some words in its contents	files.findFiles
+dev	language	masraf onay durumu	accounting.expense_report
+holdout	language	arsiv belgeleri	files.archive_search
+holdout	language	randevu saati	calendar.find_appointment
+dev	language	steuerubersicht geschaftsjahr	accounting.tax_summary
+dev	language	letzte Prüfungen	monitoring.list_checks
+dev	language	offene Rechnungen	accounting.list_invoices
+dev	noise	inovice payment list	accounting.list_payments
+dev	noise	databse colums types	databases.describeTable
+holdout	noise	calender atendees RSVP	calendar.listAttendees
+dev	noise	lookup prospect by business name	crm.findLead
+dev	noise	latncy p95 endpoint	monitoring.latencyReport
+holdout	noise	reimbursements	accounting.expense_report
+dev	multi	find overdue invoices and check payments	accounting.list_invoices accounting.list_payments
+dev	multi	ticket attachment and private notes	tickets.get_attachment tickets.internal_notes
+holdout	multi	database slow sql and indexes	databases.slow_queries databases.listIndexes
+dev	multi	events and attendee availability	calendar.listEvents calendar.freeBusy
+dev	multi	active alerts and incident root cause	monitoring.listAlerts monitoring.getIncident
+holdout	multi	find contacts then read customer notes	crm.find_contacts crm.customer_notes
+dev	none	translate subtitles	-
+dev	none	book a flight to Berlin	-
+holdout	none	weather forecast	-
+dev	none	delete a database	-
+dev	none	send an email	-
+holdout	none	generate thumbnail	-

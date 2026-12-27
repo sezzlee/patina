@@ -10,7 +10,7 @@ from uuid import UUID
 
 import httpx
 
-from .contract import CATALOG, Calibration
+from .contract import CATALOG, Calibration, LiveComparison
 from .evidence import MISSING, ordered_rows, read_rows
 from .pressure import RECOVERY
 from .quotes import WEIGHTS
@@ -107,6 +107,15 @@ SOL_USAGE = {
 }
 
 
+# Same five Sol recordings, restricted to the ten trials with 2–5 tool calls.
+DISCOVERY_USAGE = {
+    "uncached_input": (5898, 12705, 17931),
+    "cached_input": (10606, 30690, 38344),
+    "output": (785, Decimal("1132.5"), 2164),
+    "cache_write": (0, 0, 0),
+}
+
+
 def comparison_plan(m, retries=Decimal(0)):
     if not retries.is_finite() or not 0 <= retries <= m.retries:
         raise ValueError("expected retries outside the manifest allowance")
@@ -143,15 +152,35 @@ def comparison_plan(m, retries=Decimal(0)):
         )
         if a.limits:
             lines.append(json.dumps({t: a.limits[t] for t in tasks}, sort_keys=True))
-    if m.suite == "quotation" and (f.provider, arm.model, arm.credential) == (
-        "openai",
-        "gpt-6.2-sol",
-        "subscription",
+    if m.suite == "discovery":
+        if (f.provider, arm.model, arm.credential) != (
+            "anthropic",
+            "claude-opus-5-6",
+            "subscription",
+        ):
+            raise ValueError(
+                "new model or credential requires a fresh discovery estimate"
+            )
+        lines.append(
+            "Proxy from 10 recorded Sol quotation trials with 2–5 tool calls. Measure actual usage with an Opus canary first."
+        )
+        lines.append(m.stop_rule)
+        for a in m.arms:
+            lines.append(
+                f"{a.label} · {a.worker.commit if a.worker else f.commit} · {a.worker.image if a.worker else f.worker_image}"
+            )
+    if m.suite == "discovery" or (
+        m.suite == "quotation"
+        and (f.provider, arm.model, arm.credential)
+        == ("openai", "gpt-6.2-sol", "subscription")
     ):
         lines.append(
-            "Sol baseline proxy for both arms, including pressure. Min / median / max tokens per attempt × estimated attempts. No spending cap."
+            "Min / median / max tokens per attempt × estimated attempts. No spending cap."
+            if m.suite == "discovery"
+            else "Sol baseline proxy for both arms, including pressure. Min / median / max tokens per attempt × estimated attempts. No spending cap."
         )
-        for metric, (low, mid, high) in SOL_USAGE.items():
+        usage = DISCOVERY_USAGE if m.suite == "discovery" else SOL_USAGE
+        for metric, (low, mid, high) in usage.items():
             lines.append(
                 f"{metric} {low:,} / {mid:,} / {high:,} · projected median {mid * attempts:,.0f} · with every retry {mid * n * (1 + m.retries):,.0f}"
             )
@@ -171,6 +200,19 @@ def comparison_plan(m, retries=Decimal(0)):
 
 
 def fixture_options(m, *, preview=False):
+    if m.suite == "discovery":
+        if preview:
+            return {}
+        token = os.getenv("PATINA_FIXTURE_TOKEN_DISCOVERY", "")
+        if not 32 <= len(token) <= 512 or not all("!" <= c <= "~" for c in token):
+            raise ValueError("set PATINA_FIXTURE_TOKEN_DISCOVERY to the fixture bearer")
+        gateway = {
+            "mode": "fenced-v1",
+            "token": token,
+            "productFence": 1,
+            "grantGeneration": 1,
+        }
+        return {c.id: {"toolGateway": gateway} for _, c, _ in m.trials()}
     if m.suite not in ("research", "recovery", "gateway") or (
         preview and m.suite == "gateway"
     ):
@@ -264,7 +306,8 @@ def preflight(m, arm, key_env):
         raise ValueError(
             "pin the deployed commit and child catalog entry before running"
         )
-    url = urlsplit(m.deployment)
+    deployment = m.endpoint(arm) if isinstance(m, LiveComparison) else m.deployment
+    url = urlsplit(deployment)
     if (
         not url.hostname
         or url.username
@@ -288,7 +331,7 @@ def preflight(m, arm, key_env):
     if not key:
         raise ValueError(f"set {key_env} to the application key")
     response = httpx.get(
-        m.deployment + "/v1/profiles",
+        deployment + "/v1/profiles",
         headers={
             "Authorization": f"Bearer {key}",
             "Patina-Tenant": "synthetic",
@@ -314,7 +357,9 @@ def preflight(m, arm, key_env):
         )
         and p["models"]["default"] == arm.model
         and p["capabilities"]["tools"]
-        and (m.suite == "decomposition" or p["capabilities"]["imageInput"])
+        and (
+            m.suite in ("decomposition", "discovery") or p["capabilities"]["imageInput"]
+        )
     ]
     if len(matching) != 1:
         raise ValueError(
@@ -336,6 +381,27 @@ def live_app(m):
 
 
 def comparison_apps(m, folder):
+    if m.suite == "discovery":
+        f = m.fingerprint
+        right = m.arms[1]
+        worker = right.worker
+        if (
+            f.commit == "0" * 40
+            or f.worker_image == "replace-with-deployed-image"
+            or (
+                worker
+                and (
+                    worker.commit in ("0" * 40, f.commit)
+                    or worker.image in ("replace-with-deployed-image", f.worker_image)
+                    or m.endpoint(right) in ("unset", m.deployment)
+                )
+            )
+        ):
+            raise ValueError(
+                "pin separate discovery API endpoints, worker commits and images"
+            )
+        if sha256(CATALOG.read_bytes()).hexdigest() != f.price_table:
+            raise ValueError("price table mismatch")
     if m.child and (
         m.fingerprint.commit == "0" * 40
         or m.fingerprint.worker_image == "replace-with-deployed-image"
@@ -363,6 +429,11 @@ def comparison_apps(m, folder):
             "policy_source": source,
             "condition": arm.condition,
         }
+        if arm.worker:
+            # Refuse a changed route on resume without storing another service URL.
+            records[arm.label]["endpoint_sha256"] = sha256(
+                m.endpoint(arm).encode()
+            ).hexdigest()
     left, right = records.values()
     if (
         left["profile"] != right["profile"]

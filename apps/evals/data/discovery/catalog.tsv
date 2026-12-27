@@ -1,0 +1,60 @@
+accounting	getInvoice	Read one invoice by number, including its balance and settlement currency.
+accounting	list_invoices	List invoices by date, customer, or payment state. Includes overdue and disputed bills.
+accounting	invoicePdf	Download the signed invoice as a PDF.
+accounting	list_payments	Payments received for an invoice, excluding refunds.
+accounting	refundStatus	Look up refund amount and processing state.
+accounting	expense_report	Çalışanın masraf dökümü ve onay durumu.
+accounting	ledgerEntries	Find general ledger postings by account and period.
+accounting	tax_summary	Steuerübersicht für das Geschäftsjahr.
+accounting	accountBalance	Current cash balance on a bank account.
+calendar	get_event	Fetch a calendar event and its organizer.
+calendar	listEvents	Upcoming events in a date range.
+calendar	room_availability	Find free meeting rooms by capacity and time.
+calendar	freeBusy	Availability windows for a group of attendees.
+calendar	meeting_notes	Read the shared minutes of a meeting.
+calendar	listAttendees	Invitees and RSVP status by event id.
+calendar	find_appointment	Randevu saatini ve yerini göster.
+calendar	getTimeZone	Time zone of the calendar owner.
+tickets	get_ticket	Read a support ticket by case number.
+tickets	listTickets	Search open and closed support tickets by owner, status and creation date.
+tickets	ticket_history	Audit trail of changes to a ticket including assignment and escalation.
+tickets	listComments	Public comments on a case.
+tickets	get_attachment	Download a ticket attachment.
+tickets	getSla	Next response deadline and time remaining before breach.
+tickets	queue_stats	Unassigned case counts per support queue.
+tickets	findIncident	Incident records linked to a customer complaint.
+tickets	internal_notes	Private notes on a support request.
+files	findFiles	Search file names and full text within a folder. Results include paths, owners and modification timestamps but exclude archived documents and deleted items.
+files	list_files	List direct children of a folder.
+files	readFile	Read the contents of a text file.
+files	file_history	Previous versions and revision dates.
+files	getPermissions	Sharing permissions for a file or folder.
+files	archive_search	Arşiv içindeki belgeleri başlığa göre ara.
+files	downloadPdf	Export a document as PDF.
+files	storage_usage	Used space and remaining quota.
+files	listComments	Review comments on a document.
+crm	getContact	Contact details by id.
+crm	find_contacts	Look up contacts by email address or phone.
+crm	listAccounts	Company accounts assigned to a representative.
+crm	get_account	Account details and billing address.
+crm	listDeals	Open deals and expected close dates.
+crm	deal_history	Changes to the sales stage of an opportunity.
+crm	customer_notes	Customer relationship notes from previous calls.
+crm	findLead	Search prospective buyers by company.
+monitoring	listAlerts	Active alerts by severity and service.
+monitoring	alert_history	Resolved alerts and acknowledgments.
+monitoring	getIncident	Incident timeline and root cause.
+monitoring	serviceStatus	Current health and uptime.
+monitoring	query_logs	Search application logs by text and time interval.
+monitoring	getMetric	Time series for a specified counter or gauge.
+monitoring	on_call	Current responder for an escalation policy.
+monitoring	latencyReport	Request latency percentiles for each endpoint over the specified period, including unsuccessful requests and timeouts, grouped by region.
+monitoring	list_checks	Alle Prüfungen mit dem letzten Ergebnis.
+databases	listDatabases	Databases visible to the current role.
+databases	list_tables	List tables in a schema.
+databases	describeTable	Column names, types, defaults and constraints.
+databases	query_rows	Execute a read only SQL query.
+databases	listIndexes	Index definitions and estimated size.
+databases	slow_queries	Long running SQL statements.
+databases	backupStatus	Latest snapshot time and backup verification result.
+databases	getPermissions	Role grants on a table.
