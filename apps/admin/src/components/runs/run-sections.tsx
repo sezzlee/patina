@@ -343,6 +343,8 @@ function TechnicalDetails({
   nowMs: number;
 }) {
   const [open, setOpen] = useState(false);
+  const work = run.ledger?.resources.work;
+  const limits = run.ledger?.effectiveResourceLimits;
   return (
     <Collapsible open={open} onOpenChange={setOpen}>
       <CollapsibleTrigger asChild>
@@ -430,10 +432,24 @@ function TechnicalDetails({
                 {run.ledger.resources.time.wallRemainingMs} ms{' '}
                 {run.ledger.resources.time.pausedForHuman && m.ledger_paused()}
               </Fact>
-              <Fact label={m.ledger_counts()}>
-                {run.ledger.resources.work.remainingModelAttempts} /{' '}
-                {run.ledger.resources.work.remainingModelTurns}
-              </Fact>
+              {isTerminalRunStatus(run.status) &&
+              (work?.usedModelAttempts !== undefined ||
+                work?.usedModelTurns !== undefined) ? (
+                <>
+                  <Fact label={m.ledger_attempts_used()}>
+                    {work.usedModelAttempts ?? '—'} /{' '}
+                    {limits?.maxModelAttempts ?? '—'}
+                  </Fact>
+                  <Fact label={m.ledger_turns_used()}>
+                    {work.usedModelTurns ?? '—'} /{' '}
+                    {limits?.maxModelTurns ?? '—'}
+                  </Fact>
+                </>
+              ) : (
+                <Fact label={m.ledger_counts()}>
+                  {work?.remainingModelAttempts} / {work?.remainingModelTurns}
+                </Fact>
+              )}
               <Fact label={m.ledger_slots()}>
                 {run.ledger.resources.work.activeSlots} /{' '}
                 {run.ledger.resources.work.availableParallelSlots}

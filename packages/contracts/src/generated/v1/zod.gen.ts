@@ -969,7 +969,9 @@ export const zResourceWork = z.object({
     remainingDepth: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
     remainingDescendants: z.int().optional(),
     remainingModelAttempts: z.int().optional(),
-    remainingModelTurns: z.int().optional()
+    remainingModelTurns: z.int().optional(),
+    usedModelAttempts: z.int().optional(),
+    usedModelTurns: z.int().optional()
 });
 
 export const zResumeExecutionReceipt = z.object({

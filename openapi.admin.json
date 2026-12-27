@@ -26345,6 +26345,16 @@
           "remainingModelTurns": {
             "type": "integer",
             "format": "int64"
+          },
+          "usedModelAttempts": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Authorized model calls, including retries. Only root totals include descendants."
+          },
+          "usedModelTurns": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Model turns charged or pending in the same scope. A rejected attempt releases its turn."
           }
         }
       },

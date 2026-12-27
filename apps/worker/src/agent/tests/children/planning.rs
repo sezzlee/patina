@@ -189,6 +189,9 @@ fn check_revisions(requests: &[RecordedRequest], provider: &str) -> TestResult {
     assert_eq!(result(&requests[1])?["revision"], 1);
     assert_eq!(result(&requests[2])?["revision"], 2);
     let resources = result(&requests[3])?;
+    let work = &resources["resources"]["work"];
+    assert!(work.get("usedModelAttempts").is_none());
+    assert!(work.get("usedModelTurns").is_none());
     assert_eq!(resources["planning"]["reserved"]["children"], 1);
     assert_eq!(resources["planning"]["available"]["amendments"], 5);
     Ok(())

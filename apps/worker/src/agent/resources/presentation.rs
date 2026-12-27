@@ -28,6 +28,8 @@ fn snapshot() -> ResourceSnapshot {
             available_parallel_slots: 0,
             model_attempts_mode: CounterMode::Limited,
             model_turns_mode: CounterMode::Limited,
+            used_model_attempts: Some(3),
+            used_model_turns: Some(2),
             remaining_model_attempts: Some(5),
             remaining_model_turns: Some(4),
         },

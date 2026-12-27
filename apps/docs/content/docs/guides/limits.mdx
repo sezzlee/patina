@@ -113,7 +113,11 @@ The operator sets both clocks, model attempts, model turns, `maxDepth` and `maxP
 
 Run and workflow submissions accept an optional positive, finite `resourceLimits.maxUsd`. The lowest ceiling set by the application, profile or request applies to the entire root. With no ceiling, only the monthly budget limits USD spend.
 
-Before each model dispatch and child start, Patina checks both budgets. Reaching either stops new work. Calls already sent settle normally and can take spend above the ceiling. Each dispatch counts as an attempt, including retries and summaries. A confirmed rejection before generation uses no turn.
+Before each model dispatch and child start, Patina checks both budgets. Reaching either stops new work. Calls already sent settle normally and can take spend above the ceiling.
+
+Read `resources.work` from `GET /v1/executions/{root_id}/resources`. `usedModelAttempts` counts each authorized model call, including transport retries with a new authorization, compaction and recovery calls, across the whole tree for the root or just the selected node for a non-root `nodeId`. Reusing an authorization or correcting an estimate adds nothing. `usedModelTurns` includes pending and settled calls. A confirmed rejection before generation releases the turn. Voiding an unsent authorization releases both units.
+
+On an open, limited root, used plus remaining equals the limit. With planning enabled, add the reservations in `progress.capacity` because `remainingModelAttempts` and `remainingModelTurns` exclude them. Both remaining amounts refer to the root even when you select a node. Closing the root returns unused capacity and preserves usage. The response includes known counts even without a limit and omits unknown counts.
 
 Read `resources.spend` from `GET /v1/executions/{root_id}/resources`. Select a node with `nodeId`. The `spend.updated` event includes `executionRootId`, `executionNodeId` and the same `spend` object. It shows `maxUsd`, `overshootUsd` and totals for `root` and `node`.
 

@@ -491,8 +491,11 @@ async fn worker_resources_show_effective_ancestor_limits_for_split_parents_and_c
     .await;
     let snapshot = result(&requests[2])?;
     assert!(snapshot.to_string().len() <= 4096);
-    assert_eq!(snapshot["resources"]["work"]["remainingChildren"], 0);
-    assert_eq!(snapshot["resources"]["work"]["remainingDescendants"], 1);
+    let work = &snapshot["resources"]["work"];
+    assert!(work.get("usedModelAttempts").is_none());
+    assert!(work.get("usedModelTurns").is_none());
+    assert_eq!(work["remainingChildren"], 0);
+    assert_eq!(work["remainingDescendants"], 1);
     assert_eq!(snapshot["counters"]["children"]["consumed"], 2);
     let child = f.claim().await?;
     let requests = play(
