@@ -434,7 +434,14 @@ impl Item<'_> {
                 .permissions
                 .rights
                 .iter()
-                .filter(|r| matches!(r, Right::Diagnose | Right::Gateway { write: false, .. }))
+                .filter(|r| {
+                    matches!(
+                        r,
+                        Right::Diagnose
+                            | Right::Gateway { write: false, .. }
+                            | Right::UserGateway { write: false, .. }
+                    )
+                })
                 .cloned()
                 .collect(),
             ..Permissions::default()

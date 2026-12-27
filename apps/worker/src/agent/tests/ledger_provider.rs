@@ -82,6 +82,7 @@ async fn fallback(limit: i64) -> TestResult {
         ApiKey::new("fixture"),
     )?;
     let agent = AgentRun {
+        gateways: &crate::gateway::Gateways::default(),
         pool: &f.pool,
         run: &claim,
         cancellation: CancellationToken::new(),

@@ -20,13 +20,14 @@ use crate::error::ApiError;
 const BUDGET: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Default)]
-pub(crate) struct GatewayDiscoveries(
-    Arc<Mutex<HashMap<ApplicationId, Arc<tokio::sync::Mutex<()>>>>>,
-);
+pub(crate) struct GatewayDiscoveries {
+    turns: Arc<Mutex<HashMap<ApplicationId, Arc<tokio::sync::Mutex<()>>>>>,
+    pub user_catalogs: Arc<patina_tools::mcp::user_catalog::CatalogCache>,
+}
 
 impl GatewayDiscoveries {
     fn turn(&self, app: ApplicationId) -> Arc<tokio::sync::Mutex<()>> {
-        self.0
+        self.turns
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .entry(app)
@@ -89,4 +90,24 @@ pub(crate) fn unavailable() -> ApiError {
         ErrorCode::Unavailable,
         "The application tool gateway is unavailable.",
     )
+}
+
+pub(crate) fn catalog_error(error: patina_tools::mcp::user_catalog::Refusal) -> ApiError {
+    use patina_tools::mcp::user_catalog::Refusal;
+    let code = match error {
+        Refusal::Disabled => ErrorCode::GatewayCatalogDisabled,
+        Refusal::MissingDigest => ErrorCode::GatewayCatalogDigestMissing,
+        Refusal::InvalidDigest => ErrorCode::GatewayCatalogDigestInvalid,
+        Refusal::Mismatch => ErrorCode::GatewayCatalogMismatch,
+        Refusal::ListingFailed => ErrorCode::GatewayCatalogListingFailed,
+        Refusal::LimitExceeded => ErrorCode::GatewayCatalogLimitExceeded,
+        Refusal::Unsupported => ErrorCode::GatewayCatalogUnsupported,
+    };
+    let status = match error {
+        Refusal::ListingFailed => StatusCode::SERVICE_UNAVAILABLE,
+        Refusal::Mismatch => StatusCode::CONFLICT,
+        _ => StatusCode::UNPROCESSABLE_ENTITY,
+    };
+    tracing::info!(?code, "gateway catalog refused");
+    ApiError::new(status, code, error.to_string())
 }

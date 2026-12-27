@@ -37,6 +37,11 @@ async fn admin_mcp_refuses_secrets_content_deletes_and_unlisted_operations_befor
     let router = router(&fixture);
     let id = fixture.app;
     for (method, path) in [
+        (
+            "GET",
+            format!("/applications/{id}/gateway/catalog").as_str(),
+        ),
+        ("PUT", &format!("/applications/{id}/gateway/catalog")),
         ("POST", "/applications"),
         ("POST", &format!("/applications/{id}/keys")),
         ("POST", &format!("/applications/{id}/catalog/{id}/rollback")),

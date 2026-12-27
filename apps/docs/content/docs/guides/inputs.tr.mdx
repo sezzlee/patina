@@ -31,7 +31,7 @@ if (
 | Kaynak               | Gönderilecek yanıt                                                                                                                                                                                              |
 | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `agent`              | `action: "answer"` ile aşağıdaki soru türüne uygun `value` değerini gönderin.                                                                                                                                   |
-| `gateway`            | Hedefi ve aracı gösterin. `action` değeri `approve` veya `decline` olmalıdır.                                                                                                                                   |
+| `gateway`            | Sabit araçlarda hedefi ve aracı gösterin. `applicationOnly` için [kullanıcıya özel onayı](/tr/docs/guides/gateway-catalogs) izleyin. `action` değeri `approve` veya `decline` olmalıdır.                        |
 | `external_mcp_write` | Aynı seçenekler geçerlidir. Yalnızca kullanıcı kalıcı izni açıkça isterse `approve_always` gönderin.                                                                                                            |
 | `mcp_elicitation`    | Sunucu içeriğine ve bağlantılarına güvenmeyin. Form için `accept` ile şemaya uygun `content` gönderin. URL için `accept` ile `content` alanını atlayın veya null gönderin. `decline` ve `cancel` da geçerlidir. |
 

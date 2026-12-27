@@ -1,3 +1,4 @@
+import catalogVectors from '../../../crates/contracts/tests/fixtures/gateway-catalog.json' with { type: 'json' };
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import {
@@ -7,6 +8,9 @@ import {
   zUpdateApplicationRequest,
 } from './admin.js';
 import {
+  encodeGatewayCatalog,
+  gatewayCatalogDigest,
+  zGatewayCatalogTool,
   zResourceLimits,
   zRunEvent,
   zRunMessageReceipt,
@@ -151,4 +155,12 @@ describe('generated Rust contracts', () => {
     });
     expect(provider).not.toHaveProperty('secret');
   });
+});
+
+it('matches the shared gateway catalog bytes and SHA-256 values', async () => {
+  for (const vector of catalogVectors) {
+    const tools = z.array(zGatewayCatalogTool).parse(vector.tools);
+    expect(encodeGatewayCatalog(tools)).toBe(vector.canonical);
+    await expect(gatewayCatalogDigest(tools)).resolves.toBe(vector.digest);
+  }
 });

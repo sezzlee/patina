@@ -24,6 +24,19 @@ const orders = Object.assign(Object.create(null), {
   "A-1002": { orderId: "A-1002", status: "preparing", total: "89.50 TRY", items: 1 },
 });
 
+const discovery = process.env.PATINA_DISCOVERY_FIXTURE;
+const record = {
+  name: "records.get",
+  description: "Read one record.",
+  inputSchema: { type: "object", additionalProperties: false },
+};
+const identity = { sourceId: "records", connectionId: "one", authorizationRevision: "v1", effect: "read" };
+const digest = "a173d2b3614eac5baa3d9d7c8170b6be80aaa179a286a95368e80f32692bc4b2";
+const wrappers = ["find_records", "invoke_record"].map((name) => ({
+  name, description: "Record directory", annotations: { readOnlyHint: true },
+  inputSchema: { type: "object", properties: { name: { type: "string" } }, required: ["name"] },
+}));
+
 const tools = [
   {
     name: "lookup_order",
@@ -159,6 +172,18 @@ function cancelOrder(meta, arguments_, bodyHash) {
   return outcome;
 }
 
+// Each direct fixture has one bearer. Bind it on the first authenticated listing.
+let binding;
+function authorized(scope, registration, listing = false) {
+  if (scope?.tenantId !== "synthetic" || scope.actorId !== "tester" ||
+      typeof scope.applicationId !== "string" || !scope.applicationId ||
+      typeof scope.sessionId !== "string" || !scope.sessionId ||
+      !Number.isSafeInteger(registration) || registration < 1) return false;
+  const current = { applicationId: scope.applicationId, sessionId: scope.sessionId, registration };
+  if (listing) binding ??= current;
+  return isDeepStrictEqual(binding, current);
+}
+
 async function call(params, signature, jws, raw) {
   if (!signature || !same(signature, crypto.createHmac("sha256", TOKEN).update(DOMAIN).update(raw).digest("hex"))) {
     return { status: 401, reason: "signature" };
@@ -167,8 +192,22 @@ async function call(params, signature, jws, raw) {
   if (!meta?.applicationId || !meta.runId || !meta.tenantId || !meta.actorId || !meta.operationId) {
     return { status: 403, reason: "metadata" };
   }
+  if (discovery === "direct") {
+    if (!authorized(meta, meta.registrationGeneration) ||
+        params.name !== record.name || meta.catalogDigest !== digest || meta.definitionDigest !== digest ||
+        !Object.entries(identity).every(([key, value]) => meta[key] === value)) return { status: 403 };
+    if (!isDeepStrictEqual(params.arguments, {})) return { status: 400 };
+  }
   const grant = await liveGrant(meta);
   if (!grant.ok) return { status: 403, reason: grant.reason };
+  if (discovery) {
+    if (discovery === "wrapper") {
+      if (params.arguments.name !== record.name) return { status: 403 };
+      if (params.name === "find_records") return { result: { content: [{ type: "text", text: JSON.stringify(record) }] } };
+      if (params.name !== "invoke_record") return { status: 403 };
+    }
+    return { result: { content: [{ type: "text", text: "fixture-record-731" }] } };
+  }
   if (params.name === "cancel_order") {
     const bodyHash = crypto.createHash("sha256").update(raw).digest("hex");
     const verified = await verifyWrite(jws, meta, params.name, bodyHash).catch(() => false);
@@ -237,6 +276,15 @@ const server = http.createServer(async (req, res) => {
     case "ping":
       return ok({});
     case "tools/list":
+      if (discovery === "wrapper") return ok({ tools: wrappers });
+      if (discovery === "direct") {
+        const request = params?._meta?.["patina/gateway"];
+        if (!authorized(request?.scope, request?.scope?.registration, !request?.confirmOnly)) return reply(res, 403);
+        return ok({
+          tools: request.confirmOnly ? [] : [{ ...record, _meta: { "patina/gateway": identity } }],
+          _meta: { "patina/gateway": { catalogDigest: digest, confirmed: request.confirmOnly } },
+        });
+      }
       log({ method, tools: tools.length });
       return ok({ tools });
     case "tools/call": {
@@ -244,7 +292,8 @@ const server = http.createServer(async (req, res) => {
         status: 502,
         reason: "grant check failed",
       }));
-      log({ method, tool: tools.find((tool) => tool.name === params?.name)?.name, outcome: outcome.reason ?? (outcome.result.isError ? "tool error" : "ok") });
+      if (discovery) log({ method, outcome: outcome.result ? "ok" : "failed" });
+      else log({ method, tool: tools.find((tool) => tool.name === params?.name)?.name, outcome: outcome.reason ?? (outcome.result.isError ? "tool error" : "ok") });
       return outcome.result ? ok(outcome.result) : reply(res, outcome.status);
     }
     default:
@@ -252,4 +301,4 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, () => log({ listening: PORT }));
+server.listen(PORT, () => log({ listening: server.address().port }));

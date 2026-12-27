@@ -9,7 +9,7 @@ use patina_store::ledger::{
 
 pub(super) enum Started {
     Replay(Box<Turn>),
-    Stream(Receipt, MessageStream),
+    Stream(Receipt, MessageStream, bool),
 }
 
 pub(super) fn exhausted(dimension: Dimension) -> RunError {
@@ -74,7 +74,12 @@ impl AgentRun<'_> {
         }
     }
 
-    async fn retry(&self, prior: Receipt, input: Request<'_>) -> Result<Receipt, RunError> {
+    async fn retry(
+        &self,
+        prior: Receipt,
+        input: Request<'_>,
+        pages: Option<(&[super::Message], &[super::Message])>,
+    ) -> Result<Receipt, RunError> {
         finish(self.pool, prior, Observation::Rejected).await?;
         self.await_model_admission().await?;
         let Checkpoint::Pending(decision) =
@@ -82,6 +87,17 @@ impl AgentRun<'_> {
         else {
             return Err(RunError::FenceLost);
         };
+        // The adapter will resend the same bytes. Do not authorize it if the
+        // live projection has changed since the original send.
+        if let Some((stored, sent)) = pages
+            && Box::pin(self.disclose(stored, input.delegation.is_some()))
+                .await?
+                .0
+                .as_ref()
+                != sent
+        {
+            return Err(crate::gateway::contract_changed());
+        }
         self.permission(&decision).await
     }
 
@@ -93,15 +109,13 @@ impl AgentRun<'_> {
     ) -> Result<Started, RunError> {
         let (config, name) = prepare(source, request);
         let bytes = snapshot(name, &config, request)?;
+        let subscription = matches!(source, ModelSource::Subscription(_));
         let input = Request {
             generation: request.generation,
             delegation,
             // The grant names the family. The checkpoint above binds its exact
             // provider-resolved variant, including the requested effort.
-            model: if name == "antigravity"
-                && matches!(source, ModelSource::Subscription(_))
-                && delegation.is_none()
-            {
+            model: if name == "antigravity" && subscription && delegation.is_none() {
                 patina_store::profiles::effective_model(
                     &self.run.settings,
                     self.run.model.as_deref(),
@@ -110,7 +124,7 @@ impl AgentRun<'_> {
             } else {
                 &config.model_name
             },
-            subscription: matches!(source, ModelSource::Subscription(_)),
+            subscription,
             checkpoint: &bytes,
             context_remaining: request
                 .context_remaining
@@ -142,6 +156,14 @@ impl AgentRun<'_> {
                 ),
                 ModelSource::ApiKey(_) => None,
             };
+            let (messages, disclosed) =
+                Box::pin(self.disclose(request.messages, delegation.is_some())).await?;
+            let pages = matches!(messages, std::borrow::Cow::Owned(_))
+                .then_some((request.messages, messages.as_ref()));
+            let request = &ModelRequest {
+                messages: &messages,
+                ..*request
+            };
             let first = self.permission(&decision).await?;
             let send = async {
                 tokio::select! {
@@ -158,13 +180,15 @@ impl AgentRun<'_> {
             };
             let (guarded, prefix) = Box::pin(patina_providers::prefix::observe(
                 first.operator_call().previous_prefix_bytes,
-                patina_providers::fallback::guard(send, first, |prior| self.retry(prior, input)),
+                patina_providers::fallback::guard(send, first, |prior| {
+                    self.retry(prior, input, pages)
+                }),
             ))
             .await;
             let (receipt, result) = guarded?;
             save_prefix(self.pool, receipt.operator_call(), prefix).await?;
             if let Some(Ok(stream)) = result {
-                return Ok(Started::Stream(receipt, stream));
+                return Ok(Started::Stream(receipt, stream, disclosed));
             }
             let error = result.and_then(Result::err);
             finish_error(self.pool, receipt, name, error.as_ref()).await?;
@@ -179,7 +203,9 @@ impl AgentRun<'_> {
                 rejected = live;
                 continue;
             }
-            return Err(self.provider_error(error, name, &config.model_name).await);
+            return Err(self
+                .provider_error(error, name, &config.model_name, disclosed)
+                .await);
         }
     }
 }

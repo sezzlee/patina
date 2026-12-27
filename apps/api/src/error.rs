@@ -182,6 +182,16 @@ impl IntoResponse for ApiError {
 
 impl From<patina_store::StoreError> for ApiError {
     fn from(error: patina_store::StoreError) -> Self {
+        if matches!(
+            error,
+            patina_store::StoreError::GatewayConfirmationUnavailable
+        ) {
+            return Self::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                ErrorCode::Unavailable,
+                "Gateway access could not be confirmed. Retry the input request.",
+            );
+        }
         // StoreError's own text is fixed; its sources may carry SQL values, so they stay out.
         tracing::error!(error = %error, "store operation failed");
         Self::internal()

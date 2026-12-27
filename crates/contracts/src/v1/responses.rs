@@ -7,6 +7,22 @@ use crate::{ProfileId, RunId, RunStatus, SessionId};
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
+    /// Per-user gateway admission is disabled or the registration is static.
+    GatewayCatalogDisabled,
+    /// Open gateway executions must finish before switching catalog modes.
+    GatewayCatalogDrainRequired,
+    /// The per-user registration requires toolGateway.catalogDigest.
+    GatewayCatalogDigestMissing,
+    /// The supplied digest is not 64 lowercase hexadecimal digits.
+    GatewayCatalogDigestInvalid,
+    /// The listing, confirmation or registration changed before admission.
+    GatewayCatalogMismatch,
+    /// Discovery or confirmation failed, or a definition was invalid.
+    GatewayCatalogListingFailed,
+    /// Discovery exceeded a page, tool, byte or time budget.
+    GatewayCatalogLimitExceeded,
+    /// Workflows cannot use per-user gateway catalogs.
+    GatewayCatalogUnsupported,
     CatalogArchived,
     CatalogVersionConflict,
     InvalidRequest,

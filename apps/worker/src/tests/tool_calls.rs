@@ -14,6 +14,7 @@ use crate::{
 use super::*;
 
 mod recovery;
+pub(crate) mod user_catalog;
 
 pub(super) const ECHO_TOKEN: &str = "fixture-gateway-write-token";
 
@@ -30,18 +31,8 @@ pub(super) async fn gateway_with_reply(
     gateway_script(calls, write_reply, None, None).await
 }
 
-pub(super) async fn gateway_script(
-    calls: Arc<std::sync::atomic::AtomicUsize>,
-    write_reply: &'static str,
-    gate: Option<Arc<(Notify, Notify)>>,
-    result_override: Option<Value>,
-) -> TestResult<super::subscription::Server> {
-    use super::subscription::{Server, response};
-    use hyper::StatusCode;
-    use std::{
-        net::{IpAddr, UdpSocket},
-        sync::atomic::Ordering,
-    };
+async fn gateway_listener() -> TestResult<tokio::net::TcpListener> {
+    use std::net::{IpAddr, UdpSocket};
 
     let ip: IpAddr = if let Ok(address) = env::var("TEST_GATEWAY_BIND_IP") {
         address.parse()?
@@ -54,7 +45,19 @@ pub(super) async fn gateway_script(
     if !patina_execution::network::private_unicast(ip) {
         return Err("set TEST_GATEWAY_BIND_IP to an assigned private address".into());
     }
-    let listener = tokio::net::TcpListener::bind((ip, 0)).await?;
+    Ok(tokio::net::TcpListener::bind((ip, 0)).await?)
+}
+
+pub(super) async fn gateway_script(
+    calls: Arc<std::sync::atomic::AtomicUsize>,
+    write_reply: &'static str,
+    gate: Option<Arc<(Notify, Notify)>>,
+    result_override: Option<Value>,
+) -> TestResult<super::subscription::Server> {
+    use super::subscription::{Server, response};
+    use hyper::StatusCode;
+    use std::sync::atomic::Ordering;
+    let listener = gateway_listener().await?;
     Ok(Server::serve(listener, move |request, body| {
         let gate = gate.clone();
         let result_override = result_override.clone();
@@ -898,6 +901,7 @@ struct RecordedPrompt {
 pub(super) struct ProviderScript {
     name: &'static str,
     steps: Mutex<VecDeque<Result<Message, ProviderError>>>,
+    stream_errors: bool,
     input_tokens: Option<i64>,
     tools: Vec<Tool>,
     pub(super) responses: Mutex<Vec<Vec<(String, bool, String)>>>,
@@ -933,6 +937,7 @@ impl ProviderScript {
         Self {
             name: "openai",
             steps: Mutex::new(steps.into_iter().collect()),
+            stream_errors: false,
             input_tokens: Some(10),
             tools: catalog.provider_tools(),
             responses: Mutex::default(),
@@ -1008,7 +1013,11 @@ impl Provider for ProviderScript {
             .lock()
             .unwrap()
             .pop_front()
-            .expect("unexpected model step")?;
+            .expect("unexpected model step");
+        let next = match next {
+            Err(error) if self.stream_errors => return Ok(Box::pin(stream::iter([Err(error)]))),
+            result => result?,
+        };
         let usage = self.input_tokens.map(|input| {
             ProviderUsage::new(
                 "test".to_owned(),

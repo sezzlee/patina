@@ -138,6 +138,9 @@ mod tests {
             "GET",
             "/applications/{application_id}/executions/{root_id}/plans/{plan_id}/publications/{receipt_id}",
         ),
+        // Exact matchers can contain tool names. Keep both policy routes panel-only.
+        ("GET", "/applications/{application_id}/gateway/catalog"),
+        ("PUT", "/applications/{application_id}/gateway/catalog"),
         ("PATCH", "/applications/{application_id}/gateway"),
         ("POST", "/applications/{application_id}/gateway/discover"),
         ("GET", "/applications/{application_id}/gateway/tools"),

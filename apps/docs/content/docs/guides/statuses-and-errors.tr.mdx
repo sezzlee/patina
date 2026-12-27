@@ -23,7 +23,7 @@ Uygulamalar `limit` durumunda yalnızca `usd` veya `model_calls` için [run’ı
 
 Bekleme nedeni `member` ise [etkin takım üyelerinde](/tr/docs/guides/teams), `workflow` ise [workflow çağrılarında](/tr/docs/guides/inputs) bekleyen girdileri kontrol edin. Soruyu soran run üzerinden yanıtlayın. `mcp_task` veya `box` için aynı run’ı izleyin.
 
-MCP kullanan bir run'da `tool.requested` olayındaki `search_tools`, worker'ın izinli araçları kendi kataloğunda aradığını gösterir. Bu arama MCP sunucusuna istek göndermez. Uzak çağrıda olay `call_tool` yerine `mcp_` ile başlayan asıl araç adını taşır. Sonucu `toolCallId` ile eşleştirin.
+`tool.requested` olayındaki `search_tools`, worker'ın izinli araçları yerel olarak aradığını gösterir. [Kullanıcıya özel kataloglarda](/tr/docs/guides/gateway-catalogs) worker önce gateway'den erişimi doğrular. Uzak çağrıda olay `mcp_` ile başlayan çözümlenmiş adı taşır. Kullanıcıya özel araçlarda bu ad `mcp_user_` ile başlar ve asıl adı içermez. Sonucu `toolCallId` ile eşleştirin.
 
 Sorgudaki tek bir sözcüğün araç adında, sunucu adında veya açıklamada geçmesi eşleşme için yeterlidir. Önce adı tam eşleşen araçlar (`sunucu.araç` biçimi dahil), ardından en iyi eşleşenler sıralanır. Az geçen ve araç adında bulunan sözcükler daha çok etkiler. Eşleşme yoksa sonuçta izinli araç adlarından bir örnek liste yer alabilir. Adlar sunucuya göre gruplanır, şemalar gösterilmez. Boş sorgu kataloğu sayfa sayfa listeler.
 

@@ -147,7 +147,7 @@ pub struct PolicyInputs {
 }
 
 impl PolicyInputs {
-    fn allows_tool(&self, name: &str, ceiling: &Value) -> bool {
+    pub(super) fn allows_tool(&self, name: &str, ceiling: &Value) -> bool {
         super::allows_tool(
             name,
             ceiling,
@@ -167,7 +167,7 @@ impl PolicyInputs {
     }
 }
 
-const INPUTS: &str = "
+pub(super) const INPUTS: &str = "
     SELECT CASE WHEN s.gateway_target IS NOT NULL THEN jsonb_build_object('mode','allowlist','tools',jsonb_build_array(s.gateway_target#>>'{contract,name}'))
  ELSE p.settings #> '{toolPolicy,gateway}' END AS profile_gateway,s.agent_body#>'{tools,gateway}' AS agent_gateway,
            s.execution_policy #> '{tools,gateway}' AS run_gateway,
@@ -188,7 +188,10 @@ pub async fn inputs(pool: &PgPool, run: RunFence) -> Result<PolicyInputs, StoreE
         .await?)
 }
 
-async fn sync_server(tx: &mut PgConnection, app: ApplicationId) -> Result<bool, StoreError> {
+pub(super) async fn sync_server(
+    tx: &mut PgConnection,
+    app: ApplicationId,
+) -> Result<bool, StoreError> {
     let generation: Option<i64> = query_scalar(
         "SELECT gateway_registration_generation FROM application
          WHERE id = $1 AND tool_gateway_url IS NOT NULL FOR SHARE",
@@ -308,7 +311,7 @@ pub(crate) async fn discovery_required(
     Ok(query_scalar(
         "SELECT EXISTS (SELECT FROM application a LEFT JOIN mcp_server_policy s ON s.application_id = a.id
            WHERE a.id = $1 AND a.tool_gateway_url IS NOT NULL
-             AND (s.application_id IS NULL OR (s.enabled
+             AND (s.application_id IS NULL OR (s.user_catalog_rules IS NULL AND s.enabled
                AND (s.registration_generation <> a.gateway_registration_generation OR s.discovery_state <> 'succeeded'))))",
     )
     .bind(app.0)
@@ -328,7 +331,7 @@ pub async fn pending_discovery(
         "SELECT s.registration_generation AS registration, s.discovery_revision AS revision,
                 a.tool_gateway_name AS name, a.tool_gateway_url AS url
          FROM mcp_server_policy s JOIN application a ON a.id = s.application_id
-         WHERE s.application_id = $1 AND s.enabled AND s.discovery_state <> 'succeeded'",
+         WHERE s.application_id = $1 AND s.user_catalog_rules IS NULL AND s.enabled AND s.discovery_state <> 'succeeded'",
     )
     .bind(app.0)
     .fetch_optional(&mut *tx)
@@ -351,7 +354,7 @@ pub async fn record_discovery(
     let enabled: Option<bool> = query_scalar(
         "SELECT enable_new_tools FROM mcp_server_policy
          WHERE application_id = $1 AND registration_generation = $2 AND discovery_revision = $3
-           AND enabled AND discovery_state IN ('pending', 'failed')",
+           AND user_catalog_rules IS NULL AND enabled AND discovery_state IN ('pending', 'failed')",
     )
     .bind(app.0)
     .bind(registration)
@@ -438,7 +441,7 @@ pub async fn pin<S: std::hash::BuildHasher>(
         .await?;
     let ceiling: Option<Value> = query_scalar(
         "SELECT CASE WHEN enabled THEN tool_ceiling ELSE $3 END
-         FROM mcp_server_policy WHERE application_id = $1 AND registration_generation = $2",
+         FROM mcp_server_policy WHERE application_id = $1 AND registration_generation = $2 AND user_catalog_rules IS NULL",
     )
     .bind(app.0)
     .bind(registration)
@@ -572,7 +575,7 @@ async fn enabled(
          JOIN run r ON (r.application_id,r.id)=(c.application_id,c.run_id)
          CROSS JOIN LATERAL jsonb_array_elements(c.catalog) p(tool)
          WHERE s.application_id = $1 AND c.run_id = $2 AND s.registration_generation = $3
-           AND ($4::text IS NULL OR t.original_name = $4) AND s.enabled AND t.enabled AND t.present
+           AND ($4::text IS NULL OR t.original_name = $4) AND s.user_catalog_rules IS NULL AND r.user_catalog_digest IS NULL AND s.enabled AND t.enabled AND t.present
            AND COALESCE(t.effect_override,
                         CASE WHEN t.definition -> 'readOnly' = 'true' THEN 'read' ELSE 'write' END) = p.tool ->> 'effect'
            AND p.tool ->> 'originalName' = t.original_name AND ($5::text IS NULL OR p.tool ->> 'effect' = $5)

@@ -190,6 +190,7 @@ async fn ready(tx: &mut PgConnection, app: ApplicationId, run: RunId) -> Result<
 #[derive(FromRow)]
 struct Row {
     asking_run: Uuid,
+    application_only: bool,
     origin: Option<sqlx::types::Json<ChildInputOrigin>>,
     fence: i32,
     tool_call_id: Uuid,
@@ -212,7 +213,8 @@ async fn scoped(
     lock: bool,
 ) -> Result<Option<Row>, StoreError> {
     let sql = format!(
-        "SELECT route.asking_run, route.origin, r.fence, i.tool_call_id, i.source, i.kind, i.state, i.created_at, i.expires_at,
+        "SELECT route.asking_run, route.origin,
+                r.user_catalog_digest IS NOT NULL AND i.source='gateway' AS application_only, r.fence, i.tool_call_id, i.source, i.kind, i.state, i.created_at, i.expires_at,
                 i.sealed_request, i.sealed_answer, i.receipt,
                 r.status = 'waiting_mcp_task' AND r.cancel_requested_at IS NULL
                 AND r.wait_generation IS NOT NULL AND r.wait_generation = i.wait_generation
@@ -262,6 +264,8 @@ pub async fn detail(
         .map(|sealed| open(fence, input, "answer", &sealed))
         .transpose()?;
     Ok(Some(RunInputDetail {
+        application_only: row.application_only.then_some(true),
+        catalog_approval: None,
         origin: row.origin.map(|origin| origin.0),
         input_id: input,
         run_id: run,
@@ -278,6 +282,68 @@ pub async fn detail(
             .receipt
             .map(|value| public_receipt(value, run))
             .transpose()?,
+    }))
+}
+
+/// Operator reads stop at `detail()`. Never attach private fields there, even
+/// when the caller derived the correct actor from an operator run record.
+pub async fn application_detail(
+    pool: &PgPool,
+    scope: ActorScope<'_>,
+    run: RunId,
+    input: Uuid,
+) -> Result<Option<RunInputDetail>, StoreError> {
+    let Some(mut detail) = detail(pool, scope, run, input).await? else {
+        return Ok(None);
+    };
+    if detail.application_only == Some(true)
+        && detail.state == patina_contracts::v1::InputState::Open
+    {
+        detail.catalog_approval = Box::pin(catalog_approval(pool, scope, run, input)).await?;
+    }
+    Ok(Some(detail))
+}
+
+async fn catalog_approval(
+    pool: &PgPool,
+    scope: ActorScope<'_>,
+    run: RunId,
+    input: Uuid,
+) -> Result<Option<patina_contracts::v1::CatalogApproval>, StoreError> {
+    let Some(confirmed) = crate::gateway::confirm_approval(pool, scope, run, input).await? else {
+        return Ok(None);
+    };
+    let mut tx = pool.begin().await?;
+    let Some((row, _)) = locked_input(&mut tx, scope, run, input).await? else {
+        return Ok(None);
+    };
+    let fence = RunFence {
+        application_id: scope.application_id,
+        run_id: run,
+        fence: row.fence,
+    };
+    if !row.live || row.asking_run != run.0 || row.state != "open" || !row.application_only {
+        return Ok(None);
+    }
+    let Some(writes::CheckedInput {
+        tool: Some(bound),
+        hash,
+        sealed: Some(sealed),
+    }) = writes::input_open(&mut tx, fence, input, true, Some(confirmed)).await?
+    else {
+        return Ok(None);
+    };
+    let value: Value = open(fence, input, "catalog", &sealed)?;
+    if Sha256::digest(serde_json::to_vec(&value)?).as_slice() != hash {
+        return Err(StoreError::LedgerInvariant);
+    }
+    Ok(Some(patina_contracts::v1::CatalogApproval {
+        tool: bound.tool.name,
+        source_id: bound.tool.source_id,
+        connection_id: bound.tool.connection_id,
+        authorization_revision: bound.tool.authorization_revision,
+        definition_digest: bound.digest,
+        arguments: serde_json::from_value(value)?,
     }))
 }
 
@@ -440,6 +506,37 @@ async fn locked_input(
     Ok(Some((row, ledger)))
 }
 
+async fn input_allowed(
+    tx: &mut PgConnection,
+    fence: RunFence,
+    input: Uuid,
+    request: &InputRequest,
+    answer: &Answer,
+    confirmed: Option<i32>,
+) -> Result<bool, StoreError> {
+    if matches!(request, InputRequest::Agent { .. }) {
+        return Ok(true);
+    }
+    if !writes::forwards_tool_approvals(tx, fence).await? {
+        return Ok(false);
+    }
+    match request {
+        InputRequest::ExternalMcpWrite { .. } => {
+            external_writes::input_open(tx, fence, input).await
+        }
+        InputRequest::Gateway { .. } => Ok(writes::input_open(
+            tx,
+            fence,
+            input,
+            matches!(answer, Answer::Approve),
+            confirmed,
+        )
+        .await?
+        .is_some()),
+        _ => Ok(true),
+    }
+}
+
 pub async fn answer(
     pool: &PgPool,
     scope: ActorScope<'_>,
@@ -447,6 +544,11 @@ pub async fn answer(
     input: Uuid,
     answer: &Answer,
 ) -> Result<Decided, StoreError> {
+    let confirmed = if matches!(answer, Answer::Approve) {
+        Box::pin(crate::gateway::confirm_approval(pool, scope, owner, input)).await
+    } else {
+        Ok(None)
+    };
     let mut tx = pool.begin().await?;
     let Some((row, ledger)) = locked_input(&mut tx, scope, owner, input).await? else {
         return Ok(Decided::NotFound);
@@ -474,16 +576,11 @@ pub async fn answer(
     if !valid(&request, answer) {
         return Ok(Decided::Invalid);
     }
-    if !matches!(request, InputRequest::Agent { .. })
-        && (!writes::forwards_tool_approvals(&mut tx, fence).await?
-            || !match request {
-                InputRequest::ExternalMcpWrite { .. } => {
-                    external_writes::input_open(&mut tx, fence, input).await?
-                }
-                InputRequest::Gateway { .. } => writes::input_open(&mut tx, fence, input).await?,
-                _ => true,
-            })
-    {
+    let expired =
+        row.application_only && expire_due(&mut tx, scope.application_id, run, Some(input)).await?;
+    let revoked =
+        !expired && !input_allowed(&mut tx, fence, input, &request, answer, confirmed?).await?;
+    if revoked {
         query(
             "UPDATE run_input
              SET state = 'closed', resolution = 'revoked'
@@ -496,6 +593,8 @@ pub async fn answer(
         .bind(input)
         .execute(&mut *tx)
         .await?;
+    }
+    if revoked || expired {
         ready(&mut tx, scope.application_id, run).await?;
         if let Some(guard) = ledger
             && !guard.sync_wait(&mut tx, run, None).await?
@@ -663,13 +762,28 @@ enum ContinuationV1 {
     },
 }
 
-pub(crate) async fn prepare(
+pub(crate) async fn store_catalog_arguments(
     tx: &mut PgConnection,
     run: RunFence,
-    call: Uuid,
-    wait: &InputWait,
-) -> Result<bool, StoreError> {
-    let continuation = match wait {
+    id: Uuid,
+    value: &Value,
+    arguments: &[u8; 32],
+) -> Result<(), StoreError> {
+    let text = serde_json::to_string(value)?;
+    if !value.is_object() || Sha256::digest(text.as_bytes()).as_slice() != arguments {
+        return Err(StoreError::LedgerInvariant);
+    }
+    let sealed = key()?.seal(
+        &text,
+        aad(run.application_id, run.run_id, id, "catalog").as_bytes(),
+    )?;
+    query("INSERT INTO gateway_approval_arguments (application_id,run_id,input_id,sealed_arguments) VALUES($1,$2,$3,$4)")
+                    .bind(run.application_id.0).bind(run.run_id.0).bind(id).bind(sealed).execute(tx).await?;
+    Ok(())
+}
+
+fn continuation(wait: &InputWait) -> ContinuationV1 {
+    match wait {
         InputWait::Questions(_) => ContinuationV1::Questions,
         InputWait::Write { .. } => ContinuationV1::Write,
         InputWait::Elicitation {
@@ -687,7 +801,16 @@ pub(crate) async fn prepare(
             state: asked.state.clone(),
             operation: *operation,
         },
-    };
+    }
+}
+
+pub(crate) async fn prepare(
+    tx: &mut PgConnection,
+    run: RunFence,
+    call: Uuid,
+    wait: &InputWait,
+) -> Result<bool, StoreError> {
+    let continuation = continuation(wait);
     if !pause(tx, run, Some(&serde_json::to_string(&continuation)?)).await? {
         return Ok(false);
     }
@@ -716,6 +839,7 @@ pub(crate) async fn prepare(
             server,
             name,
             arguments,
+            catalog_arguments,
             summary,
         } => {
             let pending = if let Some((server_id, definition)) = server {
@@ -742,6 +866,7 @@ pub(crate) async fn prepare(
                         arguments_sha256: *arguments,
                     },
                     summary,
+                    catalog_arguments.as_ref(),
                 )
                 .await?
             };
@@ -887,6 +1012,25 @@ pub(crate) async fn consume(
     Ok(Some((first.tool_call_id, operation, result)))
 }
 
+async fn expire_due(
+    tx: &mut PgConnection,
+    app: ApplicationId,
+    run: RunId,
+    input: Option<Uuid>,
+) -> Result<bool, StoreError> {
+    let changed = query(
+        "UPDATE run_input SET state='expired',resolution='expired'
+         WHERE (application_id,run_id)=($1,$2) AND ($3::uuid IS NULL OR id=$3)
+           AND state='open' AND expires_at<=clock_timestamp()",
+    )
+    .bind(app.0)
+    .bind(run.0)
+    .bind(input)
+    .execute(tx)
+    .await?;
+    Ok(changed.rows_affected() > 0)
+}
+
 pub async fn expire(pool: &PgPool, app: Option<ApplicationId>) -> Result<(), StoreError> {
     let due:Vec<(Uuid,Uuid)>=query_as("SELECT DISTINCT r.application_id,r.id FROM run_input i JOIN run r
          ON (r.application_id,r.id,r.wait_generation)=(i.application_id,i.run_id,i.wait_generation)
@@ -908,10 +1052,7 @@ pub async fn expire(pool: &PgPool, app: Option<ApplicationId>) -> Result<(), Sto
             .bind(id)
             .execute(&mut *tx)
             .await?;
-        let changed=query("UPDATE run_input SET state='expired',resolution='expired'
-             WHERE (application_id,run_id)=($1,$2) AND state='open' AND expires_at<=clock_timestamp()")
-            .bind(app).bind(id).execute(&mut *tx).await?;
-        if changed.rows_affected() > 0 {
+        if expire_due(&mut tx, ApplicationId(app), RunId(id), None).await? {
             ready(&mut tx, ApplicationId(app), RunId(id)).await?;
             if guard.sync_wait(&mut tx, RunId(id), None).await? {
                 tx.commit().await?;

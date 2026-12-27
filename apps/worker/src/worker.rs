@@ -1073,6 +1073,7 @@ impl Worker {
         let box_mutation = BoxMutation::default();
         let (result, stop) = {
             let execution = execute(AgentRun {
+                gateways: &self.gateways,
                 tool_cancel_grace: self.timing.abort_grace / 2,
                 pool: &self.pool,
                 run,

@@ -118,5 +118,23 @@
       ]
     },
     "value": "f55cea58401685a90588f1b98d6dd9d42318f9ecb6780a75ba5f689d50ab56c3"
+  },
+  {
+    "profileId": "sample",
+    "profileRevision": 1,
+    "request": {
+      "input": {
+        "kind": "text",
+        "text": "hello"
+      },
+      "toolGateway": {
+        "mode": "fenced-v1",
+        "token": "longfakevalue012345",
+        "productFence": 1,
+        "grantGeneration": 1,
+        "catalogDigest": "5bb6e3a57193cd2ebbc5fb78999f5075536332616274719ae4ea8c99c670ad8d"
+      }
+    },
+    "value": "340cbabc938b8758792f6beb97f334c843a1273ec74fec4314c65aab69bcb1fa"
   }
 ]

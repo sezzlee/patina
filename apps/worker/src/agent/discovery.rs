@@ -1,12 +1,12 @@
 use std::collections::{HashMap, HashSet};
 
-use oi_kit_provider_types::conversation::message::ToolRequest;
+use oi_kit_provider_types::conversation::message::{Message, MessageContentBlock, ToolRequest};
 use patina_store::gateway::{catalog, external};
 use patina_tools::{
     Catalog, Definition, DispatchOutcome, ToolOutput,
     mcp::discovery::{self, Source, Target},
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::{AgentRun, RunError};
 use crate::gateway::external::{connection, permits};
@@ -64,7 +64,134 @@ pub(super) fn workflow_definition(
     .ok()
 }
 
+const PRIVATE_PAGE: &str = "patina/gateway/page/v1:";
+
+fn deferred_page(text: String, private: &HashSet<&str>) -> Result<String, &'static str> {
+    if private.is_empty() {
+        return Ok(text);
+    }
+    let mut page: Value = serde_json::from_str(&text).map_err(|_| UNAVAILABLE)?;
+    let mut changed = false;
+    for entry in page["tools"].as_array_mut().ok_or(UNAVAILABLE)? {
+        if let Some(reference) = entry["ref"].as_str().filter(|r| private.contains(r)) {
+            *entry = json!({"gatewayRef":reference});
+            changed = true;
+        }
+    }
+    if !changed {
+        return Ok(text);
+    }
+    // Preserve the context reservation even though replay stores references only.
+    let mut stored = format!("{PRIVATE_PAGE}{page}");
+    let padding = text.len().checked_sub(stored.len()).ok_or(UNAVAILABLE)?;
+    stored.extend(std::iter::repeat_n(' ', padding));
+    Ok(stored)
+}
+
 impl AgentRun<'_> {
+    async fn confirmed_tools(
+        &self,
+    ) -> Result<Vec<patina_store::gateway::user_catalog::BoundTool>, RunError> {
+        let run = self.run.fence;
+        let Some(grant) = patina_store::gateway::live_gateway(self.pool, run).await? else {
+            return Ok(Vec::new());
+        };
+        if grant.catalog.is_none() {
+            return Ok(Vec::new());
+        }
+        let inputs = catalog::inputs(self.pool, run).await?;
+        let seconds =
+            u64::try_from(inputs.timeout_seconds).map_err(|_| crate::gateway::unavailable())?;
+        self.gateways
+            .confirmed_tools(
+                self.pool,
+                run,
+                &grant,
+                self.deadline,
+                std::time::Duration::from_secs(seconds),
+            )
+            .await
+    }
+
+    // Checkpoints, waits and session history keep the same opaque page. Only
+    // the outbound copy may contain the definitions still visible to this run.
+    pub(super) async fn disclose<'a>(
+        &self,
+        messages: &'a [Message],
+        delegate: bool,
+    ) -> Result<(std::borrow::Cow<'a, [Message]>, bool), RunError> {
+        let mut searches = HashSet::new();
+        let mut outgoing = std::borrow::Cow::Borrowed(messages);
+        let mut visible = None;
+        let mut disclosed = false;
+        for (i, message) in messages.iter().enumerate() {
+            for (j, block) in message.content.iter().enumerate() {
+                if let Some(request) = block.as_tool_request().filter(|r| is_search(r)) {
+                    searches.insert(&request.id);
+                }
+                let Some(response) = block.as_tool_response().filter(|r| searches.remove(&r.id))
+                else {
+                    continue;
+                };
+                let Some(text) = response
+                    .tool_result
+                    .as_ref()
+                    .ok()
+                    .and_then(|r| r.content.first())
+                    .and_then(|c| c.as_text())
+                    .and_then(|t| t.text.strip_prefix(PRIVATE_PAGE))
+                else {
+                    continue;
+                };
+                if visible.is_none() {
+                    let entries = self
+                        .confirmed_tools()
+                        .await?
+                        .into_iter()
+                        .filter(|t| {
+                            !delegate || t.tool.effect == patina_contracts::v1::GatewayEffect::Read
+                        })
+                        .map(|t| (t.reference, t.tool))
+                        .collect::<HashMap<_, _>>();
+                    visible = Some(entries);
+                }
+                let tools = visible.as_ref().ok_or(RunError::Store)?;
+                let mut page: Value = serde_json::from_str(text).map_err(|_| RunError::Store)?;
+                let entries = page["tools"].as_array_mut().ok_or(RunError::Store)?;
+                let original_len = entries.len();
+                entries.retain_mut(|entry| {
+                    let Some(reference) = entry["gatewayRef"].as_str() else { return true };
+                    let Some(tool) = tools.get(reference) else { return false };
+                    let description = if tool.description.trim().is_empty() {
+                        "Application gateway tool"
+                    } else {
+                        &tool.description
+                    };
+                    disclosed = true;
+                    *entry = json!({
+                        "server": tool.source_id, "name": tool.name, "ref": reference,
+                        "description": description, "inputSchema": tool.input_schema, "effect": tool.effect
+                    });
+                    true
+                });
+                if entries.len() != original_len {
+                    page["next_cursor"] = Value::Null;
+                }
+                let MessageContentBlock::ToolResponse(target) =
+                    &mut outgoing.to_mut()[i].content[j]
+                else {
+                    return Err(RunError::Store);
+                };
+                target
+                    .tool_result
+                    .as_mut()
+                    .map_err(|_| RunError::Store)?
+                    .content[0] = rmcp::model::ContentBlock::text(page.to_string());
+            }
+        }
+        Ok((outgoing, disclosed))
+    }
+
     fn workflow_caller_session(&self) -> Option<uuid::Uuid> {
         (!self.run.is_standalone()).then_some(self.run.session_id.0)
     }
@@ -110,13 +237,25 @@ impl AgentRun<'_> {
             .deferred()
             .filter(|(_, target)| reference.is_none_or(|key| key == target.reference))
             .collect();
-        let gateway = if let Some(registration) =
+        let gateway = if candidates
+            .iter()
+            .any(|(_, t)| matches!(t.source, Source::UserGateway { .. }))
+        {
+            self.confirmed_tools()
+                .await?
+                .into_iter()
+                .map(|t| t.reference)
+                .collect()
+        } else if let Some(registration) =
             candidates
                 .iter()
                 .find_map(|(_, target)| match target.source {
                     Source::Gateway { registration, .. } => Some(registration),
-                    Source::Workflow { .. } | Source::External { .. } => None,
-                }) {
+                    Source::Workflow { .. }
+                    | Source::External { .. }
+                    | Source::UserGateway { .. } => None,
+                })
+        {
             catalog::eligible(self.pool, run, registration).await?
         } else {
             HashSet::default()
@@ -125,7 +264,9 @@ impl AgentRun<'_> {
             .iter()
             .find_map(|(_, target)| match target.source {
                 Source::External { id, .. } => Some(id),
-                Source::Workflow { .. } | Source::Gateway { .. } => None,
+                Source::Workflow { .. } | Source::Gateway { .. } | Source::UserGateway { .. } => {
+                    None
+                }
             });
         let servers = if let Some(id) = external_id {
             let only = (candidates.len() == 1).then_some(id);
@@ -143,6 +284,7 @@ impl AgentRun<'_> {
                 Source::Workflow { caller_session, .. } => {
                     *caller_session == self.workflow_caller_session()
                 }
+                Source::UserGateway { .. } => gateway.contains(&target.reference),
                 Source::Gateway { .. } => gateway.contains(&target.original),
                 Source::External {
                     id,
@@ -210,12 +352,19 @@ impl AgentRun<'_> {
                 None,
             ));
         };
+        let private = eligible
+            .iter()
+            .filter(|(_, t)| matches!(t.source, Source::UserGateway { .. }))
+            .map(|(_, t)| t.reference.as_str())
+            .collect();
         let unavailable = dispatcher.unavailable_servers();
         let available = eligible.into_iter().filter(|(_, target)| {
             !matches!(target.source, Source::External { .. })
                 || !unavailable.contains_key(&target.server)
         });
-        match discovery::search(available, input, limit, &unavailable) {
+        match discovery::search(available, input, limit, &unavailable)
+            .and_then(|text| deferred_page(text, &private))
+        {
             Ok(text) => DispatchOutcome::Succeeded(ToolOutput::text(text, None)),
             Err(reason) => DispatchOutcome::RejectedWithMessage(reason.into()),
         }
@@ -228,6 +377,20 @@ mod tests {
     use patina_contracts::ApplicationId;
     use serde_json::json;
     use uuid::Uuid;
+
+    #[test]
+    fn user_catalog_mixed_page_preserves_the_byte_budget_and_replays() {
+        let text = json!({"tools":[{"ref":"a","description":"private".repeat(15)},
+            {"ref":"b","description":"İstanbul 東京"}]})
+        .to_string();
+        let budget = text.len();
+        let stored = super::deferred_page(text, &["a"].into()).unwrap();
+        assert_eq!(stored.len(), budget);
+        let replay: serde_json::Value =
+            serde_json::from_str(stored.strip_prefix(super::PRIVATE_PAGE).unwrap()).unwrap();
+        assert_eq!(replay["tools"][0], json!({"gatewayRef":"a"}));
+        assert_eq!(replay["tools"][1]["description"], "İstanbul 東京");
+    }
 
     #[test]
     fn sibling_steps_get_distinct_references_even_for_identical_pins() {

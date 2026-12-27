@@ -3,6 +3,7 @@ import { m } from '@/paraglide/messages';
 
 const titles: Partial<Record<ApiErrorCode, () => string>> = {
   conflict: m.rejection_conflict,
+  gateway_catalog_drain_required: m.gateway_drain_required,
   invalid_request: m.rejection_invalid,
   not_found: m.shell_missing,
 };

@@ -14,6 +14,8 @@ mod events;
 mod evidence;
 pub use evidence::*;
 mod files;
+mod gateway_catalog;
+pub use gateway_catalog::*;
 mod requests;
 mod responses;
 mod skills;

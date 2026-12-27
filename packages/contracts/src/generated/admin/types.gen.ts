@@ -482,6 +482,17 @@ export type CapacityUsage = {
     maxConcurrent: number | null;
 };
 
+export type CatalogApproval = {
+    arguments: {
+        [key: string]: unknown;
+    };
+    authorizationRevision: string;
+    connectionId: string;
+    definitionDigest: string;
+    sourceId: string;
+    tool: string;
+};
+
 export type CatalogDefinition = {
     definition: AgentDefinition;
     kind: 'agent';
@@ -504,6 +515,8 @@ export type CatalogEntry = {
     name: string;
 };
 
+export type CatalogFleet = 'ready' | 'noWorkers' | 'incompatible' | 'draining';
+
 export type CatalogIssue = {
     code: ErrorCode;
     message: string;
@@ -517,6 +530,19 @@ export type CatalogKind = 'agent' | 'workflow';
 
 export type CatalogMatch = 'exact' | 'mapped' | 'none';
 
+export type CatalogMatcher = {
+    exact: string;
+} | {
+    prefix: string;
+};
+
+export type CatalogPolicy = {
+    mode: 'static';
+} | {
+    mode: 'perUser';
+    rules: CatalogRules;
+};
+
 export type CatalogRollbackReceipt = {
     approvedDefinitionDigest: string;
     id: string;
@@ -527,6 +553,15 @@ export type CatalogRollbackReceipt = {
 export type CatalogRollbackResult = {
     receipt: CatalogRollbackReceipt;
     version: CatalogVersion;
+};
+
+export type CatalogRules = {
+    deny?: Array<CatalogMatcher> | undefined;
+    maxBytes?: number | null | undefined;
+    maxDiscoveryMs?: number | null | undefined;
+    maxTools?: number | null | undefined;
+    read?: Array<CatalogMatcher> | undefined;
+    write?: Array<CatalogMatcher> | undefined;
 };
 
 export type CatalogValidation = {
@@ -791,7 +826,7 @@ export type DroppedSessionFile = {
 
 export type Effect = 'read' | 'write';
 
-export type ErrorCode = 'catalog_archived' | 'catalog_version_conflict' | 'invalid_request' | 'unauthenticated' | 'forbidden' | 'authority_exceeded' | 'call_cycle' | 'call_depth_exceeded' | 'allocation_exceeded' | 'plan_limit_exceeded' | 'execution_stopped' | 'not_found' | 'conflict' | 'owned_by_plugin' | 'cursor_expired' | 'idempotency_conflict' | 'session_busy' | 'unsupported_capability' | 'capacity_exceeded' | 'quota_exceeded' | 'application_budget_exhausted' | 'internal' | 'unavailable';
+export type ErrorCode = 'gateway_catalog_disabled' | 'gateway_catalog_drain_required' | 'gateway_catalog_digest_missing' | 'gateway_catalog_digest_invalid' | 'gateway_catalog_mismatch' | 'gateway_catalog_listing_failed' | 'gateway_catalog_limit_exceeded' | 'gateway_catalog_unsupported' | 'catalog_archived' | 'catalog_version_conflict' | 'invalid_request' | 'unauthenticated' | 'forbidden' | 'authority_exceeded' | 'call_cycle' | 'call_depth_exceeded' | 'allocation_exceeded' | 'plan_limit_exceeded' | 'execution_stopped' | 'not_found' | 'conflict' | 'owned_by_plugin' | 'cursor_expired' | 'idempotency_conflict' | 'session_busy' | 'unsupported_capability' | 'capacity_exceeded' | 'quota_exceeded' | 'application_budget_exhausted' | 'internal' | 'unavailable';
 
 export type ErrorResponse = {
     code: ErrorCode;
@@ -956,6 +991,19 @@ export type FailureCode = 'resource_exhausted' | 'execution_stopped' | 'image_ur
 export type FileGuidance = 'instruction' | 'neutral' | 'none';
 
 export type Finality = 'interim' | 'final';
+
+export type GatewayCatalogSettings = {
+    fleet: CatalogFleet;
+    policy: CatalogPolicy;
+    recentAttention: number;
+    recentFailed: number;
+    /**
+     * Per-user runs among the latest 100 retained runs for the application.
+     */
+    recentRuns: number;
+    recentWaiting: number;
+    revision: string;
+};
 
 export type GatewayEffect = 'read' | 'write';
 
@@ -2169,6 +2217,15 @@ export type RunId = string;
 export type RunInputDetail = {
     answer?: AnswerRunInputRequest | null | undefined;
     answerSource?: AnswerSource | undefined;
+    /**
+     * Only the owning application can approve a per-user gateway write.
+     */
+    applicationOnly?: boolean | undefined;
+    /**
+     * Available only to the owning application for an open, confirmed write.
+     * Withhold approval if applicationOnly is true and this field is absent.
+     */
+    catalogApproval?: CatalogApproval | undefined;
     createdAt: string;
     expiresAt: string;
     inputId: string;
@@ -2553,6 +2610,11 @@ export type UpdateApplicationRequest = {
     retention?: ApplicationRetention | undefined;
     rootDefaults?: RootDefaults | undefined;
     toolGateway?: ToolGateway | null | undefined;
+};
+
+export type UpdateCatalogPolicy = {
+    expectedRevision: string;
+    policy: CatalogPolicy;
 };
 
 export type UpdatePluginRequest = {
@@ -3897,6 +3959,104 @@ export type UpdateApplicationGatewayResponses = {
 };
 
 export type UpdateApplicationGatewayResponse = UpdateApplicationGatewayResponses[keyof UpdateApplicationGatewayResponses];
+
+export type GetGatewayCatalogSettingsData = {
+    body?: never | undefined;
+    path: {
+        application_id: ApplicationId;
+    };
+    query?: never | undefined;
+    url: '/admin/v1/applications/{application_id}/gateway/catalog';
+};
+
+export type GetGatewayCatalogSettingsErrors = {
+    /**
+     * Invalid parameters or request.
+     */
+    400: ErrorResponse;
+    /**
+     * The bearer credential is missing or invalid.
+     */
+    401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
+     * The application was not found.
+     */
+    404: ErrorResponse;
+    /**
+     * Internal error.
+     */
+    500: ErrorResponse;
+};
+
+export type GetGatewayCatalogSettingsError = GetGatewayCatalogSettingsErrors[keyof GetGatewayCatalogSettingsErrors];
+
+export type GetGatewayCatalogSettingsResponses = {
+    /**
+     * Catalog policy, fleet readiness and recent run counts.
+     */
+    200: GatewayCatalogSettings;
+};
+
+export type GetGatewayCatalogSettingsResponse = GetGatewayCatalogSettingsResponses[keyof GetGatewayCatalogSettingsResponses];
+
+export type UpdateGatewayCatalogSettingsData = {
+    body: UpdateCatalogPolicy;
+    path: {
+        application_id: ApplicationId;
+    };
+    query?: never | undefined;
+    url: '/admin/v1/applications/{application_id}/gateway/catalog';
+};
+
+export type UpdateGatewayCatalogSettingsErrors = {
+    /**
+     * Invalid parameters or request.
+     */
+    400: ErrorResponse;
+    /**
+     * The bearer credential is missing or invalid.
+     */
+    401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
+     * The application was not found.
+     */
+    404: ErrorResponse;
+    /**
+     * The gateway configuration changed.
+     */
+    409: ErrorResponse;
+    /**
+     * Request body too large.
+     */
+    413: ErrorResponse;
+    /**
+     * Content type must be application/json.
+     */
+    415: ErrorResponse;
+    /**
+     * Internal error.
+     */
+    500: ErrorResponse;
+};
+
+export type UpdateGatewayCatalogSettingsError = UpdateGatewayCatalogSettingsErrors[keyof UpdateGatewayCatalogSettingsErrors];
+
+export type UpdateGatewayCatalogSettingsResponses = {
+    /**
+     * Updated catalog policy.
+     */
+    200: GatewayCatalogSettings;
+};
+
+export type UpdateGatewayCatalogSettingsResponse = UpdateGatewayCatalogSettingsResponses[keyof UpdateGatewayCatalogSettingsResponses];
 
 export type DiscoverApplicationGatewayData = {
     body?: never | undefined;

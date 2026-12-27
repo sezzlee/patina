@@ -32,8 +32,8 @@ pub(crate) mod mcp_oauth;
 pub(crate) mod mcp_servers;
 use super::Source;
 use gateway::{
-    discover as discover_gateway, get as get_gateway, list as list_gateway_tools,
-    patch as patch_gateway, patch_tool as patch_gateway_tool,
+    discover as discover_gateway, get as get_gateway, get_catalog, list as list_gateway_tools,
+    patch as patch_gateway, patch_tool as patch_gateway_tool, put_catalog,
 };
 use mcp_oauth::{
     add_return_uri as add_mcp_oauth_return_uri, configure as configure_mcp_oauth,
@@ -59,6 +59,8 @@ admin_routes! {
         put "/applications/{application_id}/profiles/{profile_id}" => allow_profile;
         delete "/applications/{application_id}/profiles/{profile_id}" => disallow_profile;
         post "/applications/{application_id}/profiles/{profile_id}/revoke" => disallow_profile;
+        get "/applications/{application_id}/gateway/catalog" => get_catalog;
+        put "/applications/{application_id}/gateway/catalog" => put_catalog;
         get "/applications/{application_id}/gateway" => get_gateway;
         patch "/applications/{application_id}/gateway" => patch_gateway;
         post "/applications/{application_id}/gateway/discover" => discover_gateway;

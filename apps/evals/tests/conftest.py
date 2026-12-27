@@ -22,6 +22,7 @@ class Gateway:
     url: str
     token: str
     log: Path
+    catalog_digest: str | None = None
 
     def writes(self):
         return [
@@ -56,6 +57,8 @@ class Scenario:
                 "productFence": 1,
                 "grantGeneration": 1,
             }
+            if self.gateway.catalog_digest:
+                options["toolGateway"]["catalogDigest"] = self.gateway.catalog_digest
         return self.api.submit(
             self.session, uuid4().hex, input={"kind": "text", "text": text}, **options
         )
@@ -64,17 +67,22 @@ class Scenario:
         return httpx.get(self.script, trust_env=False).raise_for_status().json()
 
 
-def start_gateway(request, tmp_path, app_key):
+def start_gateway(request, tmp_path, app_key, discovery=None):
     service = Gateway(
         f"http://{gateway_host()}:18082/mcp",
         secrets.token_hex(24),
         tmp_path / "gateway.log",
     )
+    if discovery == "direct":
+        service.catalog_digest = (
+            "a173d2b3614eac5baa3d9d7c8170b6be80aaa179a286a95368e80f32692bc4b2"
+        )
     with service.log.open("w") as log:
         process = subprocess.Popen(
             ["node", ROOT / "deploy/test-gateway/server.mjs"],
             env={
                 "PATH": os.environ["PATH"],
+                "PATINA_DISCOVERY_FIXTURE": discovery or "",
                 "PORT": "18082",
                 "ROUTER_API_URL": API,
                 "ROUTER_APP_KEY": app_key,
@@ -106,14 +114,16 @@ def fixture_worker():
 
 @pytest.fixture
 def scenario(request, tmp_path, fixture_worker):
-    def start(*turns, gateway=False, gateway_owns_writes=False, settings=None):
+    def start(
+        *turns, gateway=False, gateway_owns_writes=False, settings=None, discovery=None
+    ):
         def setup(key):
-            return start_gateway(request, tmp_path, key)
+            return start_gateway(request, tmp_path, key, discovery)
 
         name, secret, script, service, options = seed(
             turns,
             settings=settings,
-            gateway=setup if gateway else None,
+            gateway=setup if gateway or discovery else None,
             gateway_owns_writes=gateway_owns_writes,
         )
         api = Patina(API, secret, "synthetic", "tester")

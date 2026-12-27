@@ -11,6 +11,7 @@ openapi = ["dep:utoipa"]
 
 [dependencies]
 zeroize = { workspace = true, features = ["serde"] }
+hex.workspace = true
 base64.workspace = true
 chrono.workspace = true
 ryu-js.workspace = true

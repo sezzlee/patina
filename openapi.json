@@ -7395,7 +7395,7 @@
             }
           },
           "409": {
-            "description": "The idempotency key conflicts or the session is busy.",
+            "description": "The idempotency key conflicts, the session is busy or the gateway catalog changed (gateway_catalog_mismatch).",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -7431,7 +7431,7 @@
             }
           },
           "422": {
-            "description": "A requested model, limit or capability is unsupported.",
+            "description": "A requested model, limit or capability is unsupported. Per-user gateways can return gateway_catalog_disabled, gateway_catalog_digest_missing, gateway_catalog_digest_invalid or gateway_catalog_limit_exceeded.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -7491,7 +7491,7 @@
             }
           },
           "503": {
-            "description": "The policy requires compatible workers and resource limits, or the application tool gateway could not list its tools. No run was created.",
+            "description": "The policy requires compatible workers and resource limits, or the application tool gateway could not list its tools (gateway_catalog_listing_failed for per-user gateways). No run was created.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -10586,7 +10586,7 @@
             }
           },
           "422": {
-            "description": "Plan limit exceeded, unsupported definition or no registered gateway.",
+            "description": "Plan limit exceeded, unsupported definition or no registered gateway. Per-user gateways return gateway_catalog_unsupported.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -11799,6 +11799,42 @@
           }
         }
       },
+      "CatalogApproval": {
+        "type": "object",
+        "required": [
+          "tool",
+          "sourceId",
+          "connectionId",
+          "authorizationRevision",
+          "definitionDigest",
+          "arguments"
+        ],
+        "properties": {
+          "arguments": {
+            "type": "object",
+            "additionalProperties": {},
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "authorizationRevision": {
+            "type": "string"
+          },
+          "connectionId": {
+            "type": "string"
+          },
+          "definitionDigest": {
+            "type": "string"
+          },
+          "sourceId": {
+            "type": "string"
+          },
+          "tool": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "CatalogDefinition": {
         "oneOf": [
           {
@@ -12248,6 +12284,14 @@
       "ErrorCode": {
         "type": "string",
         "enum": [
+          "gateway_catalog_disabled",
+          "gateway_catalog_drain_required",
+          "gateway_catalog_digest_missing",
+          "gateway_catalog_digest_invalid",
+          "gateway_catalog_mismatch",
+          "gateway_catalog_listing_failed",
+          "gateway_catalog_limit_exceeded",
+          "gateway_catalog_unsupported",
           "catalog_archived",
           "catalog_version_conflict",
           "invalid_request",
@@ -13555,6 +13599,11 @@
         "type": "object",
         "required": ["mode", "token", "productFence", "grantGeneration"],
         "properties": {
+          "catalogDigest": {
+            "type": "string",
+            "description": "Lowercase SHA-256 of the gateway-catalog-v1 projection. Required for per-user\nregistrations, omitted for static gateways. Workflows reject this mode.",
+            "pattern": "^[a-f0-9]{64}$"
+          },
           "grantGeneration": {
             "type": "integer",
             "format": "int32",
@@ -13630,6 +13679,52 @@
       "GatewayApprovalKind": {
         "type": "string",
         "enum": ["gateway_tool"]
+      },
+      "GatewayCatalogTool": {
+        "type": "object",
+        "description": "Projected MCP definition. The application gateway supplies the source fields\nand effect in each tool's `_meta[\"patina/gateway\"]`. Names are unique across\nthe offer. Third-party annotations never establish a read.",
+        "required": [
+          "sourceId",
+          "connectionId",
+          "authorizationRevision",
+          "name",
+          "inputSchema"
+        ],
+        "properties": {
+          "authorizationRevision": {
+            "type": "string"
+          },
+          "connectionId": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "effect": {
+            "$ref": "#/components/schemas/GatewayEffect"
+          },
+          "inputSchema": {
+            "type": "object",
+            "additionalProperties": {},
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "name": {
+            "type": "string"
+          },
+          "outputSchema": {
+            "type": "object",
+            "additionalProperties": {},
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "sourceId": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
       },
       "GatewayEffect": {
         "type": "string",
@@ -17776,6 +17871,14 @@
           },
           "answerSource": {
             "$ref": "#/components/schemas/AnswerSource"
+          },
+          "applicationOnly": {
+            "type": "boolean",
+            "description": "Only the owning application can approve a per-user gateway write."
+          },
+          "catalogApproval": {
+            "$ref": "#/components/schemas/CatalogApproval",
+            "description": "Available only to the owning application for an open, confirmed write.\nWithhold approval if applicationOnly is true and this field is absent."
           },
           "createdAt": {
             "type": "string"

@@ -10,6 +10,9 @@ use patina_contracts::ApplicationId;
 use patina_store::gateway::catalog::{
     self, PatchServer, PatchTool, ServerPolicy, ToolPolicies, ToolPolicy,
 };
+use patina_store::gateway::user_catalog::{
+    self, CatalogOutcome, GatewayCatalogSettings, UpdateCatalogPolicy,
+};
 use sqlx::PgPool;
 
 use crate::{error::ApiError, extract::ResourceId};
@@ -83,4 +86,41 @@ pub(super) async fn patch_tool(
             .await?
             .ok_or_else(missing)?,
     ))
+}
+
+pub(super) async fn get_catalog(
+    State(pool): State<PgPool>,
+    ResourceId(id): ResourceId,
+) -> Result<Json<GatewayCatalogSettings>, ApiError> {
+    settings(&pool, ApplicationId(id), None).await
+}
+
+pub(super) async fn put_catalog(
+    State(pool): State<PgPool>,
+    ResourceId(id): ResourceId,
+    body: Result<Json<UpdateCatalogPolicy>, JsonRejection>,
+) -> Result<Json<GatewayCatalogSettings>, ApiError> {
+    settings(&pool, ApplicationId(id), Some(body?.0)).await
+}
+
+async fn settings(
+    pool: &PgPool,
+    app: ApplicationId,
+    update: Option<UpdateCatalogPolicy>,
+) -> Result<Json<GatewayCatalogSettings>, ApiError> {
+    match user_catalog::settings(pool, app, update).await? {
+        CatalogOutcome::Found(value) => Ok(Json(value)),
+        CatalogOutcome::Missing => Err(missing()),
+        CatalogOutcome::Invalid => Err(ApiError::validation("policy.rules")),
+        CatalogOutcome::DrainRequired => Err(ApiError::new(
+            StatusCode::CONFLICT,
+            patina_contracts::v1::ErrorCode::GatewayCatalogDrainRequired,
+            "Drain open gateway executions before switching catalog modes.",
+        )),
+        CatalogOutcome::Conflict => Err(ApiError::new(
+            StatusCode::CONFLICT,
+            patina_contracts::v1::ErrorCode::Conflict,
+            "Gateway policy changed. Reload before saving.",
+        )),
+    }
 }

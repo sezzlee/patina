@@ -26,7 +26,10 @@ pub(crate) async fn get(
     no_store(
         async {
             let (run, input) = ids(&run, &input)?;
-            get_scoped(&pool, scope.as_store_scope(), run, input).await
+            run_inputs::application_detail(&pool, scope.as_store_scope(), run, input)
+                .await?
+                .map(Json)
+                .ok_or_else(not_found)
         }
         .await,
     )

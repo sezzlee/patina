@@ -26,6 +26,10 @@ pub enum Source {
         identity: Value,
         output: Value,
     },
+    UserGateway {
+        session: uuid::Uuid,
+        reference: String,
+    },
     Gateway {
         registration: i64,
         tenant: String,
@@ -56,21 +60,26 @@ impl DiscoveredTool {
         server: &str,
         original: &str,
     ) -> Result<Definition, CatalogError> {
-        let identity = (
-            application,
-            &source,
-            server,
-            original,
-            mutates,
-            self.sha256(),
-        );
-        let bytes = serde_json::to_vec(&identity).map_err(|_| CatalogError::Schema)?;
+        let reference = if let Source::UserGateway { reference, .. } = &source {
+            reference.clone()
+        } else {
+            let identity = (
+                application,
+                &source,
+                server,
+                original,
+                mutates,
+                self.sha256(),
+            );
+            let bytes = serde_json::to_vec(&identity).map_err(|_| CatalogError::Schema)?;
+            hex::encode(Sha256::digest(bytes))
+        };
         let mut definition = self.definition_with_effect(name, mutates)?;
         definition.remote = Some(Box::new(Target {
             source,
             server: server.into(),
             original: original.into(),
-            reference: hex::encode(Sha256::digest(bytes)),
+            reference,
         }));
         Ok(definition)
     }
@@ -293,7 +302,20 @@ fn ranked<'a>(
         .collect()
 }
 
+fn best_first(
+    (a, _, left): &(Rank, &Definition, &Target),
+    (b, _, right): &(Rank, &Definition, &Target),
+) -> std::cmp::Ordering {
+    b.exact
+        .cmp(&a.exact)
+        .then_with(|| b.score.total_cmp(&a.score))
+        .then_with(|| left.server.cmp(&right.server))
+        .then_with(|| left.original.cmp(&right.original))
+        .then_with(|| left.reference.cmp(&right.reference))
+}
+
 // Unavailable entries and their cursor take priority over the optional sample.
+// Stored pages keep the sample as text, so it never names a per-user tool.
 fn no_matches(mut page: Value, candidates: &[Candidate<'_>], budget: usize) -> String {
     let mut result = page.to_string();
     page["note"] = json!("No matches. An empty query browses.");
@@ -306,6 +328,7 @@ fn no_matches(mut page: Value, candidates: &[Candidate<'_>], budget: usize) -> S
     result = with_note;
     let mut names: Vec<_> = candidates
         .iter()
+        .filter(|(_, t)| !matches!(t.source, Source::UserGateway { .. }))
         .map(|(_, t)| (t.server.as_str(), t.original.as_str()))
         .collect();
     names.sort_unstable();
@@ -323,6 +346,23 @@ fn no_matches(mut page: Value, candidates: &[Candidate<'_>], budget: usize) -> S
     result
 }
 
+fn cursor_digest(eligible: &[Candidate<'_>]) -> Sha256 {
+    let mut digest = Sha256::new();
+    if let Some(session) = eligible.iter().find_map(|(_, t)| match t.source {
+        Source::UserGateway { session, .. } => Some(session),
+        _ => None,
+    }) {
+        // Bind even filtered queries to the whole visible set, never to denied tools.
+        let mut refs: Vec<_> = eligible.iter().map(|(_, t)| &t.reference).collect();
+        refs.sort_unstable();
+        digest.update(session.as_bytes());
+        for reference in refs {
+            digest.update(reference);
+        }
+    }
+    digest
+}
+
 pub fn search<'a>(
     eligible: impl Iterator<Item = (&'a Definition, &'a Target)>,
     input: &Value,
@@ -335,19 +375,14 @@ pub fn search<'a>(
     let limit = usize::try_from(input["limit"].as_u64().unwrap_or(5))
         .unwrap_or(5)
         .clamp(1, 20);
+    let eligible: Vec<_> = eligible.collect();
+    let mut digest = cursor_digest(&eligible);
     let candidates: Vec<_> = eligible
+        .into_iter()
         .filter(|(_, target)| server.is_none_or(|name| name == target.server))
         .collect();
     let mut matches = ranked(&query, spelling, &candidates);
-    matches.sort_unstable_by(|(a, _, left), (b, _, right)| {
-        b.exact
-            .cmp(&a.exact)
-            .then_with(|| b.score.total_cmp(&a.score))
-            .then_with(|| left.server.cmp(&right.server))
-            .then_with(|| left.original.cmp(&right.original))
-            .then_with(|| left.reference.cmp(&right.reference))
-    });
-    let mut digest = Sha256::new();
+    matches.sort_unstable_by(best_first);
     digest.update(json!([query, server]).to_string());
     for (_, _, target) in &matches {
         digest.update(&target.reference);
@@ -416,7 +451,11 @@ pub fn search<'a>(
                 return Err("Not enough context for discovery.");
             }
             entries.clear();
-            entry = json!({"server":target.server,"name":target.original,"error":"definition_too_large"});
+            entry = if matches!(target.source, Source::UserGateway { .. }) {
+                json!({"error":"definition_too_large"})
+            } else {
+                json!({"server":target.server,"name":target.original,"error":"definition_too_large"})
+            };
         }
     }
     if matches.is_empty() && !query.is_empty() {
@@ -460,6 +499,59 @@ mod tests {
             name,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn user_catalog_cursor_rejects_another_session_or_a_nonmatching_revocation() {
+        let page = |session: Uuid, extra: bool, input: Value| {
+            let mut tools = vec![];
+            for (index, name) in ["get_a", "get_b", "remove"]
+                .iter()
+                .take(if extra { 3 } else { 2 })
+                .enumerate()
+            {
+                let reference = format!("{index:064x}");
+                tools.push(
+                    DiscoveredTool {
+                        description: "sentinel".into(),
+                        input_schema: json!({"type":"object"}).as_object().unwrap().clone(),
+                        output_schema: None,
+                        read_only: true,
+                    }
+                    .deferred(
+                        format!("mcp_user_{index}"),
+                        false,
+                        ApplicationId(Uuid::nil()),
+                        Source::UserGateway { session, reference },
+                        "records",
+                        name,
+                    )
+                    .unwrap(),
+                );
+            }
+            let registry = Catalog::new(tools).unwrap();
+            search(registry.deferred(), &input, 4096, &BTreeMap::new())
+        };
+        let first = page(Uuid::nil(), true, json!({"query":"get","limit":1})).unwrap();
+        let receipt: Value = serde_json::from_str(&first).unwrap();
+        let cursor = receipt["next_cursor"].as_str().unwrap();
+        assert_eq!(cursor.len(), 66);
+        assert!(cursor.ends_with(":1") && !cursor.contains("sentinel"));
+        let next = json!({"query":"get","cursor":cursor});
+        assert!(
+            page(Uuid::nil(), true, next.clone())
+                .unwrap()
+                .contains("get_b")
+        );
+        assert!(page(Uuid::nil(), false, next.clone()).is_err());
+        assert!(page(Uuid::now_v7(), true, next).is_err());
+        let miss: Value =
+            serde_json::from_str(&page(Uuid::nil(), true, json!({"query":"absent"})).unwrap())
+                .unwrap();
+        assert_eq!(
+            miss,
+            json!({"tools":[],"next_cursor":null,"note":"No matches. An empty query browses."})
+        );
     }
 
     fn tool(server: &str, name: &str) -> Definition {

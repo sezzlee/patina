@@ -1,14 +1,17 @@
 use crate::{
     StoreError,
     execution::{BoxToolAccess, EffectiveSearchMode, EffectiveWebSearch},
-    gateway::PreparedGrant,
+    gateway::{
+        PreparedGrant,
+        user_catalog::{self, Registration},
+    },
     policy,
     provider_capacity::credential_lookup,
     sessions::ActorScope,
 };
 use patina_contracts::{
     SessionId,
-    v1::{DefinitionIdentity, McpServerSelection, RunToolOverrides},
+    v1::{DefinitionIdentity, RunToolOverrides},
 };
 use patina_runtime::authority::{
     Authority, Choice, Names, Native, Permissions, Restrictions, Right, Search, Subject,
@@ -413,6 +416,8 @@ pub(crate) enum RootAuthority {
     Resolved(Box<Authority>),
     Exceeded,
     GatewayDiscoveryRequired,
+    CatalogRequired(Box<user_catalog::Pending>),
+    CatalogRefused(patina_tools::mcp::user_catalog::Refusal),
 }
 
 pub(crate) async fn resolve_root(
@@ -420,7 +425,7 @@ pub(crate) async fn resolve_root(
     scope: ActorScope<'_>,
     run: &crate::runs::RunAdmission<'_>,
     gateway: Option<&PreparedGrant>,
-    external: &[McpServerSelection],
+    requested: crate::runs::RequestedTools<'_>,
 ) -> Result<RootAuthority, StoreError> {
     let Some(target) = Target::load(conn, scope, run.session_id).await? else {
         return Ok(RootAuthority::Exceeded);
@@ -432,14 +437,49 @@ pub(crate) async fn resolve_root(
     let app = scope.application_id.0;
     target.grant_planning(conn, app, &mut a).await?;
     if let Some(grant) = gateway {
-        if target.permits_gateway()
-            && crate::gateway::catalog::discovery_required(conn, scope.application_id).await?
-        {
-            return Ok(RootAuthority::GatewayDiscoveryRequired);
+        let submitted = requested.gateway.ok_or(StoreError::LedgerInvariant)?;
+        let digest = submitted.catalog_digest();
+        match user_catalog::registration(conn, scope, run, grant.registration, digest).await? {
+            Registration::Refused(reason) => return Ok(RootAuthority::CatalogRefused(reason)),
+            Registration::Dynamic(pending) => {
+                if !target.permits_gateway() {
+                    return Ok(RootAuthority::Exceeded);
+                }
+                let Some(listed) = requested.listed else {
+                    return Ok(RootAuthority::CatalogRequired(pending));
+                };
+                if let Err(reason) = listed.matches(&pending, submitted) {
+                    return Ok(RootAuthority::CatalogRefused(reason));
+                }
+                for (tool, ceiling) in listed.candidates() {
+                    if target.allows_gateway(&tool.name, ceiling)
+                        && (!tool.write || a.permissions.gateway_write_right().is_some())
+                    {
+                        a.permissions.rights.insert(Right::UserGateway {
+                            registration: grant.registration,
+                            write: tool.write,
+                            definition: tool.digest.clone(),
+                        });
+                    }
+                }
+            }
+            Registration::Static => {
+                if requested.listed.is_some() {
+                    return Ok(RootAuthority::Exceeded);
+                }
+                if target.permits_gateway()
+                    && crate::gateway::catalog::discovery_required(conn, scope.application_id)
+                        .await?
+                {
+                    return Ok(RootAuthority::GatewayDiscoveryRequired);
+                }
+                target.gateway(conn, app, grant, &mut a.permissions).await?;
+            }
         }
-        target.gateway(conn, app, grant, &mut a.permissions).await?;
+    } else if requested.listed.is_some() {
+        return Ok(RootAuthority::Exceeded);
     }
-    for selection in external {
+    for selection in requested.mcp_servers {
         let (policy,writes):(String,bool)=query_as("SELECT execution_server_digest(s,$3,$4),s.allow_writes FROM mcp_server s WHERE application_id=$1 AND id=$2 AND enabled")
             .bind(app).bind(selection.server_id).bind(selection.connection_id).bind(serde_json::to_value(&selection.tools)?).fetch_one(&mut *conn).await?;
         let write = writes
