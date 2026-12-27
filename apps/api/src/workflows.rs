@@ -50,13 +50,15 @@ pub(crate) async fn submit(
     let body: SubmitWorkflowRequest = decode(&mut request)?;
     let scope = scope.as_store_scope();
     let mut outcome = workflows::submit_workflow(&pool, scope, &key, &body, Utc::now()).await?;
-    if let (SubmitWorkflowOutcome::GatewayDiscoveryRequired, Some(grant)) =
-        (&outcome, &body.tool_gateway)
+    if let Some(grant) = &body.tool_gateway
+        && let SubmitWorkflowOutcome::CatalogRequired(pending) = outcome
     {
-        discoveries
-            .refresh(&pool, scope.application_id, grant)
-            .await?;
-        outcome = workflows::submit_workflow(&pool, scope, &key, &body, Utc::now()).await?;
+        let listed = pending
+            .list(&discoveries.user_catalogs, grant)
+            .await
+            .map_err(gateway_discovery::catalog_error)?;
+        outcome =
+            workflows::submit_listed(&pool, scope, &key, &body, Utc::now(), Some(&listed)).await?;
     }
     match outcome {
         SubmitWorkflowOutcome::Accepted(workflow) | SubmitWorkflowOutcome::Replayed(workflow) => {
@@ -77,10 +79,13 @@ pub(crate) async fn submit(
         SubmitWorkflowOutcome::GatewayUnavailable => Err(ApiError::unsupported(
             "The application has no tool gateway registered.",
         )),
-        SubmitWorkflowOutcome::UserCatalogUnsupported => Err(gateway_discovery::catalog_error(
-            patina_tools::mcp::user_catalog::Refusal::Unsupported,
-        )),
-        SubmitWorkflowOutcome::GatewayDiscoveryRequired => Err(gateway_discovery::unavailable()),
+        SubmitWorkflowOutcome::CatalogRefused(reason) => {
+            Err(gateway_discovery::catalog_error(reason))
+        }
+        SubmitWorkflowOutcome::CatalogRequired(_) => Err(gateway_discovery::unavailable()),
+        SubmitWorkflowOutcome::ContractMismatch(path) => Err(ApiError::unsupported(format!(
+            "Gateway contract mismatch at {path}."
+        ))),
         SubmitWorkflowOutcome::LedgerUnavailable => Err(ApiError::new(
             StatusCode::SERVICE_UNAVAILABLE,
             ErrorCode::Unavailable,

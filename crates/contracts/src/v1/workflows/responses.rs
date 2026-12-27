@@ -191,6 +191,9 @@ pub struct WorkflowInvocation {
     #[cfg_attr(feature = "openapi", schema(required = true))]
     pub run_id: Option<RunId>,
     pub pending_inputs: Vec<crate::v1::PendingInput>,
+    /// Named gateway tools unavailable to this agent at admission.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unavailable_tools: Vec<crate::v1::UnavailableTool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub wait_reason: Option<crate::v1::WaitReason>,
@@ -543,6 +546,8 @@ pub enum WorkflowTarget {
         profile: crate::v1::ProfileBinding,
     },
     Tool {
+        #[cfg_attr(feature = "openapi", schema(rename = "sourceId"))]
+        source_id: String,
         name: String,
         effect: crate::v1::GatewayEffect,
         #[cfg_attr(feature = "openapi", schema(rename = "schemaDigest"))]

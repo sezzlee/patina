@@ -56,7 +56,7 @@ macro_rules! grant_query { ($suffix:literal)=>{concat!("
       AND a.gateway_registration_generation = r.gateway_registration_generation
       AND r.gateway_claim_binding = jsonb_build_object('name', a.tool_gateway_name, 'url', a.tool_gateway_url)
       AND r.gateway_version = 1 AND r.gateway_fenced_token IS NOT NULL
-      AND (r.user_catalog_digest IS NULL OR EXISTS (
+      AND ((r.workflow_id IS NULL AND r.user_catalog_digest IS NULL) OR EXISTS (
           SELECT FROM mcp_server_policy p
           WHERE (p.application_id,p.registration_generation)=(c.application_id,c.registration_generation)
             AND p.enabled AND p.user_catalog_rules IS NOT NULL))
@@ -66,7 +66,9 @@ const LIVE_GRANT: &str = grant_query!(
 );
 const ROTATABLE_GRANT: &str = grant_query!(
     "AND ((r.status='running' AND t.ended_at IS NULL AND t.worker_id=r.lease_owner AND r.lease_expires_at>clock_timestamp())
-       OR (r.status='waiting_mcp_task' AND r.user_catalog_digest IS NOT NULL AND r.workflow_id IS NULL))"
+       OR (r.status='waiting_mcp_task' AND r.user_catalog_digest IS NOT NULL AND (r.workflow_id IS NULL OR EXISTS (
+           SELECT FROM run_input i WHERE (i.application_id,i.run_id,i.wait_generation)=(r.application_id,r.id,r.wait_generation)
+           AND i.source='gateway' AND i.state='open' AND i.expires_at>clock_timestamp()))))"
 );
 async fn waiting_grant(
     tx: &mut PgConnection,
@@ -219,20 +221,24 @@ pub(crate) async fn workflow_grant(
     app: ApplicationId,
     workflow: WorkflowId,
 ) -> Result<Option<PreparedGrant>, StoreError> {
-    let grant = query_as::<_, (i64, i32, i32, String, Vec<u8>)>(
+    let grant = query_as::<_, (i64, i32, i32, String, Vec<u8>,String)>(
         "SELECT w.gateway_registration_generation, w.gateway_product_fence, w.gateway_grant_generation,
-                w.gateway_fenced_token, w.gateway_token_digest
+                w.gateway_fenced_token, w.gateway_token_digest,c.digest
          FROM workflow w JOIN application a ON a.id = w.application_id
+         JOIN mcp_server_policy p ON (p.application_id,p.registration_generation)=(w.application_id,w.gateway_registration_generation)
+         JOIN workflow_gateway_catalog_pin c ON (c.application_id,c.workflow_id)=(w.application_id,w.id)
          WHERE w.application_id = $1 AND w.id = $2 AND w.rust_owned AND w.status = 'running'
            AND w.cancel_requested_at IS NULL AND w.gateway_fenced_token IS NOT NULL
            AND a.tool_gateway_url IS NOT NULL AND a.gateway_registration_generation = w.gateway_registration_generation
-         FOR SHARE OF a, w",
+           AND p.enabled AND p.user_catalog_rules IS NOT NULL
+         FOR SHARE OF a, w, p",
     )
     .bind(app.0)
     .bind(workflow.0)
     .fetch_optional(tx)
     .await?;
-    let Some((registration, product_fence, generation, envelope, digest)) = grant else {
+    let Some((registration, product_fence, generation, envelope, digest, catalog_digest)) = grant
+    else {
         return Ok(None);
     };
     let Some(key) = GrantKey::configured()? else {
@@ -244,7 +250,7 @@ pub(crate) async fn workflow_grant(
         return Err(StoreError::GatewaySecret);
     }
     Ok(Some(PreparedGrant {
-        catalog_digest: None,
+        catalog_digest: Some(catalog_digest),
         key,
         token,
         registration,
@@ -523,12 +529,12 @@ pub(crate) async fn parent_grant(
     let Some(row) = lock_live_grant(tx, run).await? else {
         return Ok(None);
     };
-    if row.user_catalog_digest.is_some() {
+    if row.user_catalog_digest.is_none() {
         return Ok(None);
     }
     let key = GrantKey::configured()?.ok_or(StoreError::GatewaySecret)?;
     let grant = PreparedGrant {
-        catalog_digest: None,
+        catalog_digest: row.user_catalog_digest.clone(),
         key,
         registration: row.registration,
         product_fence: row.product_fence,

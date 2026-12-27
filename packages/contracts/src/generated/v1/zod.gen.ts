@@ -168,7 +168,6 @@ export const zErrorCode = z.enum([
     'gateway_catalog_mismatch',
     'gateway_catalog_listing_failed',
     'gateway_catalog_limit_exceeded',
-    'gateway_catalog_unsupported',
     'gateway_tools_unavailable',
     'catalog_archived',
     'catalog_version_conflict',
@@ -377,11 +376,12 @@ export const zGatewayGrantVersion = z.strictObject({
 export const zGatewaySource = z.enum(['gateway']);
 
 export const zGatewayTarget = z.strictObject({
-    effect: zGatewayEffect.optional(),
-    inputSchema: z.record(z.string(), z.unknown()).optional(),
+    effect: zGatewayEffect,
+    inputSchema: z.record(z.string(), z.unknown()),
     name: z.string(),
     schemaDigest: z.string().optional(),
-    source: zGatewaySource
+    source: zGatewaySource,
+    sourceId: z.string()
 });
 
 export const zImageDetail = z.enum([
@@ -2275,6 +2275,14 @@ export const zWorkflowFailure = z.strictObject({
     path: z.string().optional()
 });
 
+export const zWorkflowGatewayGrant = z.strictObject({
+    catalogDigest: z.string().regex(/^[a-f0-9]{64}$/),
+    grantGeneration: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    mode: zFencedMode,
+    productFence: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    token: z.string().regex(/^[!-~]{16,512}$/)
+});
+
 export const zWorkflowId = z.uuid();
 
 export const zEventBody = z.union([
@@ -2793,7 +2801,8 @@ export const zWorkflowTarget = z.union([
         generation: z.int(),
         kind: z.enum(['tool']),
         name: z.string(),
-        schemaDigest: z.string()
+        schemaDigest: z.string(),
+        sourceId: z.string()
     })
 ]);
 
@@ -2981,6 +2990,7 @@ export const zWorkflowInvocation = z.strictObject({
     runId: zRunId.nullable(),
     status: zWorkflowInvocationStatus,
     target: zWorkflowTarget.nullish(),
+    unavailableTools: z.array(zUnavailableTool).optional(),
     waitReason: zWaitReason.optional(),
     waitingWorkflowId: zWorkflowId.optional()
 });
@@ -3146,11 +3156,12 @@ export const zSubmitWorkflowRequest = z.strictObject({
     deadlineAt: z.iso.datetime({ offset: true }),
     definition: z.lazy((): any => zWorkflowSelector),
     experimentVariantId: z.string().regex(/^[a-z0-9._-]{1,64}$/).optional(),
+    gatewayScopeId: z.uuid().optional(),
     input: z.unknown().optional(),
     limits: zWorkflowLimits,
     policy: zExecutionPolicy.optional(),
     resourceLimits: zResourceLimits.optional(),
-    toolGateway: zFencedGrant.optional()
+    toolGateway: zWorkflowGatewayGrant.optional()
 });
 
 export const zValidateCatalogDefinition = z.strictObject({

@@ -23,6 +23,7 @@ const TOKEN: &str = "0123456789abcdef";
 
 #[derive(Default)]
 struct Script {
+    actor: Option<String>,
     description: String,
     down: bool,
     refusal: Option<StatusCode>,
@@ -30,7 +31,7 @@ struct Script {
     catalog: Option<Value>,
 }
 
-struct Gateway {
+pub(super) struct Gateway {
     script: Arc<Mutex<Script>>,
     task: tokio::task::JoinHandle<std::io::Result<()>>,
 }
@@ -73,7 +74,7 @@ async fn reply(
             script.listed += 1;
             if let Some(mut page) = script.catalog.clone() {
                 let meta = &message["params"]["_meta"]["patina/gateway"];
-                if meta["scope"]["actorId"] != super::ACTOR
+                if meta["scope"]["actorId"] != script.actor.as_deref().unwrap_or(super::ACTOR)
                     || meta["scope"]["tenantId"] != super::TENANT
                     || meta["scope"].get("digest").is_some()
                 {
@@ -235,47 +236,239 @@ async fn concurrent_first_runs_share_one_discovery() -> TestResult {
     Ok(())
 }
 
-async fn submit_workflow(f: &Fixture, root: Value) -> TestResult<Reply> {
+fn workflow_request(gateway: &Gateway, root: &Value) -> TestResult<Value> {
     let deadline = (chrono::Utc::now() + chrono::TimeDelta::hours(1))
         .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    Ok(json!({
+        "definition":{"type":"inline","definition":{"formatVersion":1,"inputSchema":{},"outputSchema":{},"root":root}},
+        "input":{},"limits":{"maxInvocations":3,"maxParallel":1},"deadlineAt":deadline,
+        "gatewayScopeId":Uuid::now_v7(),"toolGateway":user_submission(gateway,OFFER)?["toolGateway"]
+    }))
+}
+
+async fn submit_workflow(f: &Fixture, body: Value) -> TestResult<Reply> {
     call(
         &f.router,
         f.request("POST", "/v1/workflows")
             .header("idempotency-key", "workflow"),
-        Some(json!({
-            "definition":{"type":"inline","definition":
-                {"formatVersion":1,"inputSchema":{},"outputSchema":{},"root":root}},
-            "input":{},"limits":{"maxInvocations":1,"maxParallel":1},
-            "deadlineAt":deadline,"toolGateway":grant()})),
+        Some(body),
     )
     .await
 }
 
 #[tokio::test]
-async fn first_workflow_after_registration_may_call_a_discovered_tool() -> TestResult {
+async fn workflow_catalog_checks_unvisited_leaves_and_replays_without_listing() -> TestResult {
     let f = Fixture::new().await?;
-    let _gateway = registered_gateway(&f).await?;
-    let accepted = submit_workflow(
-        &f,
-        json!({"kind":"tool","id":"lookup","target":{"source":"gateway","name":"Read-Record"},
-            "arguments":{"kind":"input","path":[]},"outputSchema":{},"timeoutMs":5000,"maxOutputBytes":1024}),
-    )
-    .await?;
-    assert_eq!(accepted.status, StatusCode::ACCEPTED, "{}", accepted.json);
+    let gateway = registered_gateway(&f).await?;
+    rotate_catalog(&f).await?;
+    let tool = json!({"kind":"tool","id":"lookup","target":{"source":"gateway","sourceId":"s","name":"records.get","effect":"read","inputSchema":{"type":"object"}},
+        "arguments":{"kind":"input","path":[]},"outputSchema":{},"timeoutMs":5000,"maxOutputBytes":1024});
+    let mut body = workflow_request(
+        &gateway,
+        &json!({"kind":"if","id":"choose","condition":{"kind":"literal","value":true},
+        "whenTrue":{"kind":"value","id":"skip","value":{"kind":"literal","value":true}},"whenFalse":tool}),
+    )?;
+    let mut caught = body.clone();
+    let mut handler = tool.clone();
+    handler["id"] = json!("fallback");
+    handler["target"]["sourceId"] = json!("other");
+    caught["definition"]["definition"]["root"]["whenFalse"]["catch"] =
+        json!([{"codes":["invocation_failed"],"then":handler}]);
+    assert_eq!(
+        submit_workflow(&f, caught).await?.json["code"],
+        "authority_exceeded"
+    );
+    query("UPDATE mcp_server_policy SET user_catalog_rules=$2 WHERE application_id=$1")
+        .bind(f.app)
+        .bind(json!({"read":[{"prefix":"records."}],"write":[{"exact":"records.set"}]}))
+        .execute(&f.pool)
+        .await?;
+    for (field, value, code) in [
+        ("name", json!("records.set"), "unsupported_capability"),
+        ("sourceId", json!("other"), "authority_exceeded"),
+        ("name", json!("records.absent"), "authority_exceeded"),
+        (
+            "inputSchema",
+            json!({"type":"object","required":["id"]}),
+            "unsupported_capability",
+        ),
+    ] {
+        let mut invalid = body.clone();
+        invalid["definition"]["definition"]["root"]["whenFalse"]["target"][field] = value;
+        let reply = submit_workflow(&f, invalid).await?;
+        assert_eq!(reply.json["code"], code, "{}", reply.json);
+    }
+    assert_eq!(query_scalar::<_,i64>("SELECT (SELECT count(*) FROM workflow WHERE application_id=$1)+(SELECT count(*) FROM execution_root WHERE application_id=$1)+(SELECT count(*) FROM workflow_event WHERE application_id=$1)+(SELECT count(*) FROM workflow_user_gateway_catalog WHERE application_id=$1)").bind(f.app).fetch_one(&f.pool).await?,0);
+    let first = submit_workflow(&f, body.clone()).await?;
+    assert_eq!(first.status, StatusCode::ACCEPTED, "{}", first.json);
+    gateway.script.lock().unwrap().down = true;
+    body["toolGateway"]["token"] = json!("replacement-token");
+    assert_eq!(submit_workflow(&f, body.clone()).await?.json, first.json);
+    body["gatewayScopeId"] = json!(Uuid::now_v7());
+    assert_eq!(
+        submit_workflow(&f, body).await?.status,
+        StatusCode::CONFLICT
+    );
     Ok(())
 }
 
 #[tokio::test]
-async fn first_workflow_after_registration_gives_its_agent_the_discovered_tools() -> TestResult {
+async fn workflow_catalog_separates_connections_for_the_same_target_and_scope_id() -> TestResult {
+    use patina_store::{
+        sessions::ActorScope,
+        workflows::{SubmitWorkflowOutcome as Outcome, submit_listed},
+    };
     let f = Fixture::new().await?;
-    let _gateway = registered_gateway(&f).await?;
-    let accepted = submit_workflow(
-        &f,
-        json!({"kind":"agent","id":"review","gateway":true,"prompt":["Read"],
-            "agent":{"type":"inline","definition":{"formatVersion":1,"profile":{"id":f.profile,"revision":1}}}}),
-    )
-    .await?;
+    let gateway = registered_gateway(&f).await?;
+    rotate_catalog(&f).await?;
+    let cache = patina_tools::mcp::user_catalog::CatalogCache::default();
+    let mut body = workflow_request(
+        &gateway,
+        &json!({"kind":"tool","id":"lookup",
+        "target":{"source":"gateway","sourceId":"s","name":"records.get","effect":"read","inputSchema":{"type":"object"}},
+        "arguments":{"kind":"literal","value":{}},"outputSchema":{},"timeoutMs":5000,"maxOutputBytes":1024}),
+    )?;
+    let mut rights = Vec::new();
+    for (actor, connection) in [(super::ACTOR, "one"), ("actor.2", "two")] {
+        let (digest, page) = connection_offer(&["records.get"], connection)?;
+        body["toolGateway"]["catalogDigest"] = json!(digest);
+        {
+            let mut script = gateway.script.lock().unwrap();
+            script.actor = Some(actor.into());
+            script.catalog = Some(page);
+        }
+        let request: patina_contracts::v1::SubmitWorkflowRequest =
+            serde_json::from_value(body.clone())?;
+        let subject = ActorScope {
+            application_id: ApplicationId(f.app),
+            tenant_id: super::TENANT,
+            actor_id: actor,
+        };
+        let admit = |listed| {
+            submit_listed(
+                &f.pool,
+                subject,
+                "same-key",
+                &request,
+                chrono::Utc::now(),
+                listed,
+            )
+        };
+        let Outcome::CatalogRequired(pending) = admit(None).await? else {
+            return Err("listing required".into());
+        };
+        let listed = pending
+            .list(&cache, request.tool_gateway.as_ref().ok_or("grant")?)
+            .await?;
+        let Outcome::Accepted(workflow) = admit(Some(&listed)).await? else {
+            return Err("admission failed".into());
+        };
+        let (name,right):(String,String)=query_as("SELECT c.catalog::jsonb#>>'{tools,0,connectionId}',
+            jsonb_path_query_first(a.effective,'$.permissions.rights[*].user_gateway.definition')#>>'{}'
+            FROM workflow_gateway_catalog_pin c JOIN execution_authority a ON (a.application_id,a.root_id,a.node_id)=(c.application_id,c.root_id,c.workflow_id)
+            WHERE (c.application_id,c.workflow_id,c.actor_id)=($1,$2,$3)").bind(f.app).bind(workflow.id.0).bind(actor).fetch_one(&f.pool).await?;
+        assert_eq!(name, connection);
+        assert_eq!(right, digest);
+        rights.push(right);
+    }
+    assert_ne!(rights[0], rights[1]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn workflow_catalog_rechecks_subject_scope_policy_and_registration_after_listing()
+-> TestResult {
+    use patina_store::{
+        sessions::ActorScope,
+        workflows::{SubmitWorkflowOutcome as Outcome, submit_listed},
+    };
+    use patina_tools::mcp::user_catalog::{CatalogCache, Refusal};
+    let f = Fixture::new().await?;
+    let gateway = registered_gateway(&f).await?;
+    rotate_catalog(&f).await?;
+    let body = workflow_request(
+        &gateway,
+        &json!({"kind":"agent","id":"review","gateway":true,"prompt":["Read"],
+        "agent":{"type":"inline","definition":{"formatVersion":1,"profile":{"id":f.profile,"revision":1}}}}),
+    )?;
+    let request: patina_contracts::v1::SubmitWorkflowRequest =
+        serde_json::from_value(body.clone())?;
+    let subject = ActorScope {
+        application_id: ApplicationId(f.app),
+        tenant_id: super::TENANT,
+        actor_id: super::ACTOR,
+    };
+    let submit = |scope, req, listed| {
+        submit_listed(&f.pool, scope, "scope", req, chrono::Utc::now(), listed)
+    };
+    let cache = CatalogCache::default();
+    let Outcome::CatalogRequired(pending) = submit(subject, &request, None).await? else {
+        return Err("no listing".into());
+    };
+    let listed = pending
+        .list(&cache, request.tool_gateway.as_ref().ok_or("grant")?)
+        .await?;
+    for scope in [
+        ActorScope {
+            actor_id: "other",
+            ..subject
+        },
+        ActorScope {
+            tenant_id: "other",
+            ..subject
+        },
+    ] {
+        assert!(matches!(
+            submit(scope, &request, Some(&listed)).await?,
+            Outcome::CatalogRefused(Refusal::Mismatch)
+        ));
+    }
+    let mut changed = body;
+    changed["gatewayScopeId"] = json!(Uuid::now_v7());
+    let changed = serde_json::from_value(changed)?;
+    assert!(matches!(
+        submit(subject, &changed, Some(&listed)).await?,
+        Outcome::CatalogRefused(Refusal::Mismatch)
+    ));
+    query("UPDATE mcp_server_policy SET user_catalog_rules='{}' WHERE application_id=$1")
+        .bind(f.app)
+        .execute(&f.pool)
+        .await?;
+    assert!(matches!(
+        submit(subject, &request, Some(&listed)).await?,
+        Outcome::CatalogRefused(Refusal::Mismatch)
+    ));
+    rotate_catalog(&f).await?;
+    assert!(matches!(
+        submit(subject, &request, Some(&listed)).await?,
+        Outcome::CatalogRefused(Refusal::Mismatch)
+    ));
+    assert_eq!(
+        query_scalar::<_, i64>("SELECT count(*) FROM execution_root WHERE application_id=$1")
+            .bind(f.app)
+            .fetch_one(&f.pool)
+            .await?,
+        0
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn workflow_catalog_pins_the_agent_subset_and_missing_names() -> TestResult {
+    let f = Fixture::new().await?;
+    let gateway = registered_gateway(&f).await?;
+    rotate_catalog(&f).await?;
+    let body = workflow_request(
+        &gateway,
+        &json!({"kind":"agent","id":"review","gateway":true,"prompt":["Read"],
+        "agent":{"type":"inline","definition":{"formatVersion":1,"profile":{"id":f.profile,"revision":1},"tools":{"gateway":["records.get","records.absent","other.get"]}}}}),
+    )?;
+    let accepted = submit_workflow(&f, body.clone()).await?;
     assert_eq!(accepted.status, StatusCode::ACCEPTED, "{}", accepted.json);
+    query("UPDATE mcp_server_policy SET user_catalog_rules='{}' WHERE application_id=$1")
+        .bind(f.app)
+        .execute(&f.pool)
+        .await?;
     let workflow = Uuid::parse_str(accepted.id("id"))?;
     let step = async {
         loop {
@@ -299,9 +492,28 @@ async fn first_workflow_after_registration_gives_its_agent_the_discovered_tools(
         }
     };
     let step = tokio::time::timeout(Duration::from_secs(20), step).await??;
+    let (scope,missing,count):(Uuid,Value,i64)=query_as(
+        "SELECT c.gateway_scope_id,r.unavailable_tools,(SELECT count(*) FROM run_user_gateway_catalog WHERE application_id=$1)
+        FROM run r JOIN run_gateway_catalog_pin c ON (c.application_id,c.run_id)=(r.application_id,r.id)
+        WHERE (r.application_id,r.id)=($1,$2)").bind(f.app).bind(step).fetch_one(&f.pool).await?;
+    let page = call(
+        &f.router,
+        f.request("GET", &format!("/v1/workflows/{workflow}/invocations")),
+        None,
+    )
+    .await?;
+    assert_eq!(page.json["invocations"][0]["unavailableTools"], missing);
+    let detail = super::admin::run_detail(&f, &step.to_string()).await?;
     assert_eq!(
-        authorized_tools(&f, step).await?,
-        [("Read-Record".into(), "Read a record".into())]
+        detail["unavailableTools"],
+        json!({"notPermitted":1,"notOffered":1})
+    );
+    assert!(!detail.to_string().contains("records."));
+    assert_eq!(json!(scope), body["gatewayScopeId"]);
+    assert_eq!(count, 0);
+    assert_eq!(
+        missing,
+        json!([{"name":"other.get","reason":"not_permitted"},{"name":"records.absent","reason":"not_offered"}])
     );
     Ok(())
 }
@@ -360,9 +572,15 @@ async fn user_catalog_refuses_invalid_submissions_and_workflows_before_listing()
             "gateway_catalog_digest_missing",
             "This gateway requires toolGateway.catalogDigest.",
         );
-    submit_workflow(&f,json!({"kind":"tool","id":"lookup","target":{"source":"gateway","name":"Read-Record"},
-            "arguments":{"kind":"input","path":[]},"outputSchema":{},"timeoutMs":5000,"maxOutputBytes":1024})).await?
-        .assert_error(StatusCode::UNPROCESSABLE_ENTITY,"gateway_catalog_unsupported","Workflows do not support per-user gateway catalogs.");
+    let mut request = workflow_request(
+        &gateway,
+        &json!({"kind":"value","id":"ok","value":{"kind":"literal","value":1}}),
+    )?;
+    request["toolGateway"] = grant();
+    assert_eq!(
+        submit_workflow(&f, request).await?.status,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
     assert!(
         patina_store::gateway::catalog::pending_discovery(&f.pool, ApplicationId(f.app))
             .await?
@@ -375,11 +593,16 @@ async fn user_catalog_refuses_invalid_submissions_and_workflows_before_listing()
 const OFFER: &[&str] = &["records.get", "records.set", "other.get"];
 
 fn offer(names: &[&str]) -> TestResult<(String, Value)> {
+    connection_offer(names, "c")
+}
+
+fn connection_offer(names: &[&str], connection: &str) -> TestResult<(String, Value)> {
     use patina_contracts::v1::{GatewayCatalogTool, gateway_catalog_digest};
     let mut tools = Vec::<GatewayCatalogTool>::new();
     let mut wire = Vec::new();
     for &name in names {
-        let mut identity = json!({"sourceId":"s","connectionId":"c","authorizationRevision":"1"});
+        let mut identity =
+            json!({"sourceId":"s","connectionId":connection,"authorizationRevision":"1"});
         if name != "records.set" {
             identity["effect"] = json!("read");
         }
@@ -850,15 +1073,34 @@ async fn parked_catalog_write(
     gateway: &Gateway,
     expire: bool,
 ) -> TestResult<(Uuid, Uuid)> {
-    use patina_store::mcp_tasks::{Destination, Parked, park_call};
-    use sha2::{Digest, Sha256};
+    let run = write_caller(f, gateway, &[]).await?;
+    park_write(f, run, expire).await
+}
+
+pub(super) async fn workflow_caller(
+    f: &Fixture,
+    flow: &Value,
+) -> TestResult<(Gateway, patina_store::execution::RunFence)> {
+    let gateway = registered_gateway(f).await?;
+    let run = write_caller(f, &gateway, std::slice::from_ref(flow)).await?;
+    Ok((gateway, run))
+}
+
+async fn write_caller(
+    f: &Fixture,
+    gateway: &Gateway,
+    workflows: &[Value],
+) -> TestResult<patina_store::execution::RunFence> {
     rotate_catalog(f).await?;
     query("UPDATE application SET allow_approval_forwarding=true WHERE id=$1")
         .bind(f.app)
         .execute(&f.pool)
         .await?;
-    let generation:i64=query_scalar("UPDATE mcp_server_policy SET user_catalog_rules=$2 WHERE application_id=$1 RETURNING registration_generation")
-        .bind(f.app).bind(json!({"write":[{"prefix":"records."}]})).fetch_one(&f.pool).await?;
+    query("UPDATE mcp_server_policy SET user_catalog_rules=$2 WHERE application_id=$1")
+        .bind(f.app)
+        .bind(json!({"write":[{"prefix":"records."}]}))
+        .execute(&f.pool)
+        .await?;
     query(
         "UPDATE profile_revision SET deadline_ms=60000,settings=settings||$2 WHERE profile_id=$1",
     )
@@ -867,9 +1109,17 @@ async fn parked_catalog_write(
     .execute(&f.pool)
     .await?;
     let session=call(&f.router,f.request("POST","/v1/sessions"),Some(json!({
-        "agent":{"type":"inline","definition":{"formatVersion":1,"profile":{"id":f.profile,"revision":1}}},
+        "agent":{"type":"inline","definition":{"formatVersion":1,"profile":{"id":f.profile,"revision":1},"tools":{"workflows":workflows}}},
         "policy":{"version":1,"tools":{"native":"none","gateway":{"mode":"all"}},"approvals":"forward","gatewayApprovalKind":"gateway_tool"}
     }))).await?;
+    if !workflows.is_empty() {
+        query("UPDATE profile_revision p SET settings=settings||jsonb_build_object(
+        'callModels',jsonb_build_array(p.settings->'model'),
+        'callTargets',jsonb_path_query_array(x.manifest,'$.targets[*].digest') || jsonb_path_query_array(x.manifest,'$.targets[*].targets.*.agent.digest'))
+        FROM session s JOIN execution_snapshot x ON (s.application_id,s.snapshot_id)=(x.application_id,x.id)
+        WHERE (s.application_id,s.id)=($1,$2) AND p.profile_id=s.profile_id AND p.revision=s.profile_revision")
+        .bind(f.app).bind(Uuid::parse_str(session.id("id"))?).execute(&f.pool).await?;
+    }
     let digest = "934d3dd6a90b771e54ea6a54873c86744b8539a46bec650c61a07ae63b06ff95";
     gateway
         .script
@@ -893,8 +1143,18 @@ async fn parked_catalog_write(
         )
         .await?;
     assert_eq!(accepted.status, StatusCode::ACCEPTED);
-    let run = super::accounting::claim(f).await?.fence;
+    Ok(super::accounting::claim(f).await?.fence)
+}
+
+pub(super) async fn park_write(
+    f: &Fixture,
+    run: patina_store::execution::RunFence,
+    expire: bool,
+) -> TestResult<(Uuid, Uuid)> {
+    use patina_store::mcp_tasks::{Destination, Parked, park_call};
+    use sha2::{Digest, Sha256};
     let id = run.run_id.0;
+    let (generation,digest):(i64,String)=query_as("SELECT registration_generation,digest FROM run_gateway_catalog_pin WHERE (application_id,run_id)=($1,$2)").bind(f.app).bind(id).fetch_one(&f.pool).await?;
     let identity = json!([
         f.app,
         generation,

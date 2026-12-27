@@ -236,15 +236,20 @@ pub(crate) const WORKFLOW_CATALOG: &str = "UPDATE worker_registration
 async fn workflow_user_catalog_serializes_first_chat_call_and_worker_registration() -> TestResult {
     use ledger::mark_workflow_user_catalog_root as mark;
     let f = Fixture::new(1, None).await?;
+    // Earlier tests leave marked roots in the shared database, which would refuse the old worker.
+    query(
+        "UPDATE execution_root SET state='closed',closed_at=clock_timestamp(),running_since=NULL,human_since=NULL
+         WHERE requires_workflow_user_catalog AND state<>'closed'",
+    )
+    .execute(&f.pool)
+    .await?;
     let (capable, old) = (worker(), worker());
     let (mut tx, root) = admission(&f, &capable, &old).await?;
     let scope = f.scope("tenant");
     assert!(
-        query_scalar::<_, bool>(
-            "SELECT user_catalog_fleet_ready() AND NOT workflow_user_catalog_fleet_ready()"
-        )
-        .fetch_one(&mut *tx)
-        .await?
+        query_scalar::<_, bool>("SELECT workflow_user_catalog_fleet_ready()")
+            .fetch_one(&mut *tx)
+            .await?
     );
     query(WORKFLOW_CATALOG)
         .bind(capable.instance_id)
@@ -293,12 +298,10 @@ async fn workflow_user_catalog_serializes_first_chat_call_and_worker_registratio
         .execute(&mut *tx)
         .await?;
     nested_fleet::run(f.pool.clone(), f.id.0, root.0, async move {
-        let (committed, result) =
-            tokio::join!(commit_when_blocking(tx), old.heartbeat(&f.pool, 120_000));
+        let renew=query("UPDATE worker_registration SET expires_at=now()+interval '2 minutes' WHERE instance_id=$1").bind(old.instance_id).execute(&f.pool);
+        let (committed,result) = tokio::join!(commit_when_blocking(tx),renew);
         committed?;
-        let Err(patina_store::StoreError::Query(error)) = result else {
-            return Err("old worker renewed".into());
-        };
+        let error = result.unwrap_err();
         assert_eq!(
             error.as_database_error().and_then(|e| e.constraint()),
             Some("require_workflow_user_catalog_worker")

@@ -1133,10 +1133,7 @@ async fn discovered_tools(fixture: &Fixture, tools: &[(String, Value)]) -> TestR
     Ok(())
 }
 
-async fn gateway_caller(
-    fixture: &Fixture,
-    workflows: &[Value],
-) -> TestResult<patina_store::execution::RunFence> {
+async fn gateway_caller(fixture: &Fixture) -> TestResult<patina_store::execution::RunFence> {
     query(
         "UPDATE application SET allow_approval_forwarding = true, tool_gateway_name = 'fixture',
            tool_gateway_url = 'http://10.42.0.9/mcp' WHERE id = $1",
@@ -1156,20 +1153,12 @@ async fn gateway_caller(
     let session = call(
         &fixture.router,
         fixture.request("POST", "/v1/sessions"),
-        Some(json!({"agent":{"type":"inline","definition":{"formatVersion":1,"profile":{"id":fixture.profile,"revision":1},"tools":{"workflows":workflows}}}, "policy": {
+        Some(json!({"agent":{"type":"inline","definition":{"formatVersion":1,"profile":{"id":fixture.profile,"revision":1}}}, "policy": {
             "version": 1, "tools": {"native": "none", "gateway": {"mode": "all"}},
             "approvals": "forward", "gatewayApprovalKind": "gateway_tool"
         }})),
     )
     .await?;
-    if !workflows.is_empty() {
-        query("UPDATE profile_revision p SET settings=settings||jsonb_build_object(
- 'callModels',jsonb_build_array(p.settings->'model'),
- 'callTargets',jsonb_path_query_array(x.manifest,'$.targets[*].digest') || jsonb_path_query_array(x.manifest,'$.targets[*].targets.*.agent.digest'))
- FROM session s JOIN execution_snapshot x ON (s.application_id,s.snapshot_id)=(x.application_id,x.id)
- WHERE (s.application_id,s.id)=($1,$2) AND p.profile_id=s.profile_id AND p.revision=s.profile_revision")
- .bind(fixture.app).bind(Uuid::parse_str(session.id("id"))?).execute(&fixture.pool).await?;
-    }
     let accepted = fixture
         .submit(
             session.id("id"),
@@ -1228,7 +1217,7 @@ async fn park_gateway_approval(
 #[tokio::test]
 async fn waiting_run_exposes_scoped_input_metadata_and_a_stable_receipt() -> TestResult {
     let fixture = Fixture::new().await?;
-    let run = gateway_caller(&fixture, &[]).await?;
+    let run = gateway_caller(&fixture).await?;
     let run_id = run.run_id.0;
     let approval = park_gateway_approval(&fixture, run).await?;
     let path = format!("/v1/runs/{run_id}/inputs/{approval}");

@@ -270,7 +270,8 @@ async fn workflow_rejections_do_not_consume_the_key() -> TestResult {
         assert_eq!(rejected.status, StatusCode::BAD_REQUEST);
         assert_eq!(rejected.json["code"], "invalid_request");
     }
-    gateway["toolGateway"] = json!({"mode":"fenced-v1","token":"gateway-fixture-only","productFence":1,"grantGeneration":1});
+    gateway["gatewayScopeId"] = json!(uuid::Uuid::now_v7());
+    gateway["toolGateway"] = json!({"catalogDigest":"a".repeat(64),"mode":"fenced-v1","token":"gateway-fixture-only","productFence":1,"grantGeneration":1});
     let unavailable = submit(&fixture, gateway).await?;
     assert_eq!(unavailable.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(unavailable.json["code"], "unsupported_capability");
@@ -638,11 +639,16 @@ async fn finish_after_provider_wait(
     Ok(())
 }
 
-async fn park_called_workflow(f: &Fixture) -> TestResult<patina_store::execution::RunFence> {
+async fn park_called_workflow(
+    f: &Fixture,
+) -> TestResult<(
+    super::gateway_discovery::Gateway,
+    patina_store::execution::RunFence,
+)> {
     use patina_store::mcp_tasks::{Destination, Parked, park_call};
     let mut flow = definition(f)["definition"].take();
     flow["definition"]["root"]["gateway"] = json!(true);
-    let caller = super::gateway_caller(f, &[flow]).await?;
+    let (gateway, caller) = super::gateway_discovery::workflow_caller(f, &flow).await?;
     let (snapshot, pins) = patina_store::workflows::workflow_targets(&f.pool, caller)
         .await?
         .ok_or("missing workflow pin")?;
@@ -662,13 +668,13 @@ async fn park_called_workflow(f: &Fixture) -> TestResult<patina_store::execution
         .await?,
         Parked::Parked
     );
-    Ok(caller)
+    Ok((gateway, caller))
 }
 
 #[tokio::test]
 async fn workflow_link_rejects_a_change_of_child_scope() -> TestResult {
     let f = Fixture::new().await?;
-    let caller = park_called_workflow(&f).await?;
+    let (_gateway, caller) = park_called_workflow(&f).await?;
     let path = format!("/v1/runs/{}", caller.run_id.0);
     let read = || call(&f.router, f.request("GET", &path), None);
     let initial = read().await?;
@@ -700,7 +706,7 @@ async fn workflow_link_rejects_a_change_of_child_scope() -> TestResult {
 #[tokio::test]
 async fn nested_approval_remains_bound_to_asking_run() -> TestResult {
     let f = Fixture::new().await?;
-    let caller = park_called_workflow(&f).await?;
+    let (_gateway, caller) = park_called_workflow(&f).await?;
     advance_due_workflows(
         &f.pool,
         Some(caller.application_id),
@@ -710,7 +716,7 @@ async fn nested_approval_remains_bound_to_asking_run() -> TestResult {
     )
     .await?;
     let step = super::accounting::claim(&f).await?.fence;
-    let input = super::park_gateway_approval(&f, step).await?;
+    let (_, input) = super::gateway_discovery::park_write(&f, step, false).await?;
     let read = |path: &str| call(&f.router, f.request("GET", path), None);
     let parent = read(&format!("/v1/runs/{}", caller.run_id.0)).await?;
     assert_eq!(parent.json["waitReason"], "workflow");
@@ -758,9 +764,32 @@ async fn nested_approval_remains_bound_to_asking_run() -> TestResult {
         approve(caller.run_id.0).await?.status,
         StatusCode::NOT_FOUND
     );
+    let denied = call(
+        &admin,
+        axum::http::Request::post(format!("/admin{}", path(step.run_id.0)))
+            .header("authorization", format!("Bearer {key}")),
+        Some(json!({"action":"approve"})),
+    )
+    .await?;
+    assert_eq!(denied.status, StatusCode::FORBIDDEN);
     let request = read(&path(step.run_id.0)).await?;
     assert_eq!(request.json["state"], "open");
-    assert_eq!(request.json["request"]["tool"], "Cancel");
+    assert_eq!(request.json["applicationOnly"], true);
+    assert_eq!(
+        request.json["catalogApproval"]["tool"],
+        "records.set-private-731"
+    );
+    assert_eq!(
+        request.json["catalogApproval"]["authorizationRevision"],
+        "v1"
+    );
+    assert!(
+        !detail(step.run_id.0)
+            .await?
+            .json
+            .to_string()
+            .contains("private-731")
+    );
     let receipt = approve(step.run_id.0).await?;
     assert_eq!(receipt.status, StatusCode::OK, "{}", receipt.json);
     assert_eq!(receipt.json["runId"], json!(step.run_id));

@@ -9,6 +9,7 @@ export type {
   GatewayCatalogTool,
   GatewayEffect,
   PerUserGatewayGrant,
+  WorkflowGatewayGrant,
   UnavailableTool,
   UnavailableToolReason,
 } from '@sezzlee/patina-contracts/v1';
@@ -491,7 +492,17 @@ export function createPatinaClient({
         getWorkflow,
         listWorkflowInvocations,
         submitWorkflow(
-          body: wire.SubmitWorkflowRequest,
+          body: Omit<
+            wire.SubmitWorkflowRequest,
+            'gatewayScopeId' | 'toolGateway'
+          > &
+            (
+              | {
+                  gatewayScopeId: string;
+                  toolGateway: wire.WorkflowGatewayGrant;
+                }
+              | { gatewayScopeId?: never; toolGateway?: never }
+            ),
           options: PublicationOptions,
         ) {
           return readResult(

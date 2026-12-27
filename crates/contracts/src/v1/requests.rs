@@ -1048,7 +1048,7 @@ pub struct FencedGrant {
     #[cfg_attr(feature = "openapi", schema(value_type = i32, minimum = 1))]
     grant_generation: PositiveInt,
     /// Lowercase SHA-256 of the gateway-catalog-v1 projection. Required for per-user
-    /// registrations, omitted for static gateways. Workflows reject this mode.
+    /// registrations, omitted for static gateways.
     #[serde(default, deserialize_with = "catalog_digest")]
     #[cfg_attr(
         feature = "openapi",

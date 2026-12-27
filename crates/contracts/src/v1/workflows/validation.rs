@@ -13,6 +13,31 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 use std::io::{self, Write};
 
+fn check_tool(t: &crate::v1::WorkflowToolNode, path: &str, issues: &mut Vec<InvalidWorkflow>) {
+    t.arguments.check(&format!("{path}/arguments"), 0, issues);
+    check_schema(
+        &t.target.input_schema,
+        &format!("{path}/target/inputSchema"),
+        issues,
+    );
+    let bad_id = |s: &str| s.trim().is_empty() || s.len() > 512 || s.contains('\0');
+    check_schema(&t.output_schema, &format!("{path}/outputSchema"), issues);
+    for (field, invalid_bound) in [
+        ("target/name", bad_id(&t.target.name)),
+        ("target/sourceId", bad_id(&t.target.source_id)),
+        (
+            "target/inputSchema",
+            t.target.input_schema.get("type").and_then(Value::as_str) != Some("object"),
+        ),
+        ("maxOutputBytes", t.max_output_bytes.get() > 262_144),
+        ("timeoutMs", t.timeout_ms.get() > 3_600_000),
+    ] {
+        if invalid_bound {
+            issues.push(invalid(format!("{path}/{field}"), "invalid tool bounds"));
+        }
+    }
+}
+
 fn invalid(path: impl Into<String>, reason: &'static str) -> InvalidWorkflow {
     InvalidWorkflow {
         path: path.into(),
@@ -71,9 +96,21 @@ impl SubmitWorkflowRequest {
                 .validate()
                 .map_err(|error| invalid(error.0, "invalid policy"))?;
         }
+        if self.gateway_scope_id.is_some() != self.tool_gateway.is_some() {
+            return Err(invalid(
+                "gatewayScopeId",
+                "supply a scope together with toolGateway",
+            ));
+        }
         if let Some(grant) = &self.tool_gateway {
             if !visible_ascii(grant.token(), 16, 512) {
                 return Err(invalid("toolGateway.token", "invalid token"));
+            }
+            if grant.catalog_digest().is_none() {
+                return Err(invalid(
+                    "toolGateway.catalogDigest",
+                    "missing catalog digest",
+                ));
             }
             if i32::try_from(grant.product_fence()).is_err() {
                 return Err(invalid("toolGateway.productFence", "out of range"));
@@ -248,22 +285,7 @@ impl WorkflowNode {
         self.check_handlers(path, depth, count, issues);
         match self {
             Self::Agent(agent) => agent.check(path, issues),
-            Self::Tool(t) => {
-                t.arguments.check(&format!("{path}/arguments"), 0, issues);
-                if let Some(schema) = &t.target.input_schema {
-                    check_schema(schema, &format!("{path}/target/inputSchema"), issues);
-                }
-                check_schema(&t.output_schema, &format!("{path}/outputSchema"), issues);
-                for (field, invalid_bound) in [
-                    ("target/name", t.target.name.is_empty()),
-                    ("maxOutputBytes", t.max_output_bytes.get() > 262_144),
-                    ("timeoutMs", t.timeout_ms.get() > 3_600_000),
-                ] {
-                    if invalid_bound {
-                        issues.push(invalid(format!("{path}/{field}"), "invalid tool bounds"));
-                    }
-                }
-            }
+            Self::Tool(t) => check_tool(t, path, issues),
             Self::Value { value, .. } => {
                 value.check(&format!("{path}/value"), 0, issues);
             }

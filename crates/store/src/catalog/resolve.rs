@@ -34,7 +34,15 @@ impl AgentRole {
     }
 }
 
+struct GatewayPolicy {
+    generation: i64,
+    ceiling: Value,
+    rules: crate::gateway::user_catalog::CatalogRules,
+}
+
 struct Compiler<'a> {
+    gateway_policy: Option<GatewayPolicy>,
+    publishes_gateway_agent: bool,
     target_count: usize,
     requires_planning: bool,
     visiting: Vec<Named>,
@@ -74,6 +82,8 @@ impl<'a> Compiler<'a> {
     fn new(tx: &'a mut PgConnection, app: ApplicationId) -> Self {
         Self {
             target_count: 0,
+            gateway_policy: None,
+            publishes_gateway_agent: false,
             requires_planning: false,
             visiting: vec![],
             step_workflows: serde_json::Map::new(),
@@ -103,6 +113,7 @@ impl<'a> Compiler<'a> {
             NotFound => ErrorCode::NotFound,
             Refusal::Unsupported => ErrorCode::UnsupportedCapability,
             Refusal::WorkersUpdating => ErrorCode::Unavailable,
+            Refusal::AuthorityExceeded => ErrorCode::AuthorityExceeded,
             _ => ErrorCode::InvalidRequest,
         };
         issues.push(CatalogIssue {
@@ -119,6 +130,7 @@ impl<'a> Compiler<'a> {
             Err(Refused(reason)) => {
                 let message = match reason {
                     NotFound => "Dependency unavailable.",
+                    Refusal::AuthorityExceeded => "Gateway access unavailable.",
                     Refusal::Unsupported => "Incompatible dependency or profile settings.",
                     _ => "Invalid definition or dependency limit exceeded.",
                 };
@@ -399,69 +411,57 @@ impl<'a> Compiler<'a> {
         Ok((agent, identity(named, digest.clone()), digest, profile))
     }
 
-    async fn gateway(
-        &mut self,
-        contract: &mut GatewayTarget,
-        path: &str,
-        published: bool,
-    ) -> Result<i64> {
-        if contract.name.contains('\0') {
-            return Err(Refused(Invalid));
+    async fn gateway_policy(&mut self) -> Result<&GatewayPolicy> {
+        if let Some(ref policy) = self.gateway_policy {
+            return Ok(policy);
         }
-        let (schema,effect,generation):(Value,String,i64)=query_as(self.lookup(
-            "SELECT t.definition->'inputSchema', coalesce(t.effect_override, CASE WHEN t.definition->'readOnly'='true' THEN 'read' ELSE 'write' END),s.registration_generation
-                         FROM mcp_tool_policy t JOIN mcp_server_policy s USING(application_id) JOIN application a ON a.id=t.application_id AND a.gateway_registration_generation=s.registration_generation
-                         WHERE t.application_id=$1 AND t.original_name=$2 AND t.present AND t.enabled AND s.enabled AND (s.tool_ceiling->>'mode'='all' OR s.tool_ceiling->'tools' ? $2)"," OF t,s"))
-            .bind(self.app).bind(&contract.name)
-            .fetch_optional(&mut *self.tx).await?.ok_or(Refused(NotFound))?;
-        // Already-published fields are pins. Keep them intact so invocation
-        // admission reports tool_contract_changed if the live contract drifted.
-        if published {
-            if contract.effect.is_none()
-                || contract.schema_digest.is_none()
-                || contract.input_schema.is_none()
-            {
-                return Err(Refused(Invalid));
-            }
-            return Ok(generation);
-        }
-        let schema = schema.as_object().ok_or(Refused(Refusal::Unsupported))?;
-        if patina_contracts::v1::validate_workflow_output_schema(schema).is_err()
-            || output_validator(schema).is_err()
+        let (generation, ceiling, rules): (i64, Value, Value) = query_as(self.lookup(
+            "SELECT s.registration_generation,s.tool_ceiling,to_jsonb(s)->'user_catalog_rules'
+             FROM mcp_server_policy s JOIN application a ON a.id=s.application_id
+             AND a.gateway_registration_generation=s.registration_generation
+             WHERE s.application_id=$1 AND s.enabled AND a.tool_gateway_url IS NOT NULL
+               AND to_jsonb(s)->>'user_catalog_rules' IS NOT NULL",
+            " OF s",
+        ))
+        .bind(self.app)
+        .fetch_optional(&mut *self.tx)
+        .await?
+        .ok_or(Refused(Refusal::AuthorityExceeded))?;
+        let rules = crate::gateway::user_catalog::CatalogRules::parse(rules)
+            .ok_or(Refused(Refusal::AuthorityExceeded))?;
+        Ok(self.gateway_policy.insert(GatewayPolicy {
+            generation,
+            ceiling,
+            rules,
+        }))
+    }
+
+    async fn gateway(&mut self, contract: &mut GatewayTarget, path: &str) -> Result<i64> {
+        let policy = self.gateway_policy().await?;
+        let generation = policy.generation;
+        if !crate::gateway::policy_allows(Some(&policy.ceiling), &contract.name)
+            || !policy
+                .rules
+                .allows(&contract.name, contract.effect == GatewayEffect::Write)
         {
+            return Err(Refused(Refusal::AuthorityExceeded));
+        }
+        if output_validator(&contract.input_schema).is_err() {
             return Err(Refused(Refusal::Unsupported));
         }
-        let digest = canonical_digest("patina/gateway/v1", schema)?;
-        let effect = match effect.as_str() {
-            "read" => GatewayEffect::Read,
-            "write" => GatewayEffect::Write,
-            _ => return Err(StoreError::InvalidPolicy.into()),
-        };
-        for (key, mismatch) in [
-            ("effect", contract.effect.is_some_and(|e| e != effect)),
-            (
-                "inputSchema",
-                contract.input_schema.as_ref().is_some_and(|s| s != schema),
-            ),
-            (
-                "schemaDigest",
-                contract
-                    .schema_digest
-                    .as_ref()
-                    .is_some_and(|s| s != &digest),
-            ),
-        ] {
-            if mismatch {
-                self.issue(
-                    &format!("{path}/{key}"),
-                    Refusal::Unsupported,
-                    "Assertion differs from the registered gateway contract.",
-                )?;
-            }
+        let digest = canonical_digest("patina/gateway/v1", &contract.input_schema)?;
+        if contract
+            .schema_digest
+            .as_ref()
+            .is_some_and(|s| s != &digest)
+        {
+            self.issue(
+                &format!("{path}/schemaDigest"),
+                Refusal::Unsupported,
+                "Assertion differs from the input schema.",
+            )?;
         }
-        contract.effect = Some(effect);
         contract.schema_digest = Some(digest);
-        contract.input_schema = Some(schema.clone());
         Ok(generation)
     }
 
@@ -524,6 +524,9 @@ impl<'a> Compiler<'a> {
         // Complete contracts before hashing. Catalog agent selectors remain exact
         // references in the published body and expand only in the execution plan.
         for (path, node) in leaves(&mut body.root, base) {
+            if matches!(node, Leaf::Agent(.., true)) {
+                self.publishes_gateway_agent = true;
+            }
             if let Leaf::Agent(id, AgentSelector::Inline { definition }, ..) = node {
                 let pins = self
                     .callable_workflows(
@@ -545,9 +548,9 @@ impl<'a> Compiler<'a> {
                     )?;
                 }
                 let location = format!("{path}/target");
-                let result = self.gateway(contract, &location, published).await;
+                let result = self.gateway(contract, &location).await;
                 if let Some(generation) = self.dependency(result, &location)? {
-                    targets[id] = json!({"kind":"tool","name":contract.name,"effect":contract.effect,"schemaDigest":contract.schema_digest,"generation":generation});
+                    targets[id] = json!({"kind":"tool","sourceId":contract.source_id,"name":contract.name,"effect":contract.effect,"schemaDigest":contract.schema_digest,"generation":generation});
                 }
             }
         }
@@ -909,6 +912,10 @@ impl Compiler<'_> {
                 }
             }
         };
+        if self.publishes_gateway_agent {
+            let registration = self.gateway_policy().await.map(|_| ());
+            self.dependency(registration, "/definition")?;
+        }
         if !self.step_workflows.is_empty()
             && !crate::admin::readiness::nested_workflow_fleet_ready(self.tx).await?
         {

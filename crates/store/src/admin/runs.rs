@@ -252,7 +252,7 @@ pub async fn find_run_detail(
             e.type AS last_event_type, e.created_at AS last_event_at,
             r.events_purged_at IS NOT NULL AS events_purged,
             usage.cache_read_tokens, usage.cache_write_tokens, usage.reasoning_tokens,
-            CASE WHEN EXISTS (
+            CASE WHEN (r.workflow_id IS NOT NULL AND r.input->>'kind'='gateway') OR EXISTS (
                 SELECT FROM execution_split_child c JOIN execution_plan_attempt a
                   ON (a.application_id,a.root_id,a.group_id,a.ordinal)=(c.application_id,c.root_id,c.group_id,c.ordinal)
                 WHERE (c.application_id,c.root_id,c.child_node_id)=(r.application_id,r.execution_root_id,r.id)

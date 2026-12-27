@@ -414,13 +414,16 @@ async fn lookup_workflow() -> TestResult<(Fixture, Value, Value)> {
     query("UPDATE application SET tool_gateway_name='fixture',tool_gateway_url='https://gateway.example/mcp' WHERE id=$1")
         .bind(f.app.0).execute(&f.pool).await?;
     let schema = json!({"type":"object","additionalProperties":false});
-    query("WITH server AS (INSERT INTO mcp_server_policy(application_id,registration_generation)
-              SELECT id,gateway_registration_generation FROM application WHERE id=$1 RETURNING application_id)
-           INSERT INTO mcp_tool_policy(application_id,original_name,definition,enabled)
-              SELECT application_id,'Lookup',$2,true FROM server")
-        .bind(f.app.0).bind(json!({"readOnly":true,"inputSchema":schema})).execute(&f.pool).await?;
+    query(
+        "INSERT INTO mcp_server_policy(application_id,registration_generation,user_catalog_rules)
+              SELECT id,gateway_registration_generation,$2 FROM application WHERE id=$1",
+    )
+    .bind(f.app.0)
+    .bind(json!({"read":[{"exact":"Lookup"}]}))
+    .execute(&f.pool)
+    .await?;
     let lookup = workflow(
-        &json!({"kind":"tool","id":"lookup","target":{"source":"gateway","name":"Lookup"},
+        &json!({"kind":"tool","id":"lookup","target":{"source":"gateway","sourceId":"fixture","name":"Lookup","effect":"read","inputSchema":schema},
         "arguments":{"kind":"input","path":[]},"outputSchema":{},"timeoutMs":5000,"maxOutputBytes":1024}),
     );
     Ok((f, lookup, schema))

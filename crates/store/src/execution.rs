@@ -123,6 +123,7 @@ impl WorkerRegistration {
         admission: Option<WorkerAdmission>,
     ) -> Result<(), StoreError> {
         let capabilities = json!({
+            "executionWorkflowUserCatalogVersion":1, "maintenanceWorkflowUserCatalogVersion":1,
             "executionUserCatalogVersion":1, "maintenanceUserCatalogVersion":1,
             "executionPolicyVersions": [AUTHORITY],
             "maintenancePolicyVersions": [AUTHORITY],

@@ -372,7 +372,6 @@ export const zErrorCode = z.enum([
     'gateway_catalog_mismatch',
     'gateway_catalog_listing_failed',
     'gateway_catalog_limit_exceeded',
-    'gateway_catalog_unsupported',
     'gateway_tools_unavailable',
     'catalog_archived',
     'catalog_version_conflict',
@@ -518,11 +517,12 @@ export const zGatewayEffect = z.enum(['read', 'write']);
 export const zGatewaySource = z.enum(['gateway']);
 
 export const zGatewayTarget = z.strictObject({
-    effect: zGatewayEffect.optional(),
-    inputSchema: z.record(z.string(), z.unknown()).optional(),
+    effect: zGatewayEffect,
+    inputSchema: z.record(z.string(), z.unknown()),
     name: z.string(),
     schemaDigest: z.string().optional(),
-    source: zGatewaySource
+    source: zGatewaySource,
+    sourceId: z.string()
 });
 
 export const zHarnessVersion = z.enum(['v1']);

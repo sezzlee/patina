@@ -627,11 +627,8 @@ impl<'a> Evaluation<'a, '_> {
             Node::Tool(tool) => {
                 let args = self.budget.expression(&tool.arguments, scope)?;
                 if !args.is_object()
-                    || tool.target.effect.is_none()
                     || tool.target.schema_digest.is_none()
-                    || !tool.target.input_schema.as_ref().is_some_and(|schema| {
-                        output_validator(schema).is_ok_and(|v| v.is_valid(&args))
-                    })
+                    || !output_validator(&tool.target.input_schema).is_ok_and(|v| v.is_valid(&args))
                 {
                     return Err(invalid("invalid gateway arguments"));
                 }

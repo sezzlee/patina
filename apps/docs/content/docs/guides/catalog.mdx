@@ -11,7 +11,7 @@ Ask the operator to enable application publishing in the application settings. T
 
 [Validate a definition](/docs/reference/api/validate-catalog-definition) with `POST /v1/catalog/validate`. Send only `{ body }` for an agent or workflow. Validation uses read access and saves nothing. It needs no idempotency key. A valid request returns `200` with `valid`, `issues` and `resolved`. Each issue has a JSON Pointer relative to `body`, a code and a message. Fix all reported issues and validate again. On failure, `resolved` is null.
 
-`invalid_request` flags structure, limits or expression scope. `not_found` covers unavailable versions, archived entries, ungranted profiles and missing tools. `unsupported_capability` flags incompatible settings or gateway assertions. A malformed request returns HTTP 400. Publication checks the definition again. Save the exact publication payload with its key for retries.
+`invalid_request` flags structure, limits or expression scope. `not_found` covers unavailable versions, archived entries, and ungranted profiles. `unsupported_capability` flags incompatible settings or gateway assertions. A malformed request returns HTTP 400. Publication checks the definition again. Save the exact publication payload with its key for retries.
 
 Validation checks the 256 KiB workflow definition limit after expanding agent references. A workflow called from chat must accept an object. Revoking a profile grant blocks queued agent work and new model calls with `unsupported_capability`.
 
@@ -69,7 +69,7 @@ const restoredQuote = workflowSelector(restored.version);
 
 Use the latest version you reviewed. Save the request and its `Idempotency-Key` before sending. A retry returns the same version and receipt even after another publication. Using the key for a different catalog write returns `409 idempotency_conflict`.
 
-Only active workflow entries support rollback. A stale latest version, a source equal to the current version or a digest mismatch returns `409 catalog_version_conflict`. An archived entry returns `409 catalog_archived`. A missing source, another application's entry, an agent entry or an archived dependency returns `404 not_found`. Changed gateway assertions return `422 unsupported_capability`. Resolve the dependency or publish a revised definition. The failed request leaves history unchanged.
+Only active workflow entries support rollback. A stale latest version, a source equal to the current version or a digest mismatch returns `409 catalog_version_conflict`. An archived entry returns `409 catalog_archived`. A missing source, another application's entry, an agent entry or an archived dependency returns `404 not_found`. A gateway rule that no longer allows the declared tool returns `403 authority_exceeded`. Resolve the dependency or publish a revised definition. The failed request leaves history unchanged.
 
 In the admin panel, open an earlier workflow version under **Version history** and choose **Roll back to v…**. The panel sends only the version numbers and digest. Use the panel or a lossless HTTP client for definitions with large integers. The TypeScript SDK rejects unsafe integers when reading the response, even if the write committed.
 
@@ -161,9 +161,30 @@ If the total exceeds the limit or the calculation overflows, the API returns `42
 
 ## Direct gateway steps
 
-Use `gatewayTool('Lookup', input(), { id: 'lookup', outputSchema: {}, timeoutMs: 5000, maxOutputBytes: 4096 })` to build a step with the target `{ source: 'gateway', name: 'Lookup' }`. At publication or inline admission, the server resolves `inputSchema`, `effect` and `schemaDigest` from the application's live gateway registration. The stored version and digest cover the completed body. The three fields are optional assertions. Use `tool` to supply any of them. A mismatch returns `422 unsupported_capability`. A retry with the original key and payload returns the first version even after the contract changes.
+Use the original name, source ID, effect and complete input schema. The helper sets `source: 'gateway'`. A direct step runs without a model or sandbox.
 
-Supply a fenced gateway grant. With `gatewayOwnsWrites` enabled, the registered gateway authorizes writes by default. Set `approvals: "forward"` for an approval input or `"decline"` to block writes. Patina never automatically repeats an uncertain write. Direct steps have no model or sandbox.
+```ts
+const lookup = gatewayTool(
+  {
+    sourceId: 'records',
+    name: 'records.get',
+    effect: 'read',
+    inputSchema: { type: 'object', additionalProperties: false },
+  },
+  literal({}),
+  { id: 'lookup', outputSchema: {}, timeoutMs: 5000, maxOutputBytes: 4096 },
+);
+```
+
+Patina validates the registration, rules and call graph at publication without listing a user's tools. It computes `schemaDigest` from the input schema and rejects a conflicting assertion. Static gateway steps and name-only targets are no longer supported.
+
+Submit a [per-user grant](/docs/guides/gateway-catalogs) with the full `toolGateway.catalogDigest` and a top-level `gatewayScopeId` UUID issued by your application and bound to the bearer. Save both with the idempotency key. Replays use the original admission. Changing the scope or digest requires a new key.
+
+Every direct target is required, including unvisited branches and catch handlers. A missing, disallowed or wrong-source tool returns `403 authority_exceeded`. An authorized tool with a different effect or schema returns `422 unsupported_capability`. Patina checks a separately callable workflow when invoked, before parking the caller.
+
+An agent step with `gateway: true` receives its permitted subset. Read `unavailableTools` on its invocation for named tools missing at admission. Subsequent changes leave that report unchanged. Retries and nested calls share the original offer and can only narrow access. A changed direct definition fails with `tool_contract_changed`. Agents keep unchanged tools and gain no new ones.
+
+With `gatewayOwnsWrites` enabled, the registered gateway authorizes writes by default. Set `approvals: "forward"` for an approval input or `"decline"` to block writes. Patina never automatically repeats an uncertain write. For forwarded writes, read and answer the private approval on the asking run.
 
 ### Rotate a run's gateway grant
 

@@ -18,6 +18,8 @@ use uuid::Uuid;
 pub(super) mod nested_fleet;
 mod recovery;
 mod visibility;
+#[path = "../../../../tests/common/workflow_gateway.rs"]
+mod workflow_gateway;
 
 type Tx = Transaction<'static, Postgres>;
 
@@ -119,12 +121,37 @@ impl Tree {
         marked: bool,
         scenario: impl AsyncFnOnce(Self, RunFence) -> TestResult + 'static,
     ) -> TestResult {
+        let listed = if let Some(grant) = &request.tool_gateway {
+            let SubmitWorkflowOutcome::CatalogRequired(pending) =
+                workflows::submit_workflow(&f.pool, f.scope(), "outer", &request, now).await?
+            else {
+                return Err("missing listing".into());
+            };
+            Some(
+                pending
+                    .list(
+                        &patina_tools::mcp::user_catalog::CatalogCache::default(),
+                        grant,
+                    )
+                    .await?,
+            )
+        } else {
+            None
+        };
         let mut tx = f.pool.begin().await?;
         sessions::lock_application_for_admission(&mut tx, f.app, AdmissionLock::Exclusive).await?;
         let plan = catalog::resolve_workflow(&mut tx, f.app, &request.definition).await?;
         allow(&mut tx, &f, plan.id).await?;
-        let SubmitWorkflowOutcome::Accepted(outer) =
-            workflows::admit_resolved(&mut tx, f.scope(), "outer", &request, plan, now).await?
+        let SubmitWorkflowOutcome::Accepted(outer) = workflows::admit_resolved(
+            &mut tx,
+            f.scope(),
+            "outer",
+            &request,
+            plan,
+            now,
+            listed.as_ref(),
+        )
+        .await?
         else {
             return Err("outer workflow refused".into());
         };

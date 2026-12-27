@@ -42,7 +42,6 @@ async fn insert_owner(f: &Fixture, flow: WorkflowId, tx: &mut Tx, catalog: &str)
         .execute(&mut **tx)
         .await?;
 
-    // Reuse a funded workflow, supplying the private fields at insert as the next admission path will.
     let row: Value = query_scalar(
         "DELETE FROM workflow w WHERE (application_id,id)=($1,$2) RETURNING to_jsonb(w)",
     )
@@ -51,6 +50,7 @@ async fn insert_owner(f: &Fixture, flow: WorkflowId, tx: &mut Tx, catalog: &str)
     .fetch_one(&mut **tx)
     .await?;
     query("INSERT INTO workflow SELECT * FROM jsonb_populate_record(NULL::workflow,$1::jsonb || jsonb_build_object(
+        'request', jsonb_set($1::jsonb->'request','{definition,definition,root,branches,0,gateway}','true'),
         'user_catalog_digest',encode(sha256(convert_to($2,'UTF8')),'hex'),
         'gateway_registration_generation',(SELECT gateway_registration_generation FROM application WHERE id=$3),
         'user_catalog_agent_rights',$4::jsonb))")
@@ -158,10 +158,9 @@ async fn workflow_user_catalog_is_immutable_scoped_and_retained_until_closure() 
         .bind(f.id.0).execute(&f.pool).await?;
     crate::gateway::discover(&f, &[]).await?;
     let mut wire = submission(&f);
-    wire["toolGateway"] = json!({"mode":"fenced-v1","token":"workflow-test-only-bearer","productFence":7,"grantGeneration":2});
+    let flow = accept(&f, &serde_json::from_value(wire.clone())?).await?;
     wire["definition"]["definition"]["root"]["branches"][0]["gateway"] = json!(true);
     let request = serde_json::from_value(wire)?;
-    let flow = accept(&f, &request).await?;
     let CatalogOutcome::Found(current) = settings(&f.pool, f.id, None).await? else {
         return Err("gateway settings".into());
     };

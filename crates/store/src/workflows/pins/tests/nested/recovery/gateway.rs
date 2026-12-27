@@ -1,7 +1,7 @@
 use super::super::{Fixture, Parked, RunFence, TestResult, Tree, caller, setup, step, workflow};
 use crate::{
     execution::Finished,
-    gateway::{self, RotateOutcome, catalog, writes},
+    gateway::{self, RotateOutcome, writes},
     mcp_tasks::{Destination, park_call, take_resume},
     run_inputs::{self, Decided},
     runs,
@@ -12,29 +12,31 @@ use chrono::TimeDelta;
 use patina_contracts::v1::{AnswerRunInputRequest, RotateGatewayGrant};
 use patina_tools::{InputResult, InputWait};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use sqlx::query;
-use std::collections::HashMap;
 use uuid::Uuid;
 
-async fn enable_write(f: &Fixture, owned: bool) -> TestResult {
-    query("UPDATE application SET tool_gateway_name='orders',tool_gateway_url='https://gateway.example/mcp',
-           allow_approval_forwarding=NOT $2, gateway_owns_writes=$2 WHERE id=$1")
-        .bind(f.app.0).bind(owned).execute(&f.pool).await?;
+async fn enable_write(f: &Fixture, owned: bool, url: &str) -> TestResult {
+    query(
+        "UPDATE application SET tool_gateway_name='orders',tool_gateway_url=$3,
+           allow_approval_forwarding=NOT $2, gateway_owns_writes=$2 WHERE id=$1",
+    )
+    .bind(f.app.0)
+    .bind(owned)
+    .bind(url)
+    .execute(&f.pool)
+    .await?;
     query("UPDATE profile_revision SET settings=settings || $2 WHERE profile_id=$1")
         .bind(&f.profile)
         .bind(json!({"toolPolicy":{"gateway":{"mode":"all"}}}))
         .execute(&f.pool)
         .await?;
     query(
-        "WITH server AS (
-             INSERT INTO mcp_server_policy(application_id,registration_generation,discovery_state)
-             SELECT id,gateway_registration_generation,'succeeded' FROM application WHERE id=$1
-             RETURNING application_id)
-           INSERT INTO mcp_tool_policy(application_id,original_name,definition,enabled)
-           SELECT application_id,'cancel_order',$2,true FROM server",
+        "INSERT INTO mcp_server_policy(application_id,registration_generation,user_catalog_rules)
+        SELECT id,gateway_registration_generation,$2 FROM application WHERE id=$1",
     )
     .bind(f.app.0)
-    .bind(json!({"description":"Cancel an order","inputSchema":{"type":"object"},"readOnly":false}))
+    .bind(json!({"write":[{"exact":"cancel_order"}]}))
     .execute(&f.pool)
     .await?;
     Ok(())
@@ -50,14 +52,6 @@ async fn prepare_write(
     let grant = gateway::live_gateway(&f.pool, leaf)
         .await?
         .ok_or("missing leaf grant")?;
-    let names = HashMap::from([(
-        request.tool_name.to_owned(),
-        "mcp_orders_cancel_order".into(),
-    )]);
-    assert!(matches!(
-        catalog::pin(&f.pool, leaf, grant.registration, &names).await?,
-        catalog::PinOutcome::Pinned(_)
-    ));
     if owned {
         let Some(writes::Permission::Send(pending)) =
             writes::permitted(&f.pool, leaf, request, None).await?
@@ -68,7 +62,7 @@ async fn prepare_write(
         return Ok((leaf, pending));
     }
     let wait = InputWait::Write {
-        catalog_arguments: None,
+        catalog_arguments: Some(json!({})),
         server: None,
         name: request.tool_name.into(),
         arguments: request.arguments_sha256,
@@ -88,7 +82,7 @@ async fn prepare_write(
     assert!(
         gateway::grant_authority(&f.pool, f.scope(), leaf.run_id)
             .await?
-            .is_none()
+            .is_some()
     );
     let step = tree
         .only_step(
@@ -150,40 +144,67 @@ async fn nested_gateway_owned_write_blocks_replay_after_receipt_loss() -> TestRe
     nested_receipt_loss(true).await
 }
 
-async fn nested_receipt_loss(owned: bool) -> TestResult {
-    let (f, worker) = setup(3).await?;
-    enable_write(&f, owned).await?;
-    let now = workflows::database_now(&f.pool).await?;
-    let mut outer = step("caller", &caller(&f));
-    outer["gateway"] = json!(true);
+async fn write_reference(
+    tree: &Tree,
+    run: RunFence,
+    cache: &patina_tools::mcp::user_catalog::CatalogCache,
+) -> TestResult<String> {
+    let mut initial = gateway::live_gateway(&tree.f.pool, run)
+        .await?
+        .ok_or("no grant")?;
+    initial.confirm_catalog(cache).await?;
+    let tools = gateway::user_catalog::eligible(&tree.f.pool, run, &initial)
+        .await?
+        .ok_or("no tools")?;
+    let [tool] = tools.as_slice() else {
+        return Err("wrong tools".into());
+    };
+    Ok(tool.reference.clone())
+}
+
+fn write_policy(owned: bool) -> serde_json::Value {
     let mut policy = json!({"version":1,"tools":{"native":"none","gateway":{"mode":"all"}},
                             "approvals":"gateway"});
     if !owned {
         policy["approvals"] = json!("forward");
         policy["gatewayApprovalKind"] = json!("gateway_tool");
     }
+    policy
+}
+
+async fn nested_receipt_loss(owned: bool) -> TestResult {
+    let (f, worker) = setup(3).await?;
+    let server = super::super::workflow_gateway::Gateway::start().await?;
+    enable_write(&f, owned, &server.url).await?;
+    let now = workflows::database_now(&f.pool).await?;
+    let mut outer = step("caller", &caller(&f));
+    outer["gateway"] = json!(true);
     let request = serde_json::from_value(json!({
         "definition":workflow(&outer),"input":{},
         "limits":{"maxAttempts":1,"maxParallel":1,"maxInvocations":2},
         "deadlineAt":(now+TimeDelta::minutes(5)).to_rfc3339_opts(chrono::SecondsFormat::Millis,true),
-        "policy":policy,
-        "toolGateway":{"mode":"fenced-v1","token":"fixture-gateway-grant","productFence":7,"grantGeneration":2}
+        "policy":write_policy(owned),
+        "gatewayScopeId":Uuid::now_v7(),
+        "toolGateway":{"catalogDigest":server.digest,"mode":"fenced-v1","token":"fixture-gateway-grant","productFence":7,"grantGeneration":2}
     }))?;
     Tree::admit_request(f, worker, request, now, true, async move |tree, parent| {
         assert_eq!(tree.park(parent, 2).await?, Parked::Parked);
         tree.tick().await?;
         let inner = tree.called_workflow(parent).await?;
         let run = tree.claim().await?;
+        let cache = patina_tools::mcp::user_catalog::CatalogCache::default();
+        let reference = write_reference(&tree, run, &cache).await?;
         let write = writes::WriteRequest {
             tool_call_id: Uuid::now_v7(),
-            tool_name: "cancel_order",
-            arguments_sha256: [3; 32],
+            tool_name: &reference,
+            arguments_sha256: Sha256::digest(b"{}").into(),
         };
         let (leaf, pending) = prepare_write(&tree, run, write, owned).await?;
         let f = &tree.f;
-        let live = gateway::live_gateway(&f.pool, leaf)
+        let mut live = gateway::live_gateway(&f.pool, leaf)
             .await?
             .ok_or("missing nested grant")?;
+        live.confirm_catalog(&cache).await?;
         let sent = writes::authorize_write(&f.pool, leaf, write, pending, &live)
             .await?
             .ok_or("write refused")?;

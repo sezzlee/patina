@@ -48,10 +48,42 @@ async fn gateway_listener() -> TestResult<tokio::net::TcpListener> {
     Ok(tokio::net::TcpListener::bind((ip, 0)).await?)
 }
 
+#[derive(Default)]
+pub(super) struct WorkflowGate {
+    pub armed: std::sync::atomic::AtomicBool,
+    pub entered: Notify,
+    pub release: Notify,
+    pub drift: std::sync::atomic::AtomicBool,
+}
+
+pub(super) fn workflow_offer(changed: bool) -> TestResult<(String, Value)> {
+    let mut definitions = vec![];
+    let mut tools = vec![];
+    for (name, effect) in [
+        ("Read-Record", if changed { "write" } else { "read" }),
+        ("Write-Record", "write"),
+    ] {
+        let meta = json!({"sourceId":"fixture","connectionId":"one","authorizationRevision":"1","effect":effect});
+        let mut tool = json!({"name":name,"description":"Fixture operation","inputSchema":{"type":"object","additionalProperties":false}});
+        let mut projection = tool.clone();
+        projection
+            .as_object_mut()
+            .unwrap()
+            .extend(meta.as_object().unwrap().clone());
+        definitions.push(serde_json::from_value(projection)?);
+        tool["_meta"] = json!({"patina/gateway":meta});
+        tools.push(tool);
+    }
+    Ok((
+        patina_contracts::v1::gateway_catalog_digest(&definitions)?,
+        json!(tools),
+    ))
+}
+
 pub(super) async fn gateway_script(
     calls: Arc<std::sync::atomic::AtomicUsize>,
     write_reply: &'static str,
-    gate: Option<Arc<(Notify, Notify)>>,
+    gate: Option<Arc<WorkflowGate>>,
     result_override: Option<Value>,
 ) -> TestResult<super::subscription::Server> {
     use super::subscription::{Server, response};
@@ -66,9 +98,11 @@ pub(super) async fn gateway_script(
             let message: Value = serde_json::from_slice(&body).unwrap();
             let result = match message["method"].as_str() {
                 Some("initialize") => {
-                    if let Some(gate) = gate {
-                        gate.0.notify_one();
-                        gate.1.notified().await;
+                    if let Some(gate) = gate
+                        && gate.armed.swap(false, Ordering::SeqCst)
+                    {
+                        gate.entered.notify_one();
+                        gate.release.notified().await;
                     }
                     json!({"protocolVersion":"2025-11-25","capabilities":{"tools":{}},
                 "serverInfo":{"name":"fixture","version":"1"}})
@@ -76,7 +110,28 @@ pub(super) async fn gateway_script(
                 Some("notifications/initialized") => {
                     return response(StatusCode::ACCEPTED, "application/json", "");
                 }
+                Some("tools/list") => {
+                    let meta = &message["params"]["_meta"]["patina/gateway"];
+                    let scope = &meta["scope"];
+                    assert_ne!(
+                        scope["sessionId"].is_string(),
+                        scope["gatewayScopeId"].is_string()
+                    );
+                    let confirm = meta["confirmOnly"] == true;
+                    let (digest, tools) =
+                        workflow_offer(gate.is_some_and(|g| g.drift.load(Ordering::SeqCst)))
+                            .unwrap();
+                    json!({"tools":if confirm {json!([])} else {tools},"_meta":{"patina/gateway":{"confirmed":confirm,"catalogDigest":digest}}})
+                }
                 Some("tools/call") => {
+                    let meta = &message["params"]["_meta"]["patina/gateway"];
+                    if meta["workflowId"].is_string() {
+                        assert_ne!(
+                            meta["sessionId"].is_string(),
+                            meta["gatewayScopeId"].is_string()
+                        );
+                        assert_eq!(meta["catalogDigest"], workflow_offer(false).unwrap().0);
+                    }
                     assert_eq!(
                         request.headers()["authorization"],
                         format!("Bearer {ECHO_TOKEN}")
@@ -171,10 +226,22 @@ pub(crate) async fn claim_gateway_session(
     fixture: &Fixture,
     session_id: SessionId,
 ) -> TestResult<ClaimedRun> {
+    claim_session(fixture, session_id, false).await
+}
+
+pub(super) async fn claim_session(
+    fixture: &Fixture,
+    session_id: SessionId,
+    workflow: bool,
+) -> TestResult<ClaimedRun> {
     use patina_store::runs::{RequestedTools, accept_run_with_tools};
     let pool = &fixture.pool;
-    let grant = serde_json::from_value(json!({"mode":"fenced-v1","token":ECHO_TOKEN,
-        "productFence":1,"grantGeneration":1}))?;
+    let mut wire =
+        json!({"mode":"fenced-v1","token":ECHO_TOKEN,"productFence":1,"grantGeneration":1});
+    if workflow {
+        wire["catalogDigest"] = json!(workflow_offer(false)?.0);
+    }
+    let grant = serde_json::from_value(wire)?;
     let admission = RunAdmission {
         application_id: fixture.app,
         session_id,
@@ -197,8 +264,33 @@ pub(crate) async fn claim_gateway_session(
         gateway: Some(&grant),
         ..Default::default()
     };
+    let listed = if workflow {
+        let AcceptRunOutcome::CatalogRequired(pending) =
+            accept_run_with_tools(pool, &admission, requested).await?
+        else {
+            return Err("missing listing".into());
+        };
+        Some(
+            pending
+                .list(
+                    &patina_tools::mcp::user_catalog::CatalogCache::default(),
+                    &grant,
+                )
+                .await?,
+        )
+    } else {
+        None
+    };
     assert!(matches!(
-        accept_run_with_tools(pool, &admission, requested).await?,
+        accept_run_with_tools(
+            pool,
+            &admission,
+            RequestedTools {
+                listed: listed.as_ref(),
+                ..requested
+            }
+        )
+        .await?,
         AcceptRunOutcome::Accepted(_)
     ));
     fixture.claim().await
@@ -423,7 +515,7 @@ pub(super) async fn run_declined_gateway_write(
     calls: &std::sync::atomic::AtomicUsize,
 ) -> TestResult {
     use crate::gateway::{Gateways, RunTools};
-    let name = pin_gateway_tool(fixture, claim, Effect::Write).await?;
+
     let gateways = Gateways::default();
     let gateway = gateways
         .prepare(
@@ -438,7 +530,9 @@ pub(super) async fn run_declined_gateway_write(
         .catalog()
         .map_err(|_| "gateway catalog failed")?
         .with_discovery(true)?;
-    let reference = &catalog.get(name).unwrap().remote().unwrap().reference;
+    let (definition, tool) = catalog.deferred().next().ok_or("no gateway tool")?;
+    let reference = &tool.reference;
+    assert!(definition.mutates());
     let provider = ProviderScript::new(
         &catalog,
         [
@@ -526,7 +620,9 @@ pub(super) async fn run_gateway_call(
     effect: Effect,
 ) -> TestResult {
     use crate::gateway::{Gateways, RunTools};
-    let name = pin_gateway_tool(fixture, claim, effect).await?;
+    if claim.workflow_id.is_none() {
+        pin_gateway_tool(fixture, claim, effect).await?;
+    }
     let gateways = Gateways::default();
     let gateway = gateways
         .prepare(
@@ -541,7 +637,9 @@ pub(super) async fn run_gateway_call(
         .catalog()
         .map_err(|_| "gateway catalog failed")?
         .with_discovery(true)?;
-    let reference = &catalog.get(name).unwrap().remote().unwrap().reference;
+    let (definition, tool) = catalog.deferred().next().ok_or("no gateway tool")?;
+    let reference = &tool.reference;
+    let name = definition.name();
     let provider = ProviderScript::discovery(&catalog, reference);
     let tools = RunTools {
         reporting: None,

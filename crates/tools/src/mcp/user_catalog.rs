@@ -28,8 +28,6 @@ pub enum Refusal {
     ListingFailed,
     #[error("The gateway catalog exceeded a discovery limit.")]
     LimitExceeded,
-    #[error("Workflows do not support per-user gateway catalogs.")]
-    Unsupported,
 }
 
 mod cache;
@@ -57,6 +55,7 @@ pub struct CatalogKey {
     pub digest: String,
 }
 
+#[derive(Clone)]
 pub struct Definition {
     pub name: String,
     pub write: bool,
@@ -91,6 +90,11 @@ impl CatalogTools {
         self.0
             .iter()
             .find(|t| t.source_id == source && t.name == name)
+    }
+
+    #[must_use]
+    pub fn as_slice(&self) -> &[GatewayCatalogTool] {
+        &self.0
     }
 
     #[must_use]

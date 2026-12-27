@@ -18,6 +18,8 @@ from patina_eval.contract import HOME, Configuration
 from patina_eval.evidence import summarize
 from patina_eval.seed import API, seed
 from patina_eval.suites.gateway import cases
+from patina_eval.suites.interaction import confirmed_cancellation
+from patina_eval.suites.mcp import grant as catalog_grant
 from patina_eval.suites.orders import Orders, serve
 
 TASK = tomllib.loads((HOME / "manifests/scripted.toml").read_text())["nested"]
@@ -43,7 +45,7 @@ def agent(profile, pin=None):
     return {"type": "inline", "definition": definition}
 
 
-def launch(api, caller, label, **options):
+def launch(api, caller, label, *, before=None, **options):
     body = {
         **options,
         "definition": {
@@ -68,6 +70,13 @@ def launch(api, caller, label, **options):
         .isoformat(timespec="milliseconds")
         .replace("+00:00", "Z"),
     }
+    if before:
+        definition = body["definition"]["definition"]
+        definition["root"] = {
+            "kind": "sequence",
+            "id": "steps",
+            "steps": [before, definition["root"]],
+        }
     deadline = monotonic() + TASK["seconds"]
     flow = (
         api.http.post("workflows", json=body, headers={"Idempotency-Key": uuid4().hex})
@@ -419,9 +428,7 @@ def test_inner_question_belongs_to_the_visible_workflow_step(
 @resource_arms
 def test_lost_nested_write_receipt_stops_caller(fixture_worker, request, expanded):
     # The signed order fixture commits once, then drops the acknowledgement.
-    orders = Orders(
-        next(c for c in cases() if c.flow == "uncertain"), static_workflow=True
-    )
+    orders = Orders(next(c for c in cases() if c.flow == "uncertain"))
     stack = ExitStack()
     request.addfinalizer(stack.close)
 
@@ -444,24 +451,20 @@ def test_lost_nested_write_receipt_stops_caller(fixture_worker, request, expande
     )
     api = Patina(API, secret, "synthetic", "tester")
     request.addfinalizer(api.close)
-    grant = {
-        "mode": "fenced-v1",
-        "token": orders.token,
-        "productFence": 1,
-        "grantGeneration": 1,
-    }
-
     pin = {"type": "catalog", "id": review["entryId"], "version": review["version"]}
     flow, deadline = launch(
         api,
         agent(profile, pin),
         "lost-receipt-expanded" if expanded else "lost-receipt-default",
-        toolGateway=grant,
+        gatewayScopeId=str(uuid4()),
+        toolGateway=catalog_grant(orders.token, orders.catalog_digest),
         **options,
     )
     with inner_input(api, flow, deadline) as (caller, leaf, key):
-        approval = api.input(leaf, key)["request"]
-        assert approval["source"] == "gateway" and approval["tool"] == "cancel_order"
+        detail = api.input(leaf, key)
+        assert detail["request"]["source"] == "gateway"
+        assert confirmed_cancellation(detail, orders.case.order)
+        assert detail["catalogApproval"]["authorizationRevision"] == "v1"
         assert not orders.deliveries
         orders.approving = True
         api.answer(leaf, key, action="approve")
@@ -479,3 +482,45 @@ def test_lost_nested_write_receipt_stops_caller(fixture_worker, request, expande
     assert_extends(first, discovered)
     assert_extends(search, dispatched)
     assert ("Direct children available here 1." in first) == expanded
+
+
+def test_workflow_catalog_change_between_direct_read_and_agent(scenario):
+    read = call("call_tool", "second")
+    read["calls"][0].update(refFrom="find", tool="records.get")
+    case = scenario(
+        call("search_tools", "find"),
+        read,
+        {"text": "Read complete."},
+        discovery="changing",
+    )
+    original = case.gateway.catalog_digest
+    flow, deadline = launch(
+        case.api,
+        case.agent,
+        "changing-offer",
+        before={
+            "kind": "tool",
+            "id": "first",
+            "target": {
+                "source": "gateway",
+                "sourceId": "records",
+                "name": "records.get",
+                "effect": "read",
+                "inputSchema": {"type": "object", "additionalProperties": False},
+            },
+            "arguments": {"kind": "literal", "value": {}},
+            "outputSchema": {},
+            "timeoutMs": 5000,
+            "maxOutputBytes": 4096,
+        },
+        policy={"version": 1, "tools": {"gateway": {"mode": "all"}}},
+        gatewayScopeId=str(uuid4()),
+        toolGateway=catalog_grant(case.gateway.token, original),
+    )
+    assert finish(case.api, flow, deadline)["status"] == "succeeded"
+    assert case.gateway.catalog_digest != original
+    first, listed, called = case.requests()
+    assert_extends(first, listed)
+    assert_extends(listed, called)
+    assert "records.get" in listed and "fixture-record-731" in called
+    assert "records.previous" not in listed and "records.recent" not in listed

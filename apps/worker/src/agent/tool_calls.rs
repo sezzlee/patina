@@ -1541,7 +1541,6 @@ impl AgentRun<'_> {
         let target = &self.run.input["target"];
         let name = gateway
             .direct_name(&target["contract"])
-            .await?
             .ok_or_else(changed)?;
         let args = &self.run.input["arguments"];
         let catalog = gateway.catalog()?;
@@ -1601,6 +1600,7 @@ impl AgentRun<'_> {
                 checkpoint: json!({"target":"gateway","toolCallId":id}).to_string(),
             })));
         }
+        let rejected = matches!(outcome, DispatchOutcome::Rejected);
         let invalid = matches!(outcome, DispatchOutcome::InvalidOutput);
         // Direct results have their own validated byte limit and never enter model history.
         let mut result = view(outcome);
@@ -1610,6 +1610,9 @@ impl AgentRun<'_> {
         self.record_completion(id, Some(definition), false, &result, &payload)
             .await?;
         let text = result.model;
+        if rejected {
+            return Err(changed());
+        }
         if invalid {
             return Err(RunError::Failed(super::failure(
                 FailureCode::InvalidToolOutput,

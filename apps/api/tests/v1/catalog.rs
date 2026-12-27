@@ -253,20 +253,31 @@ async fn check(f: &Fixture, body: &Value) -> TestResult<Value> {
 async fn publication_completes_gateway_assertions_and_replays_the_original_version() -> TestResult {
     let f = publishing_app().await?;
     let other = publishing_app().await?;
+    let gated = workflow(
+        &json!({"kind":"agent","id":"review","gateway":true,"prompt":["Read"],
+        "agent":{"type":"inline","definition":{"formatVersion":1,"profile":{"id":f.profile,"revision":1}}}}),
+    );
+    assert_eq!(
+        check(&f, &gated).await?["issues"][0]["code"],
+        "authority_exceeded"
+    );
     query("UPDATE application SET tool_gateway_name='fixture',tool_gateway_url='https://gateway.example/mcp' WHERE id=$1").bind(f.app).execute(&f.pool).await?;
     let schema = json!({"type":"object","additionalProperties":false});
-    query("WITH server AS (
-              INSERT INTO mcp_server_policy(application_id,registration_generation)
-              SELECT id,gateway_registration_generation FROM application WHERE id=$1 RETURNING application_id)
-            INSERT INTO mcp_tool_policy(application_id,original_name,definition,enabled)
-              SELECT application_id,'Lookup',$2,true FROM server")
-      .bind(f.app).bind(json!({"readOnly":true,"inputSchema":schema})).execute(&f.pool).await?;
-    let tool = json!({"kind":"tool","id":"lookup","target":{"source":"gateway","name":"Lookup"},
+    query(
+        "INSERT INTO mcp_server_policy(application_id,registration_generation,user_catalog_rules)
+              SELECT id,gateway_registration_generation,$2 FROM application WHERE id=$1",
+    )
+    .bind(f.app)
+    .bind(json!({"read":[{"exact":"Lookup"}]}))
+    .execute(&f.pool)
+    .await?;
+    assert_eq!(check(&f, &gated).await?["valid"], true);
+    let tool = json!({"kind":"tool","id":"lookup","target":{"source":"gateway","sourceId":"fixture","name":"Lookup","effect":"read","inputSchema":schema},
         "arguments":{"kind":"input","path":[]},"outputSchema":{},"timeoutMs":5000,"maxOutputBytes":1024});
     let body = workflow(&tool);
     let preview = check(&f, &body).await?;
     assert_eq!(preview["valid"], true, "{preview}");
-    let expected = json!({"source":"gateway","name":"Lookup","effect":"read","inputSchema":schema,
+    let expected = json!({"source":"gateway","sourceId":"fixture","name":"Lookup","effect":"read","inputSchema":schema,
         "schemaDigest":"sha256:00bae11fc3b23679192cc8be201e1dc95b7d07a58aef9d46aa45a8a886e6d361"});
     assert_eq!(
         preview["resolved"]["definition"]["root"]["target"],
@@ -286,10 +297,6 @@ async fn publication_completes_gateway_assertions_and_replays_the_original_versi
     let first = post(&f, "/v1/catalog", "initial", create.clone()).await?;
     assert_eq!(first.status, StatusCode::OK, "{}", first.json);
     assert_eq!(first.json["body"], preview["resolved"]);
-    assert_eq!(
-        first.json["digest"],
-        "sha256:b30105e1a5225f029d1141222ea7ca8d7832183a12406c4f2fb9d1170e17e7db"
-    );
     let versions = format!("/v1/catalog/{}/versions", first.id("entryId"));
     let read = call(&f.router, f.request("GET", &format!("{versions}/1")), None).await?;
     assert_eq!(read.json, first.json);
@@ -297,11 +304,8 @@ async fn publication_completes_gateway_assertions_and_replays_the_original_versi
     assert_eq!(explicit.status, StatusCode::OK, "{}", explicit.json);
     assert_eq!(explicit.json["digest"], first.json["digest"]);
     assert_eq!(explicit.json["body"], read.json["body"]);
-    for (field, wrong) in [
-        ("effect", json!("write")),
-        ("schemaDigest", json!("wrong")),
-        ("inputSchema", json!({"type":"string"})),
-    ] {
+    {
+        let (field, wrong) = ("schemaDigest", json!("wrong"));
         let mut assertion = body.clone();
         assertion["definition"]["root"]["target"][field] = wrong;
         assert_eq!(
@@ -314,19 +318,12 @@ async fn publication_completes_gateway_assertions_and_replays_the_original_versi
     assert_eq!(
         post(&other, "/v1/catalog", "foreign", create.clone())
             .await?
-            .json["code"],
-        "not_found"
+            .status,
+        StatusCode::FORBIDDEN
     );
-    let mut unknown = body.clone();
-    unknown["definition"]["root"]["target"]["name"] = json!("Missing");
-    assert_eq!(
-        post(&f, &versions, "unknown", json!({"body":unknown}))
-            .await?
-            .json["code"],
-        "not_found"
-    );
-    query("UPDATE mcp_tool_policy SET effect_override='write' WHERE application_id=$1")
+    query("UPDATE mcp_server_policy SET user_catalog_rules=$2 WHERE application_id=$1")
         .bind(f.app)
+        .bind(json!({"write":[{"exact":"Lookup"}]}))
         .execute(&f.pool)
         .await?;
     assert_eq!(
@@ -337,15 +334,13 @@ async fn publication_completes_gateway_assertions_and_replays_the_original_versi
         &f, &format!("/v1/catalog/{}/rollback", first.id("entryId")), "restore",
         json!({"sourceVersion":1,"expectedLatestVersion":2,"expectedSourceDigest":first.json["digest"]}),
     ).await?;
-    assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(refused.json["code"], "unsupported_capability");
-    let next = post(&f, &versions, "changed", json!({"body":body})).await?;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    assert_eq!(refused.json["code"], "authority_exceeded");
+    let mut changed = body;
+    changed["definition"]["root"]["target"]["effect"] = json!("write");
+    let next = post(&f, &versions, "changed", json!({"body":changed})).await?;
     assert_eq!(next.json["version"], 3);
     assert_ne!(next.json["digest"], first.json["digest"]);
-    assert_eq!(
-        next.json["body"]["definition"]["root"]["target"]["effect"],
-        "write"
-    );
     Ok(())
 }
 

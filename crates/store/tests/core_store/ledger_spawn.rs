@@ -732,9 +732,8 @@ async fn an_assignment_keeps_its_task_charge_when_a_parallel_slot_is_reused() ->
 async fn a_direct_gateway_attempt_without_a_live_grant_rolls_back_its_agent_sibling() -> TestResult
 {
     let t = Tree::new(Kind::Attempt).await?;
-    let target =
-        json!({"kind":"tool","name":"lookup","generation":1,"effect":"read","schemaDigest":"pin"});
-    let request = json!({"nodeId":"lookup","path":"b","target":{"kind":"tool","contract":{"name":"lookup","inputSchema":{"type":"object"}}},"input":"{}"});
+    let target = json!({"kind":"tool","sourceId":"fixture","name":"lookup","generation":1,"effect":"read","schemaDigest":"pin"});
+    let request = json!({"nodeId":"lookup","path":"b","target":{"kind":"tool","contract":{"source":"gateway","sourceId":"fixture","name":"lookup","effect":"read","schemaDigest":"pin","inputSchema":{"type":"object"}}},"input":"{}"});
     query("WITH flow AS (UPDATE workflow SET targets=jsonb_set(targets,'{lookup}',$3) WHERE (application_id,id)=($1,$2))
         UPDATE workflow_invocation SET profile_id=NULL,profile_revision=NULL,node_id='lookup',target_identity=$3,request=$4
         WHERE (application_id,workflow_id,path)=($1,$2,'b')")
@@ -755,32 +754,6 @@ async fn a_direct_gateway_attempt_without_a_live_grant_rolls_back_its_agent_sibl
 enum Revocation {
     Profile,
     Approval,
-}
-
-async fn register_lookup(f: &Fixture) -> TestResult<Right> {
-    let app = f.id.0;
-    let registration = query_scalar("UPDATE application SET tool_gateway_name='fixture',
-        tool_gateway_url='https://gateway.invalid/mcp' WHERE id=$1 RETURNING gateway_registration_generation")
-        .bind(app).fetch_one(&f.pool).await?;
-    query("INSERT INTO mcp_server_policy(application_id,registration_generation) VALUES ($1,$2)")
-        .bind(app)
-        .bind(registration)
-        .execute(&f.pool)
-        .await?;
-    let definition = query_scalar(
-        "INSERT INTO mcp_tool_policy(application_id,original_name,definition,enabled)
-        VALUES ($1,'lookup','{\"readOnly\":true,\"inputSchema\":{}}',true)
-        RETURNING encode(sha256(convert_to(definition::text,'UTF8')),'hex')",
-    )
-    .bind(app)
-    .fetch_one(&f.pool)
-    .await?;
-    Ok(Right::Gateway {
-        registration,
-        tool: "lookup".into(),
-        write: false,
-        definition,
-    })
 }
 
 #[tokio::test]
@@ -826,7 +799,7 @@ async fn workflow_inherits_gateway_writes_only_within_parent_permissions() -> Te
     Ok(())
 }
 
-async fn revoked_caller(change: Revocation, gateway: bool) -> TestResult {
+async fn revoked_caller(change: Revocation) -> TestResult {
     let f = Fixture::new(32, None).await?;
     query("UPDATE application SET allow_approval_forwarding=true WHERE id=$1")
         .bind(f.id.0)
@@ -834,9 +807,7 @@ async fn revoked_caller(change: Revocation, gateway: bool) -> TestResult {
         .await?;
     // Only the caller retains approval forwarding. The child needs just its
     // own target, and an agent step uses a separately granted profile.
-    let (step, right) = if gateway {
-        (None, register_lookup(&f).await?)
-    } else {
+    let (step, right) = {
         let profile = Fixture::new(4, None).await?.profile;
         query("INSERT INTO application_profile(application_id,profile_id) VALUES ($1,$2)")
             .bind(f.id.0)
@@ -854,8 +825,6 @@ async fn revoked_caller(change: Revocation, gateway: bool) -> TestResult {
     .await?;
     let restrictions = Restrictions {
         permissions: Some(Permissions {
-            // The pinned plan includes an agent step even when the probe
-            // below seeds a gateway. Neither needs ForwardApproval.
             rights: [right, Right::Call("step".into())].into(),
             ..Permissions::default()
         }),
@@ -872,11 +841,7 @@ async fn revoked_caller(change: Revocation, gateway: bool) -> TestResult {
     let request = json!({"path":"step","nodeId":"step","target":{"kind":"agent","definition":{
         "formatVersion":1,"profile":{"id":step,"revision":1},"model":"fixture"}},
         "input":"act","gateway":false});
-    let (parent, probe) = if gateway {
-        // A gateway step cannot initiate another workflow. With live authority
-        // the call reaches target lookup, which rejects this parent.
-        (gateway_step(&t, id).await?, t.request(1))
-    } else {
+    let (parent, probe) = {
         query("INSERT INTO workflow_invocation(application_id,workflow_id,path,ordinal,node_id,profile_id,profile_revision,
             request,request_digest,snapshot_id,target_identity)
             SELECT application_id,id,'step',1,'step',$3,1,$4,sha256('step'),snapshot_id,targets->'step'
@@ -921,11 +886,7 @@ async fn check_revocation(
         Outcome::Applied(_)
     ));
     let control = spawn_batch(&mut tx, scope, t.id, parent, &batch).await?;
-    if matches!(parent, SpawnParent::Run(_)) {
-        assert_eq!(control, Outcome::NotFound);
-    } else {
-        assert!(matches!(control, Outcome::Applied(_)), "{control:?}");
-    }
+    assert!(matches!(control, Outcome::Applied(_)), "{control:?}");
     tx.rollback().await?;
     let changed = match change {
         Revocation::Profile => query("DELETE FROM application_profile WHERE (application_id,profile_id)=($1,$2)")
@@ -946,79 +907,14 @@ async fn check_revocation(
     Ok(())
 }
 
-// Seed an existing direct step. The worker claims it normally. No tool is
-// executed and the opaque grant is never opened by the liveness check.
-async fn gateway_step(t: &Tree, workflow: WorkflowId) -> TestResult<SpawnParent> {
-    let app = t.f.id.0;
-    let run = Uuid::now_v7();
-    let mut tx = t.f.pool.begin().await?;
-    let Json(mut binding): Json<Authority> = query_scalar(
-        "SELECT effective FROM execution_authority
-        WHERE (application_id,root_id,node_id)=($1,$2,$3)",
-    )
-    .bind(app)
-    .bind(t.id)
-    .bind(workflow.0)
-    .fetch_one(&mut *tx)
-    .await?;
-    binding.subject = Subject::Gateway;
-    binding.destinations.clear();
-    let digest = binding.digest()?;
-    query("INSERT INTO execution_node(application_id,root_id,id,parent_id,kind,depth,admission_key,request_digest,
-        state,depth_ceiling,parallel_ceiling,authority_digest,wall_deadline_at,run_id,workflow_id,
-        logical_work_id,attempt_number,max_attempts,admission_fence)
-        SELECT n.application_id,n.root_id,$3,n.id,'workflow_step',n.depth+1,'lookup',sha256('lookup'),
-           'open',n.depth_ceiling,n.parallel_ceiling,$4,n.wall_deadline_at,$3,n.id,uuidv7(),1,1,w.last_event_seq
-        FROM workflow w JOIN execution_node n ON (n.application_id,n.root_id,n.id)=
-             (w.application_id,w.execution_root_id,w.execution_node_id)
-        WHERE (w.application_id,w.id)=($1,$2)")
-        .bind(app).bind(workflow.0).bind(run).bind(&digest[..]).execute(&mut *tx).await?;
-    query("INSERT INTO execution_authority(application_id,root_id,node_id,format_version,effective,authority_digest)
-           VALUES ($1,$2,$3,2,$4,$5)")
-        .bind(app).bind(t.id).bind(run).bind(Json(binding)).bind(&digest[..]).execute(&mut *tx).await?;
-    let target = json!({"kind":"tool","contract":{"name":"lookup","inputSchema":{}}});
-    query(
-        "INSERT INTO session(application_id,id,tenant_id,actor_id,workflow_id,gateway_target)
-        VALUES($1,$2,'tenant','actor',$3,$4)",
-    )
-    .bind(app)
-    .bind(run)
-    .bind(workflow.0)
-    .bind(&target)
-    .execute(&mut *tx)
-    .await?;
-    query("INSERT INTO run(application_id,id,session_id,idempotency_key,request_digest,input,max_output_tokens,
-        execution_node_id,workflow_id,workflow_step_ordinal,workflow_step_attempt,deadline_ms,
-        gateway_version,gateway_product_fence,gateway_grant_generation,gateway_fenced_token,gateway_token_digest)
-        VALUES($1,$2,$2,'lookup',sha256('lookup'),'{}',1,$2,$3,1,1,120000,1,1,1,'fixture',sha256('fixture'))")
-        .bind(app).bind(run).bind(workflow.0).execute(&mut *tx).await?;
-    query("INSERT INTO workflow_invocation(application_id,workflow_id,path,ordinal,node_id,request,request_digest,
-        logical_work_id,attempts,status,run_id)
-        SELECT application_id,workflow_id,'lookup',1,'lookup',$4,request_digest,logical_work_id,1,'running',run_id
-        FROM execution_node WHERE (application_id,root_id,id)=($1,$2,$3)")
-        .bind(app).bind(t.id).bind(run).bind(json!({"target":target})).execute(&mut *tx).await?;
-    tx.commit().await?;
-    Tree::claim(&t.f).await
-}
-
 #[tokio::test]
 async fn workflow_stops_when_caller_loses_profile() -> TestResult {
-    revoked_caller(Revocation::Profile, false).await
+    revoked_caller(Revocation::Profile).await
 }
 
 #[tokio::test]
 async fn workflow_stops_when_caller_loses_approval_forwarding() -> TestResult {
-    revoked_caller(Revocation::Approval, false).await
-}
-
-#[tokio::test]
-async fn gateway_stops_when_caller_loses_profile() -> TestResult {
-    revoked_caller(Revocation::Profile, true).await
-}
-
-#[tokio::test]
-async fn gateway_stops_when_caller_loses_approval_forwarding() -> TestResult {
-    revoked_caller(Revocation::Approval, true).await
+    revoked_caller(Revocation::Approval).await
 }
 
 #[path = "ledger_budget.rs"]

@@ -49,6 +49,7 @@ fn submission_defaults_and_strict_profile_selection() -> Result<(), Box<dyn std:
 fn submission_serialization_omits_gateway_token() -> Result<(), serde_json::Error> {
     let token = "abcdefghijklmnop";
     let mut wire = submission();
+    wire["gatewayScopeId"] = json!("99000000-0000-4000-8000-000000000001");
     wire["toolGateway"] = json!({
         "mode": "fenced-v1", "token": token, "grantGeneration": 1, "productFence": 2
     });
@@ -79,12 +80,19 @@ fn submission_digest_binds_content_and_fence_but_not_the_replaceable_token()
     wire["input"]["a"] = json!(9_007_199_254_740_992_u64);
     assert_ne!(digest(&wire)?, plain);
     let no_grant = digest(&wire)?;
+    wire["gatewayScopeId"] = json!("99000000-0000-4000-8000-000000000001");
     wire["toolGateway"] =
         json!({"mode":"fenced-v1","token":"abcdefghijklmnop","grantGeneration":1,"productFence":2});
     let fenced = digest(&wire)?;
     assert_ne!(fenced, no_grant);
     wire["toolGateway"]["token"] = json!("1234567890123456");
     assert_eq!(digest(&wire)?, fenced);
+    wire["toolGateway"]["catalogDigest"] = json!("a".repeat(64));
+    assert_ne!(digest(&wire)?, fenced);
+    let pinned = digest(&wire)?;
+    wire["gatewayScopeId"] = json!("99000000-0000-4000-8000-000000000002");
+    assert_ne!(digest(&wire)?, pinned);
+    let fenced = digest(&wire)?;
     for field in ["productFence", "grantGeneration"] {
         let mut changed = wire.clone();
         changed["toolGateway"][field] = json!(3);
@@ -116,6 +124,7 @@ fn submission_rejects_out_of_bounds_limits_input_and_gateway() -> Result<(), ser
     wire["definition"]["definition"]["root"]["gateway"] = json!(true);
     let request: SubmitWorkflowRequest = serde_json::from_value(wire.clone())?;
     assert_eq!(request.validate().unwrap_err().path, "toolGateway");
+    wire["gatewayScopeId"] = json!("99000000-0000-4000-8000-000000000001");
     wire["toolGateway"] =
         json!({"mode":"fenced-v1","token":"short","grantGeneration":1,"productFence":2});
     let request: SubmitWorkflowRequest = serde_json::from_value(wire)?;

@@ -26,7 +26,6 @@ class Gateway:
     log: Path
     catalog_reads: tuple[str, ...]
     catalog_writes: tuple[str, ...]
-    static_workflow = False
 
     @property
     def catalog_digest(self):

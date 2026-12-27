@@ -3,11 +3,11 @@ title: Kullanıcıya özel araçlar sunma
 description: Araçları run başında sabitleyin, her gösterimden önce erişimi doğrulayın ve çağrıları gateway üzerinde denetleyin.
 ---
 
-Herkes aynı araç tanımlarını kullanıyorsa ve araçları operatör yönetiyorsa varsayılan **sabit** modu kullanın. `toolGateway.catalogDigest` alanını göndermeyin. Tanımlar hesaba, bağlantılara veya gizlilik ayarlarına göre değişiyorsa **kullanıcıya özel** modu seçin. Bu mod normal run’ları ve yalnızca okuma yapabilen özel alt ajanları destekler. İş akışları için sabit gateway gerekir.
+Herkes aynı araç tanımlarını kullanıyorsa ve araçları operatör yönetiyorsa varsayılan **sabit** modu kullanın. `toolGateway.catalogDigest` alanını göndermeyin. Tanımlar hesaba, bağlantılara veya gizlilik ayarlarına göre değişiyorsa **kullanıcıya özel** modu seçin. İş akışlarında kullanıcıya özel gateway gerekir. Normal run’larda sabit mod kullanılabilir.
 
 ## Kataloğu hazırlayın
 
-Sunucunuzda yalnızca bu uygulama, kiracı, kullanıcı, oturum ve erişim kapsamı için izin verilen tanımları bir araya getirin. Bağlantı kimliğini ekleyin. Erişim değiştiğinde yetki sürümünü artırın. Gizli bilgileri özeti hesaplamadan önce çıkarın.
+Sunucunuzda yalnızca bu uygulama, kiracı, kullanıcı ve erişim kapsamı için izin verilen tanımları bir araya getirin. Bağlantı kimliğini ekleyin. Erişim değiştiğinde yetki sürümünü artırın. Gizli bilgileri özeti hesaplamadan önce çıkarın.
 
 ```json
 [
@@ -43,9 +43,15 @@ Sonucu run veya oturum turu isteğinde `toolGateway` olarak gönderin. Erişim b
 
 Başka bir dil kullanıyorsanız `{"format":"gateway-catalog-v1","tools":[...]}` nesnesini boşluksuz UTF-8 JSON olarak kodlayın. Araçları özgün adlarına göre UTF-16 kod birimi sırasıyla dizin. Nesne anahtarlarını her düzeyde aynı kuralla sıralayın. JavaScript dizi indisi olan anahtarlar önce sayısal sırayla gelir. Dizilerin sırasını ve Unicode yazımını koruyun. Sayı ve metinlerde JavaScript JSON kodlamasını kullanın. Eksik `outputSchema` alanını atlayın. Eksik `description` için boş metin, eksik `effect` için `write` kullanın. `encodeGatewayCatalog` bu metni, `gatewayCatalogDigest` baytların SHA-256 özetini küçük harfli onaltılık biçimde verir. Tek tanımın özetini bulmak için yalnızca o aracı içeren kataloğun özetini alın.
 
+## İş akışı yetkileri
+
+[Bağımsız iş akışında](/tr/docs/guides/catalog#gateway-araçları) aynı yetkiyi `toolGateway` alanında, kapsamı yanında `gatewayScopeId` olarak gönderin. Uygulamanız bu UUID değerini belirtece bağlar. Her listeleme, doğrulama ve çağrıda kapsamı denetleyin. Sohbetten çağrılan iş akışları ilk `sessionId` değerini korur. Denemenin özel oturumuna geçmeyin. Çağrılar son doğrulanan özeti taşır.
+
+Belirteç onay bekleme süresi dahil tüm iş akışı boyunca geçerli olmalıdır. İş akışı yetkisi yenilenemez. Kimlik doğrulaması başarısız olursa adım çağrı gönderemez. Güncel doğrulama olmadan açık bir onay yazmaya izin vermez. İsteği reddedin veya süresinin dolmasını bekleyin. Yeni iş akışı başlatmadan önce belirsiz yazmaların sonucunu denetleyin.
+
 ## Listeleme ve doğrulama
 
-MCP başlatıldıktan sonra her `tools/list` isteğinin belirtecini doğrulayın. `params._meta["patina/gateway"]` içinde `format` değeri `gateway-catalog-v1` olur. `confirmOnly` alanını okuyun. `scope` içindeki `applicationId`, `registration`, `tenantId`, `actorId` ve `sessionId` alanlarını verdiğiniz yetkiyle karşılaştırın. Patina beklediği özeti göndermez. Özeti güncel erişimden hesaplayın.
+MCP başlatıldıktan sonra her `tools/list` isteğinin belirtecini doğrulayın. `params._meta["patina/gateway"]` içinde `format` değeri `gateway-catalog-v1` olur. `confirmOnly` alanını okuyun. `scope` içindeki `applicationId`, `registration`, `tenantId`, `actorId` alanlarıyla `sessionId` veya `gatewayScopeId` alanlarından yalnızca birini verdiğiniz yetkiyle karşılaştırın. Patina beklediği özeti göndermez. Özeti güncel erişimden hesaplayın.
 
 Tam listede her aracın adını, açıklamasını ve şemalarını MCP aracına koyun. `sourceId`, `connectionId`, `authorizationRevision` ve `effect` alanlarını aracın `_meta["patina/gateway"]` nesnesinde gönderin. Her sayfada `result._meta["patina/gateway"].catalogDigest` kataloğun tamamının özeti olmalıdır. `result.tools` ile birlikte gerekirse sonraki `params.cursor` için benzersiz bir `nextCursor` döndürün. `result.ttlMs` beş dakikalık önbellek süresini kısaltabilir.
 
@@ -95,7 +101,7 @@ Model `search_tools` ve `call_tool` kullanır. Referansları olduğu gibi iletin
 Gateway her okuma ve yazma çağrısında yetkiyi yeniden denetlemelidir. Şu kontrolleri işlemle birlikte uygulayın.
 
 1. Belirteci doğrulayın. Belirteci anahtar olarak kullanıp `patina/gateway/fenced-v1\n` ve ardından ham istek gövdesi üzerinde HMAC-SHA-256 hesaplayın. Onaltılık sonucu `X-Patina-Signature` ile sabit zamanda karşılaştırın.
-2. `params._meta["patina/gateway"]` kapsamını doğrulayın. Aynı kiracı ve kullanıcıyla `GET /v1/runs/{run_id}/gateway-grant` çağrısını yapın. Run, deneme, router ve ürün sayaçları ile yetki sürümünü karşılaştırın. Oturumu ve kayıt sürümünü kendi kayıtlarınızdan denetleyin.
+2. `params._meta["patina/gateway"]` kapsamını doğrulayın. Aynı kiracı ve kullanıcıyla `GET /v1/runs/{run_id}/gateway-grant` çağrısını yapın. Run, deneme, router ve ürün sayaçları ile yetki sürümünü karşılaştırın. Yetki kapsamını ve kayıt sürümünü kendi kayıtlarınızdan denetleyin.
 3. Erişimi, `catalogDigest` ve `definitionDigest` değerlerini yeniden hesaplayın. `sourceId`, `connectionId`, `authorizationRevision`, özgün araç adı ve etkiyi karşılaştırın. Argümanları doğrulayın. Uyuşmazlıkta bağlı hizmeti çağırmayın.
 4. Yazmada `X-Patina-Call` içindeki Ed25519 JWS imzasını güvenilir yayıncının `/.well-known/patina-jwks.json` anahtarlarıyla doğrulayın. Anahtar kimliğini, algoritmayı, yayıncıyı, hedefi, zamanları, ham gövdenin SHA-256 özetini, aracı, kayıt sürümünü ve üst veriyi denetleyin. `jti` işlem kimliğiyle eşleşmelidir. Aynı uygulama ve işlem kimliğini yalnızca bir kez yürütün. Aynı kimlikle farklı gövdeyi reddedin.
 
@@ -105,7 +111,7 @@ Gateway her okuma ve yazma çağrısında yetkiyi yeniden denetlemelidir. Şu ko
 
 Gateway kendi onayını alıyorsa bu işlemi gateway yönetir. Hatırlanan izinler her iki modda da uygulamada kalır. Sonucu bilinmeyen bir yazma `needs_attention` durumuna yol açabilir. Tekrar denemeden önce işlemin sonucunu kontrol edin.
 
-Run çalışırken veya girdi beklerken `actor.getGatewayGrant(runId)` çağrısından dönen `attemptId`, `routerFence`, `productFence` ve `grantGeneration` alanlarını `expected` içine koyun. `actor.rotateGatewayGrant(runId, { expected, productFence, token })` ile farklı bir belirteç gönderin. Ürün sayacını düşürmeyin. Çakışmada güncel yetkiyi yeniden okuyun. Yenileme kataloğu değiştirmez ve bekleyen onayı geçersiz kılar. Yeni işlem için yeniden onay alın.
+Normal bir run çalışırken veya girdi beklerken `actor.getGatewayGrant(runId)` çağrısından dönen `attemptId`, `routerFence`, `productFence` ve `grantGeneration` alanlarını `expected` içine koyun. `actor.rotateGatewayGrant(runId, { expected, productFence, token })` ile farklı bir belirteç gönderin. Ürün sayacını düşürmeyin. Çakışmada güncel yetkiyi yeniden okuyun. Yenileme kataloğu değiştirmez ve bekleyen onayı geçersiz kılar. Yeni işlem için yeniden onay alın.
 
 Kullanıcı ve erişim kapsamlarını farklı oturumlarda tutun. Eski konuşma içeriği artık görünmemeliyse yeni oturum açın. Model veya araç özel bilgileri metinlerde ve sonuçlarda tekrarlayabilir. Olaylara ve geçmişe erişimi kısıtlayın. İstekleri, onayları ve yanıtları günlüğe yazmayın.
 
@@ -122,7 +128,6 @@ Kullanıcı ve erişim kapsamlarını farklı oturumlarda tutun. Eski konuşma i
 | `gateway_catalog_listing_failed` | Belirteci, MCP başlangıcını, şemaları, kimlikleri ve doğrulama yanıtını denetleyin.                              |
 | `gateway_catalog_limit_exceeded` | Kataloğu küçültün veya gecikmeyi azaltın.                                                                        |
 | `gateway_tools_unavailable`      | Tekrar göndermeden önce `details.unavailableTools` listesini kontrol edin.                                       |
-| `gateway_catalog_unsupported`    | Normal run veya sabit gateway kullanın.                                                                          |
 | `tool_contract_changed`          | Eski referansları bırakın. Yazmaları kontrol ettikten sonra yeni run başlatın.                                   |
 | `tool_gateway_unavailable`       | Kaydı, yetkiyi ve gateway erişimini denetleyin. Tekrardan önce run durumuna bakın.                               |
 

@@ -68,6 +68,7 @@ impl GatewayTools<'_> {
                     },
                 )));
             }
+            Ok(None) if context.workflow_schema().is_some() => return DispatchOutcome::Rejected,
             Ok(None) | Err(_) => return DispatchOutcome::RejectedWithMessage(
                 "Gateway writes require an enabled tool and either gateway authorization or valid forwarded approval.".into(),
             ),

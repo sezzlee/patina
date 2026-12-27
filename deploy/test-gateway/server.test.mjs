@@ -26,7 +26,6 @@ async function fixture(t, mode, workflow = false) {
       env: {
         PORT: '0',
         PATINA_DISCOVERY_FIXTURE: mode,
-        PATINA_STATIC_WORKFLOW: workflow ? '1' : '',
         GATEWAY_TOKEN: token,
         ROUTER_APP_KEY: randomUUID(),
         ROUTER_API_URL: 'http://127.0.0.1:' + router.address().port,
@@ -67,10 +66,9 @@ async function fixture(t, mode, workflow = false) {
     tenantId: 'synthetic',
     actorId: 'tester',
     applicationId: randomUUID(),
-    sessionId: randomUUID(),
+    [workflow ? 'gatewayScopeId' : 'sessionId']: randomUUID(),
     registration: 2,
   };
-  if (workflow) return { rpc };
   const list = await rpc('tools/list', {
     format: 'gateway-catalog-v1',
     scope,
@@ -235,13 +233,29 @@ for (const [mode, sourceId, names, catalogDigest, definitionDigest, args] of [
   );
 }
 
-test('workflow orders explicitly retain static discovery', async (t) => {
-  const { rpc } = await fixture(t, '', true);
-  const { result } = await (await rpc('tools/list', {})).json();
-  assert.equal(result._meta, undefined);
-  assert.equal(
-    result.tools.find((tool) => tool.name === 'cancel_order').annotations
-      .readOnlyHint,
-    false,
-  );
+test('workflow reads bind one workflow scope to listing and signed calls', async (t) => {
+  const { rpc, scope, meta } = await fixture(t, 'direct', true);
+  assert.equal((await rpc('tools/call', meta)).status, 200);
+  for (const changes of [
+    { gatewayScopeId: randomUUID() },
+    { sessionId: null },
+    { sessionId: scope.gatewayScopeId },
+    { gatewayScopeId: undefined, sessionId: scope.gatewayScopeId },
+    { gatewayScopeId: undefined },
+  ]) {
+    assert.equal(
+      (
+        await rpc('tools/list', {
+          format: 'gateway-catalog-v1',
+          confirmOnly: true,
+          scope: { ...scope, ...changes },
+        })
+      ).status,
+      403,
+    );
+    assert.equal(
+      (await rpc('tools/call', { ...meta, ...changes })).status,
+      403,
+    );
+  }
 });

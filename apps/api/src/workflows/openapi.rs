@@ -64,11 +64,14 @@ pub(crate) fn operations() -> Vec<Route> {
                             "Workflow authority or application policy envelope exceeded.",
                         ),
                         ("404", "Workflow or dependency unavailable."),
-                        ("409", "Idempotency key conflict."),
+                        (
+                            "409",
+                            "Idempotency key conflict or gateway catalog mismatch.",
+                        ),
                         ("413", "Request body too large."),
                         (
                             "422",
-                            "Plan limit exceeded, unsupported definition or no registered gateway. Per-user gateways return gateway_catalog_unsupported.",
+                            "Plan limit exceeded, unsupported definition or no registered gateway.",
                         ),
                         ("429", "The application reached its monthly USD budget."),
                         (

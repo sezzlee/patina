@@ -3,11 +3,11 @@ title: Offer tools by user
 description: Bind a gateway offer to a run, confirm access before disclosure and verify calls before execution.
 ---
 
-Choose **static** (the default) when everyone uses the same definitions and the operator manages each tool. Omit `toolGateway.catalogDigest`. Choose **per user** when accounts, connected sources or privacy settings change the definitions a person can see. Use ordinary runs and private read-only delegates. Workflows require a static gateway.
+Choose **static** (the default) when everyone uses the same definitions and the operator manages each tool. Omit `toolGateway.catalogDigest`. Choose **per user** when accounts, connected sources or privacy settings change the definitions a person can see. Workflows require a per-user gateway. Static mode remains available for ordinary runs.
 
 ## Build one offer
 
-On your server, project exactly the definitions allowed for this application, tenant, actor, session and access scope. Include the connection identity and advance its authorization revision when access changes. Remove private material before hashing. For example, one read-only offer is
+On your server, project exactly the definitions allowed for this application, tenant, actor and authorization scope. Include the connection identity and advance its authorization revision when access changes. Remove private material before hashing. For example, one read-only offer is
 
 ```json
 [
@@ -45,9 +45,15 @@ Pass the result as `toolGateway` on the run or session turn. Keep bearer tokens 
 
 For another language, encode `{"format":"gateway-catalog-v1","tools":[...]}` as compact UTF-8 JSON. Sort tools by original name in UTF-16 code unit order. Recursively sort object keys the same way, with JavaScript array-index keys first in numeric order. Preserve array order and Unicode spelling. Use JavaScript JSON number and string encoding. Omit absent `outputSchema`, default missing `description` to an empty string and missing `effect` to `write`. Hash those bytes with SHA-256 and use lowercase hex. `encodeGatewayCatalog` returns the string and `gatewayCatalogDigest` returns its digest. Hash a one-element offer to obtain the individual definition digest.
 
+## Workflow grants
+
+For a [standalone workflow](/docs/guides/catalog#direct-gateway-steps), pass the same grant as `toolGateway` and include `gatewayScopeId` alongside it. Bind this UUID to the bearer at issuance. Check it on every listing, confirmation and call. A workflow called from chat keeps the original `sessionId`. Never switch to an attempt's private session. Calls carry the currently confirmed digest.
+
+Issue a bearer that covers the workflow deadline, including expected approval waits. Workflow grants cannot be renewed. If authentication fails, the step cannot dispatch. An open approval cannot authorize a write without fresh confirmation. Decline it or let the wait expire. Reconcile uncertain writes before starting another workflow.
+
 ## Serve listing and confirmation
 
-After MCP initialization, authenticate each `tools/list` request with its bearer. Under `params._meta["patina/gateway"]` expect `format` equal to `gateway-catalog-v1`, `confirmOnly` and a `scope` containing `applicationId`, `registration`, `tenantId`, `actorId` and `sessionId`. Match that scope to your own grant. Patina omits the expected digest. Recompute it independently from current access.
+After MCP initialization, authenticate each `tools/list` request with its bearer. Under `params._meta["patina/gateway"]` expect `format` equal to `gateway-catalog-v1`, `confirmOnly` and a `scope` containing `applicationId`, `registration`, `tenantId`, `actorId` and exactly one of `sessionId` or `gatewayScopeId`. Match that scope to your own grant. Patina omits the expected digest. Recompute it independently from current access.
 
 For a full listing, put each definition's name, description and schemas on the MCP tool. Put `sourceId`, `connectionId`, `authorizationRevision` and `effect` inside that tool's `_meta["patina/gateway"]`. Set `result._meta["patina/gateway"].catalogDigest` to the complete offer digest on every page. Return `result.tools` and, if needed, a unique `nextCursor` for the next request's `params.cursor`. Optional `result.ttlMs` can shorten the five-minute cache lifetime.
 
@@ -92,12 +98,12 @@ Setting `requireGatewayTools` to `true` requires `toolGateway.catalogDigest`. Wi
 
 Patina intersects the offer with exact admitted rights and live policy. Deny rules win. Removing a deny rule restores a tool admitted with the run if all other permissions still allow it. Separate read and write rules match exact names or case-sensitive prefixes at the beginning of the name. Private delegates can only read.
 
-The model uses `search_tools` and `call_tool`. References are opaque. Changing an unrelated tool preserves an existing tool's reference and generated name. Changing the application, registration, tenant, actor, source, connection, revision, name, effect or definition changes the reference. Cursors also depend on the session, eligible set and search filters. Restart a stale search without its cursor.
+The model uses `search_tools` and `call_tool`. References are opaque. Changing an unrelated tool preserves an existing tool's reference and generated name. Changing the application, registration, tenant, actor, source, connection, revision, name, effect or definition changes the reference. Cursors also depend on the authorization scope, eligible set and search filters. Restart a stale search without its cursor.
 
 Your gateway must authorize every call, including reads. Perform these checks together with dispatch.
 
 1. Authenticate the bearer and verify `X-Patina-Signature` using HMAC-SHA-256 keyed by the token over `patina/gateway/fenced-v1\n` followed by the exact request body bytes. Compare the hex signature in constant time.
-2. Check the authenticated `params._meta["patina/gateway"]` scope and fetch the current authority with `GET /v1/runs/{run_id}/gateway-grant` under the same tenant and actor. Match run, attempt, router fence, product fence and grant generation. Check the session and registration generation against your own binding.
+2. Check the authenticated `params._meta["patina/gateway"]` scope and fetch the current authority with `GET /v1/runs/{run_id}/gateway-grant` under the same tenant and actor. Match run, attempt, router fence, product fence and grant generation. Check the authorization scope and registration generation against your own binding.
 3. Recompute current access, `catalogDigest` and `definitionDigest`. Match `sourceId`, `connectionId`, `authorizationRevision`, original tool name and effect. Validate the arguments. Refuse any mismatch before calling the connected service.
 4. For writes, also verify the Ed25519 JWS in `X-Patina-Call` using the trusted issuer's `/.well-known/patina-jwks.json`. Check key ID, algorithm, issuer, audience, issue and expiry times, exact body SHA-256, tool, registration generation, metadata and `jti` equal to the operation ID. Deduplicate by application and operation ID. Reject a different body for the same operation.
 
@@ -107,7 +113,7 @@ With [forwarded approval](/docs/guides/inputs#gateway-writes), read `actor.getRu
 
 With gateway-owned approval the gateway obtains consent itself. Your application owns any remembered permissions in either mode. A write with an unknown outcome can leave the run in `needs_attention`. Reconcile the operation before taking further action.
 
-While running or waiting for input, call `actor.getGatewayGrant(runId)`. Send `actor.rotateGatewayGrant(runId, { expected, productFence, token })` with the returned `attemptId`, `routerFence`, `productFence` and `grantGeneration` in `expected`. Use a different token and a nondecreasing product fence. On conflict, read the authority again. Rotation invalidates pending consent and cannot change the pin. Obtain a new decision for a fresh operation.
+For an ordinary run that is running or waiting for input, call `actor.getGatewayGrant(runId)`. Send `actor.rotateGatewayGrant(runId, { expected, productFence, token })` with the returned `attemptId`, `routerFence`, `productFence` and `grantGeneration` in `expected`. Use a different token and a nondecreasing product fence. On conflict, read the authority again. Rotation invalidates pending consent and cannot change the pin. Obtain a new decision for a fresh operation.
 
 Keep sessions separate across users and access scopes. Start a new session when earlier conversation content should become inaccessible. A model or tool may repeat private information in ordinary text, results or messages. Restrict event and history access accordingly. Avoid logging requests, approvals or responses.
 
@@ -124,7 +130,6 @@ Keep sessions separate across users and access scopes. Start a new session when 
 | `gateway_catalog_listing_failed` | Check bearer validity, MCP initialization, schemas, identity fields and confirmation responses.               |
 | `gateway_catalog_limit_exceeded` | Reduce the offer or latency before retrying.                                                                  |
 | `gateway_tools_unavailable`      | Check `details.unavailableTools` before resubmitting.                                                         |
-| `gateway_catalog_unsupported`    | Use an ordinary run or a static workflow gateway.                                                             |
 | `tool_contract_changed`          | Stop using old references and approvals. Submit a new run after reconciling any writes.                       |
 | `tool_gateway_unavailable`       | Check registration, grant validity and gateway availability. Check the run state before retrying.             |
 
