@@ -133,6 +133,11 @@ to the new `oi-kit-provider-types`.
   message follows a user message and precedes an assistant turn or ends the
   request; otherwise it, like the Google formatter, sends a delimited user
   block.
+- `oi-kit-provider-types/src/canonical/data/canonical_models.json` and
+  `src/canonical/models_dev.rs` add `anthropic/claude-opus-5.6` and
+  `anthropic/claude-sonnet-5.6`. Without an entry a model gets the default
+  context limit, no price, and no thinking or effort in its request. Drop the
+  entries once upstream has them.
 
 Responses streams missing finalized text and compatible endpoints that nest tool
 calls or reasoning inside message items use normalized replay. Response-only

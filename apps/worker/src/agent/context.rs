@@ -290,6 +290,8 @@ mod tests {
     fn subscription_models_use_their_catalog_limits() {
         for (provider, model) in [
             ("claude", "claude-sonnet-5-5"),
+            ("claude", "claude-opus-5-6"),
+            ("claude", "claude-sonnet-5-6"),
             ("antigravity", "claude-sonnet-5-5-high"),
             ("antigravity", "gemini-4-hydrogen-high"),
             ("antigravity", "gemini-4-hydrogen-tiered-xhigh"),

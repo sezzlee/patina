@@ -3231,6 +3231,26 @@ mod tests {
     }
 
     #[test]
+    fn test_create_request_5_6_models_send_the_chosen_effort() -> Result<()> {
+        let _guard = env_lock::lock_env([("GOOSE_THINKING_EFFORT", None::<&str>)]);
+        let messages = vec![Message::user().with_text("Hello")];
+
+        for model in ["claude-opus-5-6", "claude-sonnet-5-6"] {
+            for effort in ["low", "medium", "high", "max"] {
+                let mut config = cfg_with_effort(model, effort);
+                config.max_tokens = Some(4096);
+                config.temperature = Some(0.7);
+                let payload =
+                    create_request_with_default_options(&config, "system", &messages, &[])?;
+                assert_eq!(payload["thinking"]["type"], "adaptive", "{model} {effort}");
+                assert_eq!(payload["output_config"]["effort"], effort, "{model}");
+                assert!(payload.get("temperature").is_none(), "{model} {effort}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn test_create_request_fable_5_omits_temperature() -> Result<()> {
         let _guard = env_lock::lock_env([("GOOSE_THINKING_EFFORT", None::<&str>)]);
         let mut config = cfg("claude-fable-5");
