@@ -23,7 +23,7 @@ Uygulamalar `limit` durumunda yalnızca `usd` veya `model_calls` için [run’ı
 
 Bekleme nedeni `member` ise [etkin takım üyelerinde](/tr/docs/guides/teams), `workflow` ise [workflow çağrılarında](/tr/docs/guides/inputs) bekleyen girdileri kontrol edin. Soruyu soran run üzerinden yanıtlayın. `mcp_task` veya `box` için aynı run’ı izleyin.
 
-MCP kullanan bir run'da `tool.requested` olayındaki `search_tools`, worker'ın izinli araçları kendi kataloğunda aradığını gösterir. Bu arama MCP sunucusuna istek göndermez. Uzak çağrıda olay `call_tool` yerine `mcp_` ile başlayan asıl araç adını taşır. Sonucu `toolCallId` ile eşleştirin.
+`tool.requested` olayındaki `search_tools`, worker'ın izinli araçları yerel olarak aradığını gösterir. [Kullanıcıya özel kataloglarda](/tr/docs/guides/gateway-catalogs) worker önce gateway'den erişimi doğrular. Uzak çağrıda olay `mcp_` ile başlayan çözümlenmiş adı taşır. Kullanıcıya özel araçlarda bu ad `mcp_user_` ile başlar ve asıl adı içermez. Sonucu `toolCallId` ile eşleştirin.
 
 Diğer `tool.requested` adlarını sınıflandırmak için `@sezzlee/patina-contracts` içindeki `builtinTools` listesini kullanın. Liste, Patina'nın kendi tanıttığı her aracı şu alanlarla verir: `declared` (`always` ya da `gated` ve hangi `gate`), `effect` (`none` yalnızca run'ın kendi verisini veya kutusunu okur; `box`, `runs`, `input`, `record`, `network` ve `gateway` daha ileri gider) ve `eventName` (`call_tool` için `target`; olaylar çözülen adı taşır). `isBuiltinToolName` tarafından reddedilen bir ad uygulama gateway'i, harici MCP ya da workflow aracıdır.
 

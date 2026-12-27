@@ -97,6 +97,19 @@ def seed(
             admin.patch(
                 f"{path}/gateway", json={"enabled": True, "enableNewTools": True}
             ).raise_for_status()
+            if getattr(service, "catalog_digest", None):
+                route = f"{path}/gateway/catalog"
+                revision = admin.get(route).raise_for_status().json()["revision"]
+                admin.put(
+                    route,
+                    json={
+                        "expectedRevision": revision,
+                        "policy": {
+                            "mode": "perUser",
+                            "rules": {"read": [{"exact": "records.get"}]},
+                        },
+                    },
+                ).raise_for_status()
             if gateway_owns_writes is None:
                 del tools["gateway"]
             else:

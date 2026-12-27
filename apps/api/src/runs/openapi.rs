@@ -206,17 +206,17 @@ fn submission() -> Route {
                     ("404", "The session or run was not found."),
                     (
                         "409",
-                        "The idempotency key conflicts or the session is busy.",
+                        "The idempotency key conflicts, the session is busy or the gateway catalog changed (gateway_catalog_mismatch).",
                     ),
                     ("413", "Request body too large."),
                     (
                         "422",
-                        "A requested model, limit or capability is unsupported.",
+                        "A requested model, limit or capability is unsupported. Per-user gateways can return gateway_catalog_disabled, gateway_catalog_digest_missing, gateway_catalog_digest_invalid or gateway_catalog_limit_exceeded.",
                     ),
                     ("429", "Capacity, quota or monthly USD budget exhausted."),
                     (
                         "503",
-                        "The policy requires compatible workers and resource limits, or the application tool gateway could not list its tools. No run was created.",
+                        "The policy requires compatible workers and resource limits, or the application tool gateway could not list its tools (gateway_catalog_listing_failed for per-user gateways). No run was created.",
                     ),
                 ],
             ),

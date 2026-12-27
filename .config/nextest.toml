@@ -54,3 +54,13 @@ threads-required = 'num-test-threads'
 [[profile.default.overrides]]
 filter = 'package(patina-api) & test(merged_problems_separate_applications)'
 threads-required = 'num-test-threads'
+
+# Mixed-fleet admission changes a live worker's advertised capabilities.
+[[profile.default.overrides]]
+filter = 'test(user_catalog_requires_execution_and_recovery_support)'
+threads-required = 'num-test-threads'
+
+# Reads the global, capped live board while the approval is pending.
+[[profile.default.overrides]]
+filter = 'test(forwarded_write_reopens_the_same_pin_on_a_new_worker_and_sends_once)'
+threads-required = 'num-test-threads'

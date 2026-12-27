@@ -158,6 +158,11 @@ pub enum Right {
     },
     Coordinate(String),
     Data(String),
+    UserGateway {
+        registration: i64,
+        write: bool,
+        definition: String,
+    },
     Gateway {
         registration: i64,
         tool: String,

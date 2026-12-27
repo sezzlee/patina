@@ -1,3 +1,5 @@
+import catalogVectors from '../../../crates/contracts/tests/fixtures/gateway-catalog.json' with { type: 'json' };
+import { zGatewayCatalogTool } from '@sezzlee/patina-contracts/v1';
 import {
   isTerminalRunEvent,
   isTerminalRunStatus,
@@ -11,6 +13,8 @@ import {
   PatinaApplicationBudgetExhaustedError,
   PatinaProtocolError,
   computeSubmissionDigest,
+  perUserGatewayGrant,
+  gatewayCatalogDigest,
   createPatinaAdminClient,
   createPatinaClient,
   parseLiveStreamEvent,
@@ -1535,4 +1539,31 @@ it('surfaces a monthly application budget refusal and the reset time', async () 
     resetsAt: at,
     retryAfterSeconds: 30,
   });
+});
+
+it('submits the documented per-user offer with the full fenced grant', async () => {
+  const example = catalogVectors.find(
+    (v) => v.tools[0]?.name === 'records.get',
+  );
+  if (!example) throw new Error('Missing documented offer');
+  const tools = zGatewayCatalogTool.array().parse(example.tools);
+  const token = crypto.randomUUID();
+  const grant = await perUserGatewayGrant(
+    { token, grantGeneration: 1, productFence: 1 },
+    tools,
+  );
+  expect(grant).toEqual({
+    mode: 'fenced-v1',
+    token,
+    grantGeneration: 1,
+    productFence: 1,
+    catalogDigest: example.digest,
+  });
+  expect(await gatewayCatalogDigest(tools)).toBe(example.digest);
+  expect(
+    zSubmitRunRequest.parse({
+      input: { kind: 'text', text: 'read' },
+      toolGateway: grant,
+    }).toolGateway,
+  ).toEqual(grant);
 });

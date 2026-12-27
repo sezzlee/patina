@@ -137,6 +137,7 @@ fn wire_schemas() -> Schemas {
         patina_contracts::WorkflowId,
         patina_contracts::v1::SubmitWorkflowRequest,
         patina_contracts::v1::FencedGrant,
+        patina_contracts::v1::GatewayCatalogTool,
         patina_contracts::v1::WorkflowPathSegment,
         patina_contracts::v1::WorkflowComparison,
         patina_contracts::v1::Workflow,

@@ -19,6 +19,14 @@ async fn applies_migrations_to_postgres() -> Result<(), Box<dyn Error>> {
 
     tokio::try_join!(migrate(&pool), migrate(&pool))?;
 
+    // The run lock must be released before the worker trigger takes its lock.
+    let separate_transactions: bool = query_scalar(
+        "SELECT r.xmin <> w.xmin FROM pg_trigger r, pg_trigger w
+         WHERE r.tgrelid='run'::regclass AND r.tgname='protect_user_catalog_digest'
+           AND w.tgrelid='worker_registration'::regclass AND w.tgname='require_user_catalog_worker'",
+    ).fetch_one(&pool).await?;
+    assert!(separate_transactions);
+
     let applied: Vec<i64> = query_scalar(
         "SELECT version FROM _sqlx_migrations WHERE version BETWEEN 1 AND 3 AND success ORDER BY version",
     )

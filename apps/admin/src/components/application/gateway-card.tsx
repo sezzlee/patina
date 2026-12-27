@@ -1,3 +1,4 @@
+import { GatewayCatalog } from './gateway-catalog';
 import { PageSection } from '@/components/page-section';
 import { zEffect, type ApplicationId } from '@sezzlee/patina-contracts/admin';
 import { useServerFn } from '@tanstack/react-start';
@@ -64,7 +65,8 @@ export function GatewayCard({
     invalidates,
     success: m.applications_gateway_requested(),
   });
-  const { policy, tools } = gateway;
+  const { policy, tools, catalog } = gateway;
+  const isStatic = catalog.policy.mode === 'static';
   const policyPending = change.isPending || rediscover.isPending;
   const ceiling =
     policy.toolCeiling.mode === 'all'
@@ -96,61 +98,73 @@ export function GatewayCard({
             />
           </dd>
         </div>
-        <div className="flex items-center gap-2">
-          <dt>
-            <Label htmlFor="gateway-enable-new">
-              {m.applications_gateway_automatic()}
-            </Label>
-          </dt>
-          <dd>
-            <Switch
-              id="gateway-enable-new"
-              checked={policy.enableNewTools}
-              disabled={policyPending}
-              onCheckedChange={(enableNewTools) =>
-                change.mutate({
-                  data: { applicationId, update: { enableNewTools } },
-                })
-              }
-            />
-          </dd>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <dt>{m.applications_gateway_status()}</dt>
-          <dd>
-            <Badge
-              variant={
-                policy.discoveryState === 'failed' ? 'destructive' : 'secondary'
-              }
-            >
-              {discoveryLabels[policy.discoveryState]?.() ?? m.common_unknown()}
-            </Badge>
-          </dd>
-          <dd>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={policyPending}
-              onClick={() => rediscover.mutate({ data: { applicationId } })}
-            >
-              {rediscover.isPending && <Spinner data-icon="inline-start" />}
-              {m.applications_gateway_rediscover()}
-            </Button>
-          </dd>
-        </div>
+        {isStatic && (
+          <>
+            <div className="flex items-center gap-2">
+              <dt>
+                <Label htmlFor="gateway-enable-new">
+                  {m.applications_gateway_automatic()}
+                </Label>
+              </dt>
+              <dd>
+                <Switch
+                  id="gateway-enable-new"
+                  checked={policy.enableNewTools}
+                  disabled={policyPending}
+                  onCheckedChange={(enableNewTools) =>
+                    change.mutate({
+                      data: { applicationId, update: { enableNewTools } },
+                    })
+                  }
+                />
+              </dd>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <dt>{m.applications_gateway_status()}</dt>
+              <dd>
+                <Badge
+                  variant={
+                    policy.discoveryState === 'failed'
+                      ? 'destructive'
+                      : 'secondary'
+                  }
+                >
+                  {discoveryLabels[policy.discoveryState]?.() ??
+                    m.common_unknown()}
+                </Badge>
+              </dd>
+              <dd>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={policyPending}
+                  onClick={() => rediscover.mutate({ data: { applicationId } })}
+                >
+                  {rediscover.isPending && <Spinner data-icon="inline-start" />}
+                  {m.applications_gateway_rediscover()}
+                </Button>
+              </dd>
+            </div>
+          </>
+        )}
         <div className="flex flex-col gap-1">
           <dt>{m.applications_tool_scope()}</dt>
           <dd className="wrap-anywhere text-muted-foreground">{ceiling}</dd>
         </div>
       </dl>
-      {policy.discoveryState === 'pending' && (
+      <GatewayCatalog
+        key={applicationId}
+        applicationId={applicationId}
+        catalog={catalog}
+      />
+      {isStatic && policy.discoveryState === 'pending' && (
         <p className="text-muted-foreground">
           {m.applications_gateway_scheduled()}
         </p>
       )}
 
-      {tools.length === 0 ? (
+      {!isStatic ? null : tools.length === 0 ? (
         <p className="text-muted-foreground">
           {m.applications_gateway_empty()}
         </p>

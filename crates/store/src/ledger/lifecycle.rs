@@ -287,7 +287,7 @@ impl Guard {
             }
             _ if name.starts_with("mcp_") => p.rights.iter().any(|right| {
                 matches!(right,
-                Right::Gateway{write,..}|Right::External{write,..} if !mutation || *write)
+                Right::Gateway{write,..}|Right::UserGateway{write,..}|Right::External{write,..} if !mutation || *write)
             }),
             _ => !mutation,
         }

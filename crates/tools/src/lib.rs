@@ -294,6 +294,7 @@ pub enum InputWait {
         server: Option<(uuid::Uuid, [u8; 32])>,
         name: String,
         arguments: [u8; 32],
+        catalog_arguments: Option<Value>,
         summary: String,
     },
     Elicitation {

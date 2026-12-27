@@ -62,6 +62,8 @@ pub enum StoreError {
     LedgerInvariant,
     #[error("gateway grant could not be sealed or opened")]
     GatewaySecret,
+    #[error("gateway approval confirmation unavailable")]
+    GatewayConfirmationUnavailable,
     #[error("could not connect to PostgreSQL")]
     Connect(#[source] sqlx::Error),
     #[error("could not run PostgreSQL migrations")]

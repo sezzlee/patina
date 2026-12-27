@@ -173,6 +173,22 @@ export const zCapacityUsage = z.object({
     maxConcurrent: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullable()
 });
 
+export const zCatalogApproval = z.strictObject({
+    arguments: z.record(z.string(), z.unknown()),
+    authorizationRevision: z.string(),
+    connectionId: z.string(),
+    definitionDigest: z.string(),
+    sourceId: z.string(),
+    tool: z.string()
+});
+
+export const zCatalogFleet = z.enum([
+    'ready',
+    'noWorkers',
+    'incompatible',
+    'draining'
+]);
+
 export const zCatalogKind = z.enum(['agent', 'workflow']);
 
 export const zCatalogEntry = z.strictObject({
@@ -195,12 +211,40 @@ export const zCatalogMatch = z.enum([
     'none'
 ]);
 
+export const zCatalogMatcher = z.union([
+    z.object({
+        exact: z.string()
+    }),
+    z.object({
+        prefix: z.string()
+    })
+]);
+
 export const zCatalogRollbackReceipt = z.object({
     approvedDefinitionDigest: z.string(),
     id: z.uuid(),
     previousVersion: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
     rollbackSourceVersion: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' })
 });
+
+export const zCatalogRules = z.strictObject({
+    deny: z.array(zCatalogMatcher).optional().default([]),
+    maxBytes: z.int().gte(0).nullish().default(null),
+    maxDiscoveryMs: z.int().gte(0).nullish().default(null),
+    maxTools: z.int().gte(0).nullish().default(null),
+    read: z.array(zCatalogMatcher).optional().default([]),
+    write: z.array(zCatalogMatcher).optional().default([])
+});
+
+export const zCatalogPolicy = z.union([
+    z.object({
+        mode: z.enum(['static'])
+    }),
+    z.object({
+        mode: z.enum(['perUser']),
+        rules: zCatalogRules
+    })
+]);
 
 export const zCeiling = z.union([
     z.object({
@@ -321,6 +365,14 @@ export const zDroppedFileReason = z.enum([
 export const zEffect = z.enum(['read', 'write']);
 
 export const zErrorCode = z.enum([
+    'gateway_catalog_disabled',
+    'gateway_catalog_drain_required',
+    'gateway_catalog_digest_missing',
+    'gateway_catalog_digest_invalid',
+    'gateway_catalog_mismatch',
+    'gateway_catalog_listing_failed',
+    'gateway_catalog_limit_exceeded',
+    'gateway_catalog_unsupported',
     'catalog_archived',
     'catalog_version_conflict',
     'invalid_request',
@@ -449,6 +501,16 @@ export const zFileGuidance = z.enum([
 ]);
 
 export const zFinality = z.enum(['interim', 'final']);
+
+export const zGatewayCatalogSettings = z.object({
+    fleet: zCatalogFleet,
+    policy: zCatalogPolicy,
+    recentAttention: z.int(),
+    recentFailed: z.int(),
+    recentRuns: z.int(),
+    recentWaiting: z.int(),
+    revision: z.string()
+});
 
 export const zGatewayEffect = z.enum(['read', 'write']);
 
@@ -1812,6 +1874,8 @@ export const zInputRequest = z.union([
 export const zRunInputDetail = z.strictObject({
     answer: zAnswerRunInputRequest.nullish(),
     answerSource: zAnswerSource.optional(),
+    applicationOnly: z.boolean().optional(),
+    catalogApproval: zCatalogApproval.optional(),
     createdAt: z.string(),
     expiresAt: z.string(),
     inputId: z.uuid(),
@@ -2234,6 +2298,11 @@ export const zUpdateApplicationLimits = z.strictObject({
     maxRunMcpServers: z.int().gte(1).lte(32767).optional(),
     runQuota: zRunQuota.nullable(),
     weight: z.int().gte(1).lte(100).optional()
+});
+
+export const zUpdateCatalogPolicy = z.strictObject({
+    expectedRevision: z.string(),
+    policy: zCatalogPolicy
 });
 
 export const zUpdatePluginRequest = z.strictObject({
@@ -3123,6 +3192,26 @@ export const zUpdateApplicationGatewayPath = z.strictObject({
  * Updated gateway policy.
  */
 export const zUpdateApplicationGatewayResponse = zServerPolicy;
+
+export const zGetGatewayCatalogSettingsPath = z.strictObject({
+    application_id: zApplicationId
+});
+
+/**
+ * Catalog policy, fleet readiness and recent run counts.
+ */
+export const zGetGatewayCatalogSettingsResponse = zGatewayCatalogSettings;
+
+export const zUpdateGatewayCatalogSettingsBody = zUpdateCatalogPolicy;
+
+export const zUpdateGatewayCatalogSettingsPath = z.strictObject({
+    application_id: zApplicationId
+});
+
+/**
+ * Updated catalog policy.
+ */
+export const zUpdateGatewayCatalogSettingsResponse = zGatewayCatalogSettings;
 
 export const zDiscoverApplicationGatewayPath = z.strictObject({
     application_id: zApplicationId

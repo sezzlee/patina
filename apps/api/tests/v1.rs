@@ -1199,6 +1199,7 @@ async fn park_gateway_approval(
             'originalName', original_name, 'effect', 'write', 'definition', definition)) FROM server, tool",
     ).bind(fixture.app).bind(run_id).execute(&fixture.pool).await?;
     let wait = patina_tools::InputWait::Write {
+        catalog_arguments: None,
         server: None,
         name: "Cancel".into(),
         arguments: [1; 32],
@@ -1248,6 +1249,8 @@ async fn waiting_run_exposes_scoped_input_metadata_and_a_stable_receipt() -> Tes
     assert_eq!(detail.status, StatusCode::OK);
     assert_eq!(detail.headers["cache-control"], "no-store");
     assert_eq!(detail.json["request"]["tool"], "Cancel");
+    assert!(detail.json.get("catalogApproval").is_none());
+    assert!(detail.json.get("applicationOnly").is_none());
     assert_eq!(detail.json["state"], "open");
     let body = json!({"action":"decline"});
     let wrong_actor = Request::builder()

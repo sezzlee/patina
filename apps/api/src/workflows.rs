@@ -77,6 +77,9 @@ pub(crate) async fn submit(
         SubmitWorkflowOutcome::GatewayUnavailable => Err(ApiError::unsupported(
             "The application has no tool gateway registered.",
         )),
+        SubmitWorkflowOutcome::UserCatalogUnsupported => Err(gateway_discovery::catalog_error(
+            patina_tools::mcp::user_catalog::Refusal::Unsupported,
+        )),
         SubmitWorkflowOutcome::GatewayDiscoveryRequired => Err(gateway_discovery::unavailable()),
         SubmitWorkflowOutcome::LedgerUnavailable => Err(ApiError::new(
             StatusCode::SERVICE_UNAVAILABLE,

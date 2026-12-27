@@ -222,6 +222,11 @@ pub(crate) fn decode<T: DeserializeOwned>(request: &mut Request) -> Result<T, Ap
         .unwrap_or_default();
     serde_path_to_error::deserialize(value).map_err(|error| {
         let path = error.path().to_string();
+        if path == "toolGateway.catalogDigest" {
+            return crate::gateway_discovery::catalog_error(
+                patina_tools::mcp::user_catalog::Refusal::InvalidDigest,
+            );
+        }
         // Serde may include submitted keys in a path. Only known schema fields are safe to echo.
         let known_path = !path.is_empty()
             && path.split('.').all(|field| {

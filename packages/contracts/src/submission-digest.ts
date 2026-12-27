@@ -26,6 +26,7 @@ export function serializeSubmissionDigest(
       instructions: null,
       outputSchema: request.outputSchema,
       toolGateway: request.toolGateway?.mode ?? false,
+      catalogDigest: request.toolGateway?.catalogDigest,
       experimentVariantId: request.experimentVariantId,
       feature: request.feature,
       tags: request.tags,

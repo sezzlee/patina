@@ -64,6 +64,7 @@ impl ExternalTools<'_> {
                 Ok(Permission::Ask) => {
                     return DispatchOutcome::Parked(Box::new(patina_tools::ParkedCall::Input(
                         patina_tools::InputWait::Write {
+                            catalog_arguments: None,
                             server: Some((tool.server, write.definition_sha256)),
                             name: tool.original_name.clone(),
                             arguments: write.arguments_sha256,

@@ -58,6 +58,15 @@ export const zCapabilities = z.object({
     tools: z.boolean()
 });
 
+export const zCatalogApproval = z.strictObject({
+    arguments: z.record(z.string(), z.unknown()),
+    authorizationRevision: z.string(),
+    connectionId: z.string(),
+    definitionDigest: z.string(),
+    sourceId: z.string(),
+    tool: z.string()
+});
+
 export const zCatalogKind = z.enum(['agent', 'workflow']);
 
 export const zCatalogEntry = z.strictObject({
@@ -152,6 +161,14 @@ export const zEnforcement = z.enum([
 ]);
 
 export const zErrorCode = z.enum([
+    'gateway_catalog_disabled',
+    'gateway_catalog_drain_required',
+    'gateway_catalog_digest_missing',
+    'gateway_catalog_digest_invalid',
+    'gateway_catalog_mismatch',
+    'gateway_catalog_listing_failed',
+    'gateway_catalog_limit_exceeded',
+    'gateway_catalog_unsupported',
     'catalog_archived',
     'catalog_version_conflict',
     'invalid_request',
@@ -297,6 +314,7 @@ export const zFailureReason = z.enum([
 export const zFencedMode = z.enum(['fenced-v1']);
 
 export const zFencedGrant = z.strictObject({
+    catalogDigest: z.string().regex(/^[a-f0-9]{64}$/).optional(),
     grantGeneration: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
     mode: zFencedMode,
     productFence: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
@@ -322,6 +340,22 @@ export const zGateway = z.discriminatedUnion('mode', [
 export const zGatewayApprovalKind = z.enum(['gateway_tool']);
 
 export const zGatewayEffect = z.enum(['read', 'write']);
+
+/**
+ * Projected MCP definition. The application gateway supplies the source fields
+ * and effect in each tool's `_meta["patina/gateway"]`. Names are unique across
+ * the offer. Third-party annotations never establish a read.
+ */
+export const zGatewayCatalogTool = z.strictObject({
+    authorizationRevision: z.string(),
+    connectionId: z.string(),
+    description: z.string().optional(),
+    effect: zGatewayEffect.optional(),
+    inputSchema: z.record(z.string(), z.unknown()),
+    name: z.string(),
+    outputSchema: z.record(z.string(), z.unknown()).optional(),
+    sourceId: z.string()
+});
 
 export const zGatewayGrantAuthority = z.object({
     attemptId: z.uuid(),
@@ -1441,6 +1475,8 @@ export const zInputRequest = z.union([
 export const zRunInputDetail = z.strictObject({
     answer: zAnswerRunInputRequest.nullish(),
     answerSource: zAnswerSource.optional(),
+    applicationOnly: z.boolean().optional(),
+    catalogApproval: zCatalogApproval.optional(),
     createdAt: z.string(),
     expiresAt: z.string(),
     inputId: z.uuid(),
