@@ -501,6 +501,11 @@ function TechnicalDetails({
           </Fact>
           <Fact label={m.common_tenant()}>{run.tenantId}</Fact>
           <Fact label={m.runs_actor()}>{run.actorId}</Fact>
+          {run.unavailableTools && (
+            <Fact label={m.runs_unavailable_tools()}>
+              {m.runs_unavailable_tool_counts(run.unavailableTools)}
+            </Fact>
+          )}
           <Fact label={m.policy_variant()}>
             {[run.executionPolicyVersion, run.experimentVariantId]
               .filter(Boolean)

@@ -1639,6 +1639,8 @@
   "ledger_human": "Toplam insan yanıtı bekleme süresi (ms)",
   "ledger_attempts": "Model denemeleri",
   "ledger_turns": "Model turları",
+  "runs_unavailable_tools": "Kabul anında kullanılamayan araçlar",
+  "runs_unavailable_tool_counts": "{notOffered} araç sunulmadı · {notPermitted} araca izin verilmedi",
   "ledger_model_choice": "Model ve seçim kaynağı",
   "ledger_ancestors": "Üst çağrılar, en yakından başlayarak",
   "ledger_depth": "En fazla derinlik",

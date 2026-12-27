@@ -3,7 +3,7 @@ use patina_contracts::{
     ApplicationId, RunId, RunStatus, SessionId,
     admin::{
         AdminRunAttempt, AdminRunSort, ListAdminRunsQuery, ProviderFailureDetail,
-        WorkspaceDropReport,
+        UnavailableToolCounts, WorkspaceDropReport,
     },
     v1::UsageObservation,
 };
@@ -58,6 +58,7 @@ pub struct OperatorRun {
 
 #[derive(FromRow)]
 pub struct OperatorRunDetail {
+    pub unavailable_tools: Option<Json<UnavailableToolCounts>>,
     #[sqlx(flatten)]
     pub run: OperatorRun,
     pub workflow_step: Option<Json<patina_contracts::admin::AdminWorkflowStep>>,
@@ -230,6 +231,11 @@ pub async fn find_run_detail(
         select_runs!("r.id = $1) "),
         operator_run_sql!("r.failure_message", ",
             r.provider_detail,
+            (SELECT jsonb_build_object(
+                'notOffered', count(*) FILTER (WHERE tool->>'reason' = 'not_offered'),
+                'notPermitted', count(*) FILTER (WHERE tool->>'reason' = 'not_permitted'))
+             FROM jsonb_array_elements(r.unavailable_tools) AS tools(tool)
+             HAVING count(*) > 0) AS unavailable_tools,
             (SELECT jsonb_build_object('rootId',coalesce(r.execution_root_id,prior_run_root(r.application_id,r.id)),
                         'workflowId',w.id,'path',i.path)
              FROM workflow w JOIN workflow_invocation i ON (i.application_id,i.workflow_id)=(w.application_id,w.id)

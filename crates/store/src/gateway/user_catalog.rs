@@ -1,12 +1,15 @@
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use super::{GrantRow, LiveGateway, catalog, writes};
 use crate::execution::RunFence;
 use patina_contracts::{
     ApplicationId, RunId,
-    v1::{FencedGrant, GatewayCatalogTool, GatewayEffect, gateway_catalog_digest},
+    v1::{
+        FencedGrant, GatewayCatalogTool, GatewayEffect, UnavailableTool, UnavailableToolReason,
+        gateway_catalog_digest,
+    },
 };
-use patina_runtime::authority::{Permissions, Right};
+use patina_runtime::authority::{Names, Permissions, Right};
 use patina_tools::mcp::user_catalog::{CatalogCache, CatalogKey, Refusal, VerifiedCatalog};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -151,14 +154,36 @@ impl Listed<'_> {
         Ok(())
     }
 
-    pub(crate) fn candidates(
+    pub(crate) fn grant(
         &self,
-    ) -> impl Iterator<Item = (&patina_tools::mcp::user_catalog::Definition, &Value)> {
-        self.catalog
-            .definitions()
-            .iter()
-            .filter(|tool| self.pending.rules.allows(&tool.name, tool.write))
-            .map(|tool| (tool, &self.pending.ceiling))
+        permissions: &mut Permissions,
+        requested: Names,
+        allows_gateway: impl Fn(&str, &Value) -> bool,
+    ) -> Vec<UnavailableTool> {
+        let mut missing: BTreeMap<_, _> = requested
+            .into_iter()
+            .map(|name| (name, UnavailableToolReason::NotOffered))
+            .collect();
+        let writes = permissions.gateway_write_right().is_some();
+        for tool in self.catalog.definitions() {
+            if self.pending.rules.allows(&tool.name, tool.write)
+                && allows_gateway(&tool.name, &self.pending.ceiling)
+                && (!tool.write || writes)
+            {
+                permissions.rights.insert(Right::UserGateway {
+                    registration: self.pending.key.registration,
+                    write: tool.write,
+                    definition: tool.digest.clone(),
+                });
+                missing.remove(&tool.name);
+            } else if let Some(reason) = missing.get_mut(&tool.name) {
+                *reason = UnavailableToolReason::NotPermitted;
+            }
+        }
+        missing
+            .into_iter()
+            .map(|(name, reason)| UnavailableTool { name, reason })
+            .collect()
     }
 
     pub(crate) async fn pin(&self, conn: &mut PgConnection, run: RunId) -> Result<(), StoreError> {

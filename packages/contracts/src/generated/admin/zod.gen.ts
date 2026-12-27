@@ -373,6 +373,7 @@ export const zErrorCode = z.enum([
     'gateway_catalog_listing_failed',
     'gateway_catalog_limit_exceeded',
     'gateway_catalog_unsupported',
+    'gateway_tools_unavailable',
     'catalog_archived',
     'catalog_version_conflict',
     'invalid_request',
@@ -1590,15 +1591,6 @@ export const zAdminRunEventPage = z.object({
     nextAfter: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullable()
 });
 
-export const zErrorResponse = z.object({
-    code: zErrorCode,
-    details: zPlanLimitExceeded.optional(),
-    message: z.string(),
-    requestId: z.uuid(),
-    resetsAt: z.iso.datetime({ offset: true }).optional(),
-    runId: zRunId.optional()
-});
-
 export const zListAdminProblemsResponse = z.object({
     nextBefore: z.string().nullable(),
     problems: z.array(zAdminProblem)
@@ -2286,6 +2278,34 @@ export const zPublishProfileRevisionRequest = z.strictObject({
     settings: zPublishSettings.optional()
 });
 
+export const zUnavailableToolCounts = z.object({
+    notOffered: z.int().gte(0),
+    notPermitted: z.int().gte(0)
+});
+
+export const zUnavailableToolReason = z.enum(['not_offered', 'not_permitted']);
+
+export const zUnavailableTool = z.object({
+    name: z.string(),
+    reason: zUnavailableToolReason
+});
+
+export const zErrorDetails = z.union([
+    zPlanLimitExceeded,
+    z.object({
+        unavailableTools: z.array(zUnavailableTool)
+    })
+]);
+
+export const zErrorResponse = z.object({
+    code: zErrorCode,
+    details: zErrorDetails.optional(),
+    message: z.string(),
+    requestId: z.uuid(),
+    resetsAt: z.iso.datetime({ offset: true }).optional(),
+    runId: zRunId.optional()
+});
+
 export const zUnknownCoverage = z.enum(['unknown']);
 
 export const zUpdateApplicationLimits = z.strictObject({
@@ -2788,6 +2808,7 @@ export const zAdminRunDetail = zAdminRun.and(z.object({
     snapshotId: z.uuid().nullish(),
     team: zAdminTeamRun.nullish(),
     tokenTotals: zModelCallUsage,
+    unavailableTools: zUnavailableToolCounts.optional(),
     workflowStep: zAdminWorkflowStep.optional(),
     workspaceDrops: zWorkspaceDropReport.optional()
 }));

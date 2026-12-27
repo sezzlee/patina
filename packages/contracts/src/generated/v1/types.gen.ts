@@ -276,11 +276,15 @@ export type DigestVersion = 'limit-aware-v1';
 
 export type Enforcement = 'provider_enforced' | 'worker_enforced_bounded' | 'unsupported';
 
-export type ErrorCode = 'gateway_catalog_disabled' | 'gateway_catalog_drain_required' | 'gateway_catalog_digest_missing' | 'gateway_catalog_digest_invalid' | 'gateway_catalog_mismatch' | 'gateway_catalog_listing_failed' | 'gateway_catalog_limit_exceeded' | 'gateway_catalog_unsupported' | 'catalog_archived' | 'catalog_version_conflict' | 'invalid_request' | 'unauthenticated' | 'forbidden' | 'authority_exceeded' | 'call_cycle' | 'call_depth_exceeded' | 'allocation_exceeded' | 'plan_limit_exceeded' | 'execution_stopped' | 'not_found' | 'conflict' | 'owned_by_plugin' | 'cursor_expired' | 'idempotency_conflict' | 'session_busy' | 'unsupported_capability' | 'capacity_exceeded' | 'quota_exceeded' | 'application_budget_exhausted' | 'internal' | 'unavailable';
+export type ErrorCode = 'gateway_catalog_disabled' | 'gateway_catalog_drain_required' | 'gateway_catalog_digest_missing' | 'gateway_catalog_digest_invalid' | 'gateway_catalog_mismatch' | 'gateway_catalog_listing_failed' | 'gateway_catalog_limit_exceeded' | 'gateway_catalog_unsupported' | 'gateway_tools_unavailable' | 'catalog_archived' | 'catalog_version_conflict' | 'invalid_request' | 'unauthenticated' | 'forbidden' | 'authority_exceeded' | 'call_cycle' | 'call_depth_exceeded' | 'allocation_exceeded' | 'plan_limit_exceeded' | 'execution_stopped' | 'not_found' | 'conflict' | 'owned_by_plugin' | 'cursor_expired' | 'idempotency_conflict' | 'session_busy' | 'unsupported_capability' | 'capacity_exceeded' | 'quota_exceeded' | 'application_budget_exhausted' | 'internal' | 'unavailable';
+
+export type ErrorDetails = PlanLimitExceeded | {
+    unavailableTools: Array<UnavailableTool>;
+};
 
 export type ErrorResponse = {
     code: ErrorCode;
-    details?: PlanLimitExceeded | undefined;
+    details?: ErrorDetails | undefined;
     message: string;
     requestId: string;
     resetsAt?: string | undefined;
@@ -1452,6 +1456,10 @@ export type RunAccepted = {
     runId: RunId;
     sessionId: SessionId;
     status: RunStatus;
+    /**
+     * Named per-user gateway tools unavailable at admission, sorted by name.
+     */
+    unavailableTools?: Array<UnavailableTool> | undefined;
 };
 
 export type RunAnomaly = {
@@ -2064,6 +2072,10 @@ export type RunResponse = RunOutcome & {
     profileRevision: number;
     resources?: ResourceSnapshot | undefined;
     sessionId: SessionId;
+    /**
+     * Named per-user gateway tools unavailable at admission, sorted by name.
+     */
+    unavailableTools?: Array<UnavailableTool> | undefined;
     updatedAt: string;
     usage: RunUsage;
 };
@@ -2306,6 +2318,11 @@ export type SubmitRunRequest = {
     outputSchema?: {
         [key: string]: unknown;
     } | undefined;
+    /**
+     * Refuse admission if a named gateway tool is unavailable. Defaults to false.
+     * When true, requires a per-user grant with toolGateway.catalogDigest.
+     */
+    requireGatewayTools?: boolean | undefined;
     resourceLimits?: ResourceLimits | undefined;
     /**
      * Narrows the skills the model may load to these names; `[]` turns skills off.
@@ -2565,6 +2582,13 @@ export type UiUsageTokens = {
     inputTokens: number | null;
     outputTokens: number | null;
 };
+
+export type UnavailableTool = {
+    name: string;
+    reason: UnavailableToolReason;
+};
+
+export type UnavailableToolReason = 'not_offered' | 'not_permitted';
 
 export type UnknownCoverage = 'unknown';
 
@@ -5358,7 +5382,7 @@ export type SubmitRunErrors = {
      */
     413: ErrorResponse;
     /**
-     * A requested model, limit or capability is unsupported. Per-user gateways can return gateway_catalog_disabled, gateway_catalog_digest_missing, gateway_catalog_digest_invalid or gateway_catalog_limit_exceeded.
+     * A requested model, limit or capability is unsupported. Per-user gateways can return gateway_catalog_disabled, gateway_catalog_digest_missing, gateway_catalog_digest_invalid, gateway_catalog_limit_exceeded or gateway_tools_unavailable (see details.unavailableTools).
      */
     422: ErrorResponse;
     /**

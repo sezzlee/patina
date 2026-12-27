@@ -1639,6 +1639,8 @@
   "ledger_human": "Total human wait (ms)",
   "ledger_attempts": "Model attempts",
   "ledger_turns": "Model turns",
+  "runs_unavailable_tools": "Unavailable tools at admission",
+  "runs_unavailable_tool_counts": "{notOffered} not offered · {notPermitted} not permitted",
   "ledger_model_choice": "Model and selection source",
   "ledger_ancestors": "Ancestors, parent first",
   "ledger_depth": "Maximum depth",

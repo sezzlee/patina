@@ -19899,6 +19899,10 @@
               "tokenTotals": {
                 "$ref": "#/components/schemas/ModelCallUsage"
               },
+              "unavailableTools": {
+                "$ref": "#/components/schemas/UnavailableToolCounts",
+                "description": "Counts of per-user gateway tools unavailable at admission."
+              },
               "workflowStep": {
                 "$ref": "#/components/schemas/AdminWorkflowStep"
               },
@@ -21994,6 +21998,7 @@
           "gateway_catalog_listing_failed",
           "gateway_catalog_limit_exceeded",
           "gateway_catalog_unsupported",
+          "gateway_tools_unavailable",
           "catalog_archived",
           "catalog_version_conflict",
           "invalid_request",
@@ -22019,6 +22024,25 @@
           "unavailable"
         ]
       },
+      "ErrorDetails": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/PlanLimitExceeded"
+          },
+          {
+            "type": "object",
+            "required": ["unavailableTools"],
+            "properties": {
+              "unavailableTools": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/UnavailableTool"
+                }
+              }
+            }
+          }
+        ]
+      },
       "ErrorResponse": {
         "type": "object",
         "required": ["code", "message", "requestId"],
@@ -22027,7 +22051,7 @@
             "$ref": "#/components/schemas/ErrorCode"
           },
           "details": {
-            "$ref": "#/components/schemas/PlanLimitExceeded"
+            "$ref": "#/components/schemas/ErrorDetails"
           },
           "message": {
             "type": "string"
@@ -27708,6 +27732,38 @@
       "TruncationRecovery": {
         "type": "string",
         "enum": ["once", "off"]
+      },
+      "UnavailableTool": {
+        "type": "object",
+        "required": ["name", "reason"],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/UnavailableToolReason"
+          }
+        }
+      },
+      "UnavailableToolCounts": {
+        "type": "object",
+        "required": ["notOffered", "notPermitted"],
+        "properties": {
+          "notOffered": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "notPermitted": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "UnavailableToolReason": {
+        "type": "string",
+        "enum": ["not_offered", "not_permitted"]
       },
       "UnknownCoverage": {
         "type": "string",

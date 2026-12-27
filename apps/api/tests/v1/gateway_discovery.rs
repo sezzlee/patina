@@ -372,11 +372,13 @@ async fn user_catalog_refuses_invalid_submissions_and_workflows_before_listing()
     Ok(())
 }
 
-fn offer() -> TestResult<(String, Value)> {
+const OFFER: &[&str] = &["records.get", "records.set", "other.get"];
+
+fn offer(names: &[&str]) -> TestResult<(String, Value)> {
     use patina_contracts::v1::{GatewayCatalogTool, gateway_catalog_digest};
     let mut tools = Vec::<GatewayCatalogTool>::new();
     let mut wire = Vec::new();
-    for name in ["records.get", "records.set", "other.get"] {
+    for &name in names {
         let mut identity = json!({"sourceId":"s","connectionId":"c","authorizationRevision":"1"});
         if name != "records.set" {
             identity["effect"] = json!("read");
@@ -397,6 +399,277 @@ fn offer() -> TestResult<(String, Value)> {
     Ok((digest, page))
 }
 
+fn user_submission(gateway: &Gateway, names: &[&str]) -> TestResult<Value> {
+    let (digest, page) = offer(names)?;
+    gateway
+        .script
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .catalog = Some(page);
+    let mut body = json!({"input":{"kind":"text","text":"read"},"toolGateway":grant()});
+    body["toolGateway"]["catalogDigest"] = json!(digest);
+    Ok(body)
+}
+
+async fn gateway_session(f: &Fixture, policy: Value) -> TestResult<Reply> {
+    call(&f.router, f.request("POST", "/v1/sessions"), Some(json!({
+        "agent":{"type":"inline","definition":{"formatVersion":1,"profile":{"id":f.profile,"revision":1}}},
+        "policy":{"version":1,"tools":{"gateway":policy}}
+    }))).await
+}
+
+async fn snapshot(f: &Fixture, run: &str) -> TestResult<Reply> {
+    call(
+        &f.router,
+        f.request("GET", &format!("/v1/runs/{run}")),
+        None,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn user_catalog_reports_only_intersected_names_and_replays_the_admitted_decision()
+-> TestResult {
+    let f = Fixture::new().await?;
+    let gateway = registered_gateway(&f).await?;
+    rotate_catalog(&f).await?;
+    query("UPDATE mcp_server_policy SET user_catalog_rules=$2 WHERE application_id=$1")
+        .bind(f.app)
+        .bind(json!({"read":[{"prefix":"records."}],"write":[{"exact":"records.set"}]}))
+        .execute(&f.pool)
+        .await?;
+    let agent_tools = [
+        "records.get",
+        "records.set",
+        "absent",
+        "other.get",
+        "agent.only",
+    ];
+    let session_tools = [
+        "other.get",
+        "records.set",
+        "absent",
+        "session.only",
+        "absent",
+    ];
+    let session = call(&f.router, f.request("POST", "/v1/sessions"), Some(json!({
+        "agent":{"type":"inline","definition":{"formatVersion":1,"profile":{"id":f.profile,"revision":1},
+            "tools":{"gateway":agent_tools}}},
+        "policy":{"version":1,"approvals":"decline","tools":{"gateway":{"mode":"allowlist",
+            "tools":session_tools}}}
+    }))).await?;
+    let session = session.id("id");
+    let body = user_submission(&gateway, OFFER)?;
+    let missing = json!([
+        {"name":"absent","reason":"not_offered"},
+        {"name":"other.get","reason":"not_permitted"},
+        {"name":"records.set","reason":"not_permitted"}
+    ]);
+    let accepted = f.submit(session, "report", "", body.clone()).await?;
+    assert_eq!(accepted.status, StatusCode::ACCEPTED, "{}", accepted.json);
+    assert_eq!(accepted.json["unavailableTools"], missing);
+    let run = accepted.id("runId");
+    let detail = super::admin::run_detail(&f, run).await?;
+    let contains_requested_name = |body: &Value| {
+        let text = body.to_string();
+        agent_tools
+            .iter()
+            .chain(&session_tools)
+            .any(|name| text.contains(*name))
+    };
+    assert!(contains_requested_name(&accepted.json));
+    assert!(!contains_requested_name(&detail));
+    assert_eq!(
+        detail["unavailableTools"],
+        json!({"notOffered":1,"notPermitted":2})
+    );
+    let rights: Value = query_scalar(
+        "SELECT jsonb_path_query_array(effective,'$.permissions.rights[*].user_gateway')
+         FROM execution_authority WHERE application_id=$1 AND node_id=$2",
+    )
+    .bind(f.app)
+    .bind(Uuid::parse_str(run)?)
+    .fetch_one(&f.pool)
+    .await?;
+    assert_eq!(rights, json!([]));
+    query("UPDATE mcp_server_policy SET user_catalog_rules=$2 WHERE application_id=$1")
+        .bind(f.app)
+        .bind(json!({"read":[{"exact":"other.get"}]}))
+        .execute(&f.pool)
+        .await?;
+    gateway.script.lock().unwrap().down = true;
+    let replay = f.submit(session, "report", "", body).await?;
+    assert_eq!(replay.id("runId"), run);
+    assert_eq!(replay.json["unavailableTools"], missing);
+    assert_eq!(snapshot(&f, run).await?.json["unavailableTools"], missing);
+    assert_eq!(gateway.script.lock().unwrap().listed, 1);
+    let other = Fixture::new().await?;
+    snapshot(&other, run).await?.assert_error(
+        StatusCode::NOT_FOUND,
+        "not_found",
+        "The run was not found.",
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn user_catalog_strict_refusal_leaves_no_run_pin_or_charge_and_key_can_be_reused()
+-> TestResult {
+    let f = Fixture::new().await?;
+    let gateway = registered_gateway(&f).await?;
+    rotate_catalog(&f).await?;
+    let session = f
+        .agent(json!({"tools":{"gateway":["other.get","records.get","records.extra"]}}))
+        .await?;
+    let session = session.id("id");
+    let mut body = user_submission(&gateway, OFFER)?;
+    body["requireGatewayTools"] = json!(true);
+    let refused = f.submit(session, "strict", "", body).await?;
+    assert_eq!(
+        refused.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        refused.json
+    );
+    assert_eq!(
+        refused.json,
+        json!({
+            "code":"gateway_tools_unavailable",
+            "message":"One or more requested gateway tools are unavailable.",
+            "requestId": refused.headers["x-request-id"].to_str()?,
+            "details":{"unavailableTools":[
+                {"name":"other.get","reason":"not_permitted"},
+                {"name":"records.extra","reason":"not_offered"}
+            ]}
+        })
+    );
+    let counts: (i64, i64, i64, i64) = query_as(
+        "SELECT (SELECT count(*) FROM run WHERE application_id=$1),
+                (SELECT count(*) FROM run_user_gateway_catalog WHERE application_id=$1),
+                (SELECT count(*) FROM execution_root WHERE application_id=$1),
+                (SELECT count(*) FROM execution_charge WHERE application_id=$1)",
+    )
+    .bind(f.app)
+    .fetch_one(&f.pool)
+    .await?;
+    assert_eq!(counts, (0, 0, 0, 0));
+    query("UPDATE mcp_server_policy SET user_catalog_rules=$2 WHERE application_id=$1")
+        .bind(f.app)
+        .bind(json!({"read":[{"prefix":"records."},{"exact":"other.get"}]}))
+        .execute(&f.pool)
+        .await?;
+    let mut body = user_submission(&gateway, &["records.get", "other.get", "records.extra"])?;
+    body["requireGatewayTools"] = json!(true);
+    let accepted = f.submit(session, "strict", "", body.clone()).await?;
+    assert_eq!(accepted.status, StatusCode::ACCEPTED, "{}", accepted.json);
+    assert!(accepted.json.get("unavailableTools").is_none());
+    let run = snapshot(&f, accepted.id("runId")).await?;
+    assert_eq!(run.status, StatusCode::OK);
+    assert!(run.json.get("unavailableTools").is_none());
+    let detail = super::admin::run_detail(&f, accepted.id("runId")).await?;
+    assert!(detail.get("unavailableTools").is_none());
+    body["requireGatewayTools"] = json!(false);
+    let conflict = f.submit(session, "strict", "", body).await?;
+    assert_eq!(conflict.json["code"], "idempotency_conflict");
+    Ok(())
+}
+
+#[tokio::test]
+async fn user_catalog_profile_and_ceiling_limit_grants_without_requesting_names() -> TestResult {
+    let f = Fixture::new().await?;
+    let gateway = registered_gateway(&f).await?;
+    rotate_catalog(&f).await?;
+    query("UPDATE profile_revision SET settings=settings||$2 WHERE profile_id=$1")
+        .bind(&f.profile).bind(json!({"toolPolicy":{"gateway":{"mode":"allowlist","tools":["records.get","profile.only"]}}}))
+        .execute(&f.pool).await?;
+    query("UPDATE mcp_server_policy SET tool_ceiling=$2,user_catalog_rules=$3 WHERE application_id=$1")
+        .bind(f.app).bind(json!({"mode":"allowlist","tools":["other.get","ceiling.only"]}))
+        .bind(json!({"read":[{"prefix":"records."},{"prefix":"other."}]})).execute(&f.pool).await?;
+    let mut body = user_submission(&gateway, OFFER)?;
+    body["requireGatewayTools"] = json!(true);
+    for (key, session) in [
+        ("omitted", f.new_session().await?),
+        ("all", gateway_session(&f, json!({"mode":"all"})).await?),
+    ] {
+        let response = f.submit(session.id("id"), key, "", body.clone()).await?;
+        assert_eq!(response.status, StatusCode::ACCEPTED, "{}", response.json);
+        assert!(response.json.get("unavailableTools").is_none());
+    }
+    let session = gateway_session(
+        &f,
+        json!({"mode":"allowlist","tools":["records.get","other.get"]}),
+    )
+    .await?;
+    let response = f.submit(session.id("id"), "named", "", body).await?;
+    assert_eq!(
+        response.json["details"],
+        json!({"unavailableTools":[
+            {"name":"other.get","reason":"not_permitted"},
+            {"name":"records.get","reason":"not_permitted"}
+        ]})
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn user_catalog_reports_all_missing_names_from_a_129_name_session_allowlist() -> TestResult {
+    let f = Fixture::new().await?;
+    let gateway = registered_gateway(&f).await?;
+    rotate_catalog(&f).await?;
+    let mut names: Vec<_> = (0..128).map(|n| format!("records.{n:03}")).collect();
+    let missing: Vec<_> = names
+        .iter()
+        .map(|name| json!({"name":name,"reason":"not_offered"}))
+        .collect();
+    names.push("records.get".into());
+    let session = gateway_session(&f, json!({"mode":"allowlist","tools":names})).await?;
+    let body = user_submission(&gateway, &["records.get"])?;
+    let accepted = f.submit(session.id("id"), "long", "", body).await?;
+    assert_eq!(accepted.status, StatusCode::ACCEPTED, "{}", accepted.json);
+    assert_eq!(accepted.json["unavailableTools"], json!(missing));
+    let run = snapshot(&f, accepted.id("runId")).await?;
+    assert_eq!(run.json["unavailableTools"], json!(missing));
+    Ok(())
+}
+
+#[tokio::test]
+async fn static_gateway_rejects_strict_admission_and_stores_no_report() -> TestResult {
+    let f = Fixture::new().await?;
+    let _gateway = registered_gateway(&f).await?;
+    let session = f
+        .agent(json!({"tools":{"gateway":["Read-Record","absent"]}}))
+        .await?;
+    let body = json!({"input":{"kind":"text","text":"read"},"toolGateway":grant()});
+    let mut strict = body.clone();
+    strict["requireGatewayTools"] = json!(true);
+    f.submit(session.id("id"), "static", "", strict)
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "The request is not valid: requireGatewayTools.",
+        );
+    let accepted = f.submit(session.id("id"), "static", "", body).await?;
+    assert_eq!(accepted.status, StatusCode::ACCEPTED, "{}", accepted.json);
+    assert!(accepted.json.get("unavailableTools").is_none());
+    let id = accepted.id("runId");
+    let run = snapshot(&f, id).await?;
+    assert_eq!(run.status, StatusCode::OK);
+    assert!(run.json.get("unavailableTools").is_none());
+    let stored: Option<Value> =
+        query_scalar("SELECT unavailable_tools FROM run WHERE application_id=$1 AND id=$2")
+            .bind(f.app)
+            .bind(Uuid::parse_str(id)?)
+            .fetch_one(&f.pool)
+            .await?;
+    assert_eq!(stored, None);
+    assert_eq!(
+        authorized_tools(&f, Uuid::parse_str(id)?).await?,
+        [("Read-Record".into(), "Read a record".into())]
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn user_catalog_rechecks_registration_pins_exact_rights_and_replays_without_discovery()
 -> TestResult {
@@ -409,7 +682,7 @@ async fn user_catalog_rechecks_registration_pins_exact_rights_and_replays_withou
     let gateway = registered_gateway(&f).await?;
     rotate_catalog(&f).await?;
     let session = f.new_session().await?;
-    let (digest, page) = offer()?;
+    let (digest, page) = offer(OFFER)?;
     let mut body = json!({"input":{"kind":"text","text":"read"},"toolGateway":grant()});
     body["toolGateway"]["catalogDigest"] = json!(digest);
     let request: SubmitRunRequest = serde_json::from_value(body.clone())?;

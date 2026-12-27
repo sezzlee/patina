@@ -131,7 +131,7 @@ async fn spawn_attempt(
     Ok(outcome)
 }
 async fn read_attempt(f: &Fixture, id: Uuid) -> TestResult<AcceptedRun> {
-    Ok(query_as("SELECT r.execution_policy_version,r.experiment_variant_id,r.id,r.session_id,r.status,s.profile_id,s.profile_revision FROM run r JOIN session s ON (s.application_id,s.id)=(r.application_id,r.session_id) WHERE (r.application_id,r.id)=($1,$2)").bind(f.id.0).bind(id).fetch_one(&f.pool).await?)
+    Ok(query_as("SELECT r.unavailable_tools,r.execution_policy_version,r.experiment_variant_id,r.id,r.session_id,r.status,s.profile_id,s.profile_revision FROM run r JOIN session s ON (s.application_id,s.id)=(r.application_id,r.session_id) WHERE (r.application_id,r.id)=($1,$2)").bind(f.id.0).bind(id).fetch_one(&f.pool).await?)
 }
 async fn start(
     f: &Fixture,

@@ -136,5 +136,43 @@
       }
     },
     "value": "340cbabc938b8758792f6beb97f334c843a1273ec74fec4314c65aab69bcb1fa"
+  },
+  {
+    "profileId": "sample",
+    "profileRevision": 1,
+    "request": {
+      "input": {
+        "kind": "text",
+        "text": "hello"
+      },
+      "toolGateway": {
+        "mode": "fenced-v1",
+        "token": "longfakevalue012345",
+        "productFence": 1,
+        "grantGeneration": 1,
+        "catalogDigest": "5bb6e3a57193cd2ebbc5fb78999f5075536332616274719ae4ea8c99c670ad8d"
+      },
+      "requireGatewayTools": false
+    },
+    "value": "73bb52faef1e1c429f0a14c2c24a85b196b2b14ff0e121f873af0f5d270fe54a"
+  },
+  {
+    "profileId": "sample",
+    "profileRevision": 1,
+    "request": {
+      "input": {
+        "kind": "text",
+        "text": "hello"
+      },
+      "toolGateway": {
+        "mode": "fenced-v1",
+        "token": "longfakevalue012345",
+        "productFence": 1,
+        "grantGeneration": 1,
+        "catalogDigest": "5bb6e3a57193cd2ebbc5fb78999f5075536332616274719ae4ea8c99c670ad8d"
+      },
+      "requireGatewayTools": true
+    },
+    "value": "addbf03e0236731a29e5aa63e309e127c5afb940cf90c443445b6f96dac36c30"
   }
 ]

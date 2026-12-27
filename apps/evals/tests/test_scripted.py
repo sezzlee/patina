@@ -597,6 +597,31 @@ def test_record_discovery_reaches_same_record_with_one_less_gateway_call(
     assert calls == (["ok", "ok"] if mode == "wrapper" else ["ok"])
 
 
+def test_unavailable_gateway_tool_is_reported_only_to_the_application(scenario):
+    case = scenario({"text": "Ready."}, discovery="direct")
+    case.session = case.api.session(
+        case.agent,
+        policy={
+            "version": 1,
+            "tools": {
+                "gateway": {
+                    "mode": "allowlist",
+                    "tools": ["records.get", "records.missing"],
+                }
+            },
+        },
+    )
+    run = case.run("Read the record")
+    snapshot = case.api.wait(run)
+    assert snapshot["status"] == "succeeded"
+    assert snapshot["unavailableTools"] == [
+        {"name": "records.missing", "reason": "not_offered"}
+    ]
+    [request] = case.requests()
+    assert "records.missing" not in request
+    assert "unavailableTools" not in request
+
+
 def test_catalog_change_removes_a_pinned_read_without_adding_its_replacement(scenario):
     case = scenario(
         {"calls": [{"name": "search_tools", "id": "find", "arguments": {}}]},

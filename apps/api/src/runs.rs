@@ -161,6 +161,7 @@ pub(crate) async fn submit(
     };
     let requested = RequestedTools {
         listed: None,
+        require_gateway_tools: request.require_gateway_tools.unwrap_or(false),
         gateway: request.tool_gateway.as_ref(),
         mcp_servers: request.mcp_servers.as_deref().unwrap_or_default(),
         skills: request.skills.as_deref(),
@@ -401,6 +402,9 @@ async fn accepted(
                 i64::from(retry_after_seconds),
             ));
         }
+        AcceptRunOutcome::GatewayToolsUnavailable(tools) => {
+            return Err(ApiError::gateway_tools_unavailable(tools));
+        }
         AcceptRunOutcome::AuthorityExceeded => {
             return Err(ApiError::call(ErrorCode::AuthorityExceeded));
         }
@@ -414,6 +418,7 @@ async fn accepted(
     let run = acceptance.run;
     let mut details = resources::ledger(pool, scope, &run).await?;
     Ok(RunAccepted {
+        unavailable_tools: run.unavailable_tools.map(|tools| tools.0),
         execution_root_id: details.as_ref().map(|s| s.execution_root_id),
         execution_node_id: details.as_ref().map(|s| s.execution_node_id),
         effective_resource_limits: details.as_ref().map(|s| s.effective_resource_limits),

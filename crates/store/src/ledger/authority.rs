@@ -11,7 +11,7 @@ use crate::{
 };
 use patina_contracts::{
     SessionId,
-    v1::{DefinitionIdentity, RunToolOverrides},
+    v1::{DefinitionIdentity, RunToolOverrides, UnavailableTool},
 };
 use patina_runtime::authority::{
     Authority, Choice, Names, Native, Permissions, Restrictions, Right, Search, Subject,
@@ -374,6 +374,18 @@ impl Target {
         ]
     }
 
+    fn requested_gateway_tools(&self) -> Names {
+        let [_, agent, session] = self.gateway_policies();
+        let session = session
+            .filter(|p| p["mode"] == "allowlist")
+            .map(|p| &p["tools"]);
+        match (agent, session) {
+            (Some(agent), Some(session)) => &names(agent) & &names(session),
+            (Some(list), None) | (None, Some(list)) => names(list),
+            (None, None) => Names::new(),
+        }
+    }
+
     fn permits_gateway(&self) -> bool {
         let [profile, agent, session] = self.gateway_policies();
         crate::gateway::permits_gateway(profile, agent, session)
@@ -413,7 +425,7 @@ impl Target {
 }
 
 pub(crate) enum RootAuthority {
-    Resolved(Box<Authority>),
+    Resolved(Box<Authority>, Vec<UnavailableTool>),
     Exceeded,
     GatewayDiscoveryRequired,
     CatalogRequired(Box<user_catalog::Pending>),
@@ -436,6 +448,7 @@ pub(crate) async fn resolve_root(
     }
     let app = scope.application_id.0;
     target.grant_planning(conn, app, &mut a).await?;
+    let mut unavailable = Vec::new();
     if let Some(grant) = gateway {
         let submitted = requested.gateway.ok_or(StoreError::LedgerInvariant)?;
         let digest = submitted.catalog_digest();
@@ -451,17 +464,11 @@ pub(crate) async fn resolve_root(
                 if let Err(reason) = listed.matches(&pending, submitted) {
                     return Ok(RootAuthority::CatalogRefused(reason));
                 }
-                for (tool, ceiling) in listed.candidates() {
-                    if target.allows_gateway(&tool.name, ceiling)
-                        && (!tool.write || a.permissions.gateway_write_right().is_some())
-                    {
-                        a.permissions.rights.insert(Right::UserGateway {
-                            registration: grant.registration,
-                            write: tool.write,
-                            definition: tool.digest.clone(),
-                        });
-                    }
-                }
+                unavailable = listed.grant(
+                    &mut a.permissions,
+                    target.requested_gateway_tools(),
+                    |name, ceiling| target.allows_gateway(name, ceiling),
+                );
             }
             Registration::Static => {
                 if requested.listed.is_some() {
@@ -492,7 +499,7 @@ pub(crate) async fn resolve_root(
             write,
         });
     }
-    Ok(RootAuthority::Resolved(Box::new(a)))
+    Ok(RootAuthority::Resolved(Box::new(a), unavailable))
 }
 
 pub(crate) async fn bind(

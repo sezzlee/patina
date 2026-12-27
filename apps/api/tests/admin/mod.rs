@@ -16,6 +16,7 @@ use sqlx::query;
 use uuid::Uuid;
 
 use super::{Fixture, TestResult, call};
+pub(super) use admin_runs::run_detail;
 
 const ADMIN_KEY: &str = "example-admin-key-for-local-tests";
 const ADMIN_PATH: &str = "/admin/v1/applications";

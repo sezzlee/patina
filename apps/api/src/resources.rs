@@ -94,6 +94,7 @@ pub(crate) async fn run(
         },
     };
     Ok(RunResponse {
+        unavailable_tools: record.run.unavailable_tools.map(|tools| tools.0),
         execution_root_id: details.as_ref().map(|s| s.execution_root_id),
         execution_node_id: details.as_ref().map(|s| s.execution_node_id),
         effective_resource_limits: details.as_ref().map(|s| s.effective_resource_limits),

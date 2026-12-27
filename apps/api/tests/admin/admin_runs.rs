@@ -39,6 +39,13 @@ fn request(method: &str, path: &str) -> Builder {
         .header("authorization", format!("Bearer {ADMIN_KEY}"))
 }
 
+pub(crate) async fn run_detail(fixture: &Fixture, id: &str) -> TestResult<Value> {
+    let path = format!("{RUNS}/{id}");
+    let reply = call(&admin(fixture), request("GET", &path), None).await?;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.json);
+    Ok(reply.json)
+}
+
 fn cancel_path(id: Uuid) -> String {
     format!("{RUNS}/{id}/cancel")
 }
