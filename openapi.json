@@ -7431,7 +7431,7 @@
             }
           },
           "422": {
-            "description": "A requested model, limit or capability is unsupported. Per-user gateways can return gateway_catalog_disabled, gateway_catalog_digest_missing, gateway_catalog_digest_invalid or gateway_catalog_limit_exceeded.",
+            "description": "A requested model, limit or capability is unsupported. Per-user gateways can return gateway_catalog_disabled, gateway_catalog_digest_missing, gateway_catalog_digest_invalid, gateway_catalog_limit_exceeded or gateway_tools_unavailable (see details.unavailableTools).",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -12292,6 +12292,7 @@
           "gateway_catalog_listing_failed",
           "gateway_catalog_limit_exceeded",
           "gateway_catalog_unsupported",
+          "gateway_tools_unavailable",
           "catalog_archived",
           "catalog_version_conflict",
           "invalid_request",
@@ -12317,6 +12318,25 @@
           "unavailable"
         ]
       },
+      "ErrorDetails": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/PlanLimitExceeded"
+          },
+          {
+            "type": "object",
+            "required": ["unavailableTools"],
+            "properties": {
+              "unavailableTools": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/UnavailableTool"
+                }
+              }
+            }
+          }
+        ]
+      },
       "ErrorResponse": {
         "type": "object",
         "required": ["code", "message", "requestId"],
@@ -12325,7 +12345,7 @@
             "$ref": "#/components/schemas/ErrorCode"
           },
           "details": {
-            "$ref": "#/components/schemas/PlanLimitExceeded"
+            "$ref": "#/components/schemas/ErrorDetails"
           },
           "message": {
             "type": "string"
@@ -16079,6 +16099,13 @@
           },
           "status": {
             "$ref": "#/components/schemas/RunStatus"
+          },
+          "unavailableTools": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UnavailableTool"
+            },
+            "description": "Named per-user gateway tools unavailable at admission, sorted by name."
           }
         }
       },
@@ -18234,6 +18261,13 @@
               "sessionId": {
                 "$ref": "#/components/schemas/SessionId"
               },
+              "unavailableTools": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/UnavailableTool"
+                },
+                "description": "Named per-user gateway tools unavailable at admission, sorted by name."
+              },
               "updatedAt": {
                 "type": "string",
                 "format": "date-time"
@@ -19024,6 +19058,10 @@
               "type": "string"
             }
           },
+          "requireGatewayTools": {
+            "type": "boolean",
+            "description": "Refuse admission if a named gateway tool is unavailable. Defaults to false.\nWhen true, requires a per-user grant with toolGateway.catalogDigest."
+          },
           "resourceLimits": {
             "$ref": "#/components/schemas/ResourceLimits"
           },
@@ -19747,6 +19785,22 @@
             "minimum": 0
           }
         }
+      },
+      "UnavailableTool": {
+        "type": "object",
+        "required": ["name", "reason"],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/UnavailableToolReason"
+          }
+        }
+      },
+      "UnavailableToolReason": {
+        "type": "string",
+        "enum": ["not_offered", "not_permitted"]
       },
       "UnknownCoverage": {
         "type": "string",

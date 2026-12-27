@@ -211,7 +211,7 @@ fn submission() -> Route {
                     ("413", "Request body too large."),
                     (
                         "422",
-                        "A requested model, limit or capability is unsupported. Per-user gateways can return gateway_catalog_disabled, gateway_catalog_digest_missing, gateway_catalog_digest_invalid or gateway_catalog_limit_exceeded.",
+                        "A requested model, limit or capability is unsupported. Per-user gateways can return gateway_catalog_disabled, gateway_catalog_digest_missing, gateway_catalog_digest_invalid, gateway_catalog_limit_exceeded or gateway_tools_unavailable (see details.unavailableTools).",
                     ),
                     ("429", "Capacity, quota or monthly USD budget exhausted."),
                     (

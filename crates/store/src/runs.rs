@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 use patina_contracts::{
     ApplicationId, RunId, RunStatus, SessionId, WorkflowId,
-    v1::{ReasoningEffort, RunModelCallUsage, RunToolOverrides},
+    v1::{ReasoningEffort, RunModelCallUsage, RunToolOverrides, UnavailableTool},
 };
 use serde_json::Value;
 use sqlx::{FromRow, PgConnection, PgPool, Postgres, Transaction, query, query_as, query_scalar};
@@ -55,6 +55,7 @@ pub struct RunOptions<'a> {
 
 #[derive(Debug, FromRow)]
 pub struct AcceptedRun {
+    pub unavailable_tools: Option<sqlx::types::Json<Vec<UnavailableTool>>>,
     pub execution_policy_version: String,
     pub experiment_variant_id: Option<String>,
     #[sqlx(try_from = "Uuid")]
@@ -90,6 +91,7 @@ pub enum AcceptRunOutcome {
     UnsupportedLimit(LimitField),
     SessionBusy(RunId),
     GatewayUnavailable,
+    GatewayToolsUnavailable(Vec<UnavailableTool>),
     GatewayDiscoveryRequired,
     CatalogRequired(Box<crate::gateway::user_catalog::Pending>),
     CatalogRefused(patina_tools::mcp::user_catalog::Refusal),
@@ -168,6 +170,7 @@ impl AdmissionState {
 /// Tools a run asks for beyond its profile: the application's gateway and external MCP servers.
 #[derive(Clone, Copy, Default)]
 pub struct RequestedTools<'a> {
+    pub require_gateway_tools: bool,
     pub gateway: Option<&'a patina_contracts::v1::FencedGrant>,
     pub listed: Option<&'a crate::gateway::user_catalog::Listed<'a>>,
     pub mcp_servers: &'a [patina_contracts::v1::McpServerSelection],
@@ -340,7 +343,7 @@ async fn check_and_accept_run(
     if member.as_ref().is_some_and(|m| m.revoked) {
         return Ok(AcceptRunOutcome::NotFound);
     }
-    let id = match Box::pin(fund_run(
+    let (id, unavailable) = match Box::pin(fund_run(
         tx,
         scope,
         admission,
@@ -354,7 +357,16 @@ async fn check_and_accept_run(
         Ok(id) => id,
         Err(outcome) => return Ok(outcome),
     };
-    let run_id = insert_run(tx, admission, gateway.as_ref(), None, id, None).await?;
+    let run_id = insert_run(
+        tx,
+        admission,
+        gateway.as_ref(),
+        None,
+        id,
+        None,
+        &unavailable,
+    )
+    .await?;
     if let Some(listed) = requested.listed {
         listed.pin(tx, run_id).await?;
     }
@@ -384,7 +396,7 @@ async fn fund_run(
     gateway: Option<&crate::gateway::PreparedGrant>,
     requested: RequestedTools<'_>,
     member: Option<&crate::teams::Membership>,
-) -> Result<Result<Uuid, AcceptRunOutcome>, StoreError> {
+) -> Result<Result<(Uuid, Vec<UnavailableTool>), AcceptRunOutcome>, StoreError> {
     use crate::ledger::{Limits, Outcome, RootAdmission, authority as binding};
     let unavailable = || AcceptRunOutcome::PolicyRefused(PolicyRefusal::VersionUnavailable);
     let Some(policy) = query_scalar::<_,Vec<u8>>(
@@ -435,25 +447,29 @@ async fn fund_run(
     if !profile.valid() || !request.valid() {
         return Ok(Err(unavailable()));
     }
-    let mut a = match binding::resolve_root(tx, scope, admission, gateway, requested).await {
-        Ok(binding::RootAuthority::Resolved(a)) => *a,
-        Ok(binding::RootAuthority::Exceeded) => {
-            return Ok(Err(AcceptRunOutcome::AuthorityExceeded));
-        }
-        Ok(binding::RootAuthority::CatalogRequired(pending)) => {
-            return Ok(Err(AcceptRunOutcome::CatalogRequired(pending)));
-        }
-        Ok(binding::RootAuthority::CatalogRefused(reason)) => {
-            return Ok(Err(AcceptRunOutcome::CatalogRefused(reason)));
-        }
-        Ok(binding::RootAuthority::GatewayDiscoveryRequired) => {
-            return Ok(Err(AcceptRunOutcome::GatewayDiscoveryRequired));
-        }
-        Err(StoreError::Policy(_) | StoreError::InvalidPolicy) => {
-            return Ok(Err(unavailable()));
-        }
-        Err(e) => return Err(e),
-    };
+    let (mut a, missing) =
+        match binding::resolve_root(tx, scope, admission, gateway, requested).await {
+            Ok(binding::RootAuthority::Resolved(a, missing)) => (*a, missing),
+            Ok(binding::RootAuthority::Exceeded) => {
+                return Ok(Err(AcceptRunOutcome::AuthorityExceeded));
+            }
+            Ok(binding::RootAuthority::CatalogRequired(pending)) => {
+                return Ok(Err(AcceptRunOutcome::CatalogRequired(pending)));
+            }
+            Ok(binding::RootAuthority::CatalogRefused(reason)) => {
+                return Ok(Err(AcceptRunOutcome::CatalogRefused(reason)));
+            }
+            Ok(binding::RootAuthority::GatewayDiscoveryRequired) => {
+                return Ok(Err(AcceptRunOutcome::GatewayDiscoveryRequired));
+            }
+            Err(StoreError::Policy(_) | StoreError::InvalidPolicy) => {
+                return Ok(Err(unavailable()));
+            }
+            Err(e) => return Err(e),
+        };
+    if requested.require_gateway_tools && !missing.is_empty() {
+        return Ok(Err(AcceptRunOutcome::GatewayToolsUnavailable(missing)));
+    }
     if let Some(m) = member {
         a = m.bind(a, admission.session_id, &mut request)?;
     }
@@ -482,7 +498,7 @@ async fn fund_run(
     Ok(match outcome {
         Outcome::Applied(id) => {
             binding::bind(tx, scope.application_id.0, id.0, id.0, &a).await?;
-            Ok(id.0)
+            Ok((id.0, missing))
         }
         Outcome::Replayed(_) | Outcome::Conflict => Err(AcceptRunOutcome::IdempotencyConflict),
         Outcome::NotFound => Err(AcceptRunOutcome::NotFound),
@@ -624,6 +640,7 @@ pub(crate) async fn insert_run(
     workflow: Option<WorkflowId>,
     id: Uuid,
     parent: Option<Uuid>,
+    unavailable: &[UnavailableTool],
 ) -> Result<RunId, StoreError> {
     let sealed = gateway
         .map(|grant| grant.seal(admission.application_id, RunId(id)))
@@ -636,13 +653,13 @@ pub(crate) async fn insert_run(
                               input, instructions, output_schema, deadline_ms, max_output_tokens, model, weight, last_event_seq,
                               id, gateway_version, gateway_product_fence, gateway_grant_generation,
                               gateway_registration_generation, gateway_fenced_token, gateway_token_digest,
-                              feature, tags, reasoning_effort, tool_overrides, long_run_control, workflow_id, input_wait_ms, snapshot_id, execution_digest, context, max_total_input_wait_ms, execution_parent_run_id, experiment_variant_id, execution_policy_version, execution_node_id,user_catalog_digest)
+                              feature, tags, reasoning_effort, tool_overrides, long_run_control, workflow_id, input_wait_ms, snapshot_id, execution_digest, context, max_total_input_wait_ms, execution_parent_run_id, experiment_variant_id, execution_policy_version, execution_node_id,user_catalog_digest,unavailable_tools)
              SELECT $1::uuid, $2::uuid, $3::text, $4::bytea, $5::jsonb, $6::jsonb, $7::jsonb,
                      $8::int, $9::int, $10::text, $11::smallint, 1,
                      $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, true, $24,
                      LEAST(COALESCE($25::integer, 86400000), (SELECT max_input_wait_ms FROM application WHERE id = $1)),
                      snapshot_id, sha256('patina/run-execution/v1'::bytea || uuid_send(snapshot_id) || $4::bytea),
-                     $26::text, $27::bigint, $28, $29, $30,$31,$32
+                     $26::text, $27::bigint, $28, $29, $30,$31,$32,$33
              FROM pin RETURNING id
          ), first_event AS (
              INSERT INTO run_event (application_id, run_id, seq, type, payload)
@@ -683,6 +700,7 @@ pub(crate) async fn insert_run(
     .bind(admission.options.experiment_variant_id)
     .bind(crate::execution::AUTHORITY).bind(id)
     .bind(gateway.and_then(|g|g.catalog_digest.as_deref()))
+    .bind((!unavailable.is_empty()).then_some(sqlx::types::Json(unavailable)))
     .fetch_one(&mut *tx)
     .await?;
     Ok(RunId(id))
@@ -694,7 +712,7 @@ async fn acceptance_result(
     run_id: RunId,
 ) -> Result<Option<Acceptance>, StoreError> {
     let run = query_as(
-        "SELECT r.execution_policy_version, r.experiment_variant_id, r.id, r.session_id, r.status, s.profile_id, s.profile_revision
+        "SELECT r.unavailable_tools, r.execution_policy_version, r.experiment_variant_id, r.id, r.session_id, r.status, s.profile_id, s.profile_revision
          FROM run r JOIN session s ON (s.application_id, s.id) = (r.application_id, r.session_id)
          WHERE r.application_id = $1::uuid AND r.id = $2::uuid",
     )
@@ -795,7 +813,7 @@ pub(crate) use waiting_workflow_id;
 macro_rules! run_with_profile_sql {
     ($predicate:literal) => {
         concat!(
-            "SELECT r.execution_policy_version, r.experiment_variant_id, r.id, r.application_id, r.session_id, r.status, s.profile_id, s.profile_revision,
+            "SELECT r.unavailable_tools, r.execution_policy_version, r.experiment_variant_id, r.id, r.application_id, r.session_id, r.status, s.profile_id, s.profile_revision,
                     ", crate::runs::waiting_workflow_id!("s.tenant_id", "s.actor_id"), " AS waiting_workflow_id,
                     to_jsonb(", crate::runs::coordination_wait!(), ") AS coordination_wait,CASE WHEN r.status='waiting_mcp_task' THEN r.limit_wait END AS limit_wait, r.box_wait_tool_call_id IS NOT NULL AS waiting_for_box, visible_pending_inputs(r.application_id,r.id) AS pending_inputs,r.idempotency_key, r.request_digest, r.input, r.instructions,
                     r.output_schema, r.deadline_ms, r.max_output_tokens,

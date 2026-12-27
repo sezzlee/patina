@@ -502,6 +502,7 @@ impl Item<'_> {
                 attempt.map(|_| WorkflowId(parent)),
                 id,
                 attempt.is_none().then_some(parent),
+                &[],
             )
             .await?;
         }

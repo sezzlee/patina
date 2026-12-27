@@ -604,6 +604,12 @@ mod tests {
             (Some(empty.clone()), None, None, false),
             (None, Some(json!([])), None, false),
             (None, None, Some(empty), false),
+            (
+                None,
+                None,
+                Some(json!({"mode":"unknown","tools":["Lookup"]})),
+                false,
+            ),
             (None, Some(json!(["Lookup", "Other"])), None, true),
         ] {
             let inputs = PolicyInputs {

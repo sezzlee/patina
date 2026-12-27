@@ -524,6 +524,7 @@ fn to_admin_run_detail(detail: OperatorRunDetail) -> AdminRunDetail {
         reasoning_tokens: detail.reasoning_tokens,
     };
     AdminRunDetail {
+        unavailable_tools: detail.unavailable_tools.map(|tools| tools.0),
         workflow_step: detail.workflow_step.map(|step| step.0),
         ledger: None,
         authority: None,

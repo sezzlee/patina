@@ -9,6 +9,8 @@ export type {
   GatewayCatalogTool,
   GatewayEffect,
   PerUserGatewayGrant,
+  UnavailableTool,
+  UnavailableToolReason,
 } from '@sezzlee/patina-contracts/v1';
 export * from './workflow.js';
 export type {

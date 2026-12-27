@@ -308,6 +308,67 @@ describe('generated SDK compatibility', () => {
     },
   );
 
+  it('keeps unavailable tools on admission, snapshots and strict errors', async () => {
+    const unavailableTools = [{ name: 'records.get', reason: 'not_offered' }];
+    const actor = createPatinaClient({
+      baseUrl: 'https://router.example',
+      apiKey: 'fixture',
+      fetch: async (input) => {
+        const request = new Request(input);
+        if (request.method === 'GET')
+          return Response.json({
+            ...runResponse('queued'),
+            pendingInputs: [],
+            unavailableTools,
+          });
+        if ((await request.json()).requireGatewayTools)
+          return Response.json(
+            {
+              code: 'gateway_tools_unavailable',
+              message: 'Unavailable',
+              requestId: id,
+              details: { unavailableTools },
+            },
+            { status: 422 },
+          );
+        return Response.json(
+          {
+            runId: id,
+            sessionId: id,
+            profileId: 'fixture',
+            profileRevision: 1,
+            executionPolicyVersion: 'root-ledger-v2',
+            status: 'queued',
+            unavailableTools,
+          },
+          { status: 202 },
+        );
+      },
+    }).forActor({ tenantId: 'shop', actorId: 'reader' });
+    const body = {
+      input: { kind: 'text', text: 'Read' },
+      toolGateway: await perUserGatewayGrant(
+        { token: '0123456789abcdef', productFence: 1, grantGeneration: 1 },
+        [],
+      ),
+    } as const;
+    await expect(
+      actor.submitRun(id, body, { idempotencyKey: 'report' }),
+    ).resolves.toMatchObject({ unavailableTools });
+    await expect(actor.getRun(id)).resolves.toMatchObject({ unavailableTools });
+    await expect(
+      actor.submitRun(
+        id,
+        { ...body, requireGatewayTools: true },
+        { idempotencyKey: 'strict' },
+      ),
+    ).rejects.toMatchObject({
+      status: 422,
+      code: 'gateway_tools_unavailable',
+      details: { unavailableTools },
+    });
+  });
+
   it('computes the shared submission digests', async () => {
     expect(vectors.length).toBeGreaterThan(0);
     for (const { request, profileId, profileRevision, value } of vectors) {

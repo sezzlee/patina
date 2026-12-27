@@ -165,6 +165,10 @@ pub struct AdminWorkflowStep {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct AdminRunDetail {
+    /// Named per-user gateway tools unavailable at admission, sorted by name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub unavailable_tools: Option<Vec<crate::v1::UnavailableTool>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub workflow_step: Option<AdminWorkflowStep>,

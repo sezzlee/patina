@@ -23,6 +23,8 @@ pub enum ErrorCode {
     GatewayCatalogLimitExceeded,
     /// Workflows cannot use per-user gateway catalogs.
     GatewayCatalogUnsupported,
+    /// A named tool was unavailable and requireGatewayTools was true.
+    GatewayToolsUnavailable,
     CatalogArchived,
     CatalogVersionConflict,
     InvalidRequest,
@@ -64,7 +66,33 @@ pub struct ErrorResponse {
     pub resets_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
-    pub details: Option<PlanLimitExceeded>,
+    pub details: Option<ErrorDetails>,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(untagged)]
+pub enum ErrorDetails {
+    PlanLimitExceeded(PlanLimitExceeded),
+    GatewayToolsUnavailable {
+        #[serde(rename = "unavailableTools")]
+        unavailable_tools: Vec<UnavailableTool>,
+    },
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct UnavailableTool {
+    pub name: String,
+    pub reason: UnavailableToolReason,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum UnavailableToolReason {
+    NotOffered,
+    NotPermitted,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, thiserror::Error)]
@@ -229,6 +257,10 @@ pub enum SessionDeletionReceipt {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RunAccepted {
+    /// Named per-user gateway tools unavailable at admission, sorted by name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub unavailable_tools: Option<Vec<UnavailableTool>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub execution_root_id: Option<uuid::Uuid>,
@@ -288,6 +320,10 @@ pub struct SubmissionReceipt {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct RunResponse {
+    /// Named per-user gateway tools unavailable at admission, sorted by name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub unavailable_tools: Option<Vec<UnavailableTool>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub execution_root_id: Option<uuid::Uuid>,

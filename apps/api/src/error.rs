@@ -4,7 +4,7 @@ use axum::{
     http::{HeaderValue, StatusCode, header::RETRY_AFTER},
     response::{IntoResponse, Response},
 };
-use patina_contracts::v1::{ErrorCode, ErrorResponse, InvalidField};
+use patina_contracts::v1::{ErrorCode, ErrorDetails, ErrorResponse, InvalidField, UnavailableTool};
 use patina_store::{EnvelopeViolation, PolicyRefusal, UnsupportedFeature};
 use thiserror::Error;
 use uuid::Uuid;
@@ -18,7 +18,7 @@ pub(crate) struct ApiError {
     run_id: Option<patina_contracts::RunId>,
     retry_after: Option<i64>,
     resets_at: Option<String>,
-    details: Option<Box<patina_contracts::v1::PlanLimitExceeded>>,
+    details: Option<Box<ErrorDetails>>,
 }
 
 impl ApiError {
@@ -46,7 +46,19 @@ impl ApiError {
             ErrorCode::PlanLimitExceeded,
             details.to_string(),
         );
-        error.details = Some(Box::new(details));
+        error.details = Some(Box::new(ErrorDetails::PlanLimitExceeded(details)));
+        error
+    }
+
+    pub(crate) fn gateway_tools_unavailable(unavailable_tools: Vec<UnavailableTool>) -> Self {
+        let mut error = Self::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            ErrorCode::GatewayToolsUnavailable,
+            "One or more requested gateway tools are unavailable.",
+        );
+        error.details = Some(Box::new(ErrorDetails::GatewayToolsUnavailable {
+            unavailable_tools,
+        }));
         error
     }
 

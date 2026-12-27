@@ -332,6 +332,11 @@ pub fn js_whitespace(c: char) -> bool {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SubmitRunRequest {
+    /// Refuse admission if a named gateway tool is unavailable. Defaults to false.
+    /// When true, requires a per-user grant with toolGateway.catalogDigest.
+    #[serde(default, deserialize_with = "present")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub require_gateway_tools: Option<bool>,
     #[serde(
         default,
         deserialize_with = "present",
@@ -1328,6 +1333,15 @@ impl SubmitRunRequest {
         {
             return Err(InvalidField("toolGateway"));
         }
+        if self.require_gateway_tools == Some(true)
+            && self
+                .tool_gateway
+                .as_ref()
+                .and_then(FencedGrant::catalog_digest)
+                .is_none()
+        {
+            return Err(InvalidField("requireGatewayTools"));
+        }
         if let Some(servers) = &self.mcp_servers {
             let mut seen = HashSet::new();
             if servers.is_empty() || !servers.iter().all(|server| seen.insert(server.server_id)) {
@@ -1375,6 +1389,9 @@ impl SubmitRunRequest {
             .and_then(|g| g.catalog_digest.as_ref())
         {
             object.insert("catalogDigest".into(), Value::String(digest.clone()));
+        }
+        if let Some(required) = self.require_gateway_tools {
+            object.insert("requireGatewayTools".into(), Value::Bool(required));
         }
         // Preserve limit-aware-v1 receipts for submissions without an instruction override.
         object.insert("instructions".into(), Value::Null);
@@ -1780,8 +1797,32 @@ mod tests {
     }
 
     #[test]
+    fn strict_gateway_tools_require_a_catalog_digest() -> Result<(), Box<dyn std::error::Error>> {
+        let mut body = serde_json::json!({"input":{"kind":"text","text":"read"}});
+        for grant in [
+            None,
+            Some(serde_json::json!({
+                "mode":"fenced-v1","token":"0123456789abcdef","productFence":1,"grantGeneration":1
+            })),
+        ] {
+            if let Some(grant) = grant {
+                body["toolGateway"] = grant;
+            }
+            let mut request: SubmitRunRequest = serde_json::from_value(body.clone())?;
+            request.validate()?;
+            request.require_gateway_tools = Some(false);
+            request.validate()?;
+            request.require_gateway_tools = Some(true);
+            assert_eq!(request.validate().unwrap_err().0, "requireGatewayTools");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn run_requests_enforce_strict_fields_and_types() -> Result<(), Box<dyn std::error::Error>> {
         for invalid in [
+            r#"{"input":{"kind":"text","text":"hello"},"requireGatewayTools":null}"#,
+            r#"{"input":{"kind":"text","text":"hello"},"requireGatewayTools":"true"}"#,
             r#"{"input":{"kind":"text","text":"hello"},"limits":null}"#,
             r#"{"input":{"kind":"text","text":"hello"},"limits":{"deadlineMs":0}}"#,
             r#"{"input":{"kind":"text","text":"hello"},"limits":{"deadlineMs":9007199254740992}}"#,

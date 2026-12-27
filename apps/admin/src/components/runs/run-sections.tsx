@@ -501,6 +501,18 @@ function TechnicalDetails({
           </Fact>
           <Fact label={m.common_tenant()}>{run.tenantId}</Fact>
           <Fact label={m.runs_actor()}>{run.actorId}</Fact>
+          {run.unavailableTools && (
+            <Fact label={m.runs_unavailable_tools()}>
+              {run.unavailableTools.map(({ name, reason }) => (
+                <div key={name}>
+                  {name} ·{' '}
+                  {reason === 'not_offered'
+                    ? m.runs_tool_not_offered()
+                    : m.runs_tool_not_permitted()}
+                </div>
+              ))}
+            </Fact>
+          )}
           <Fact label={m.policy_variant()}>
             {[run.executionPolicyVersion, run.experimentVariantId]
               .filter(Boolean)

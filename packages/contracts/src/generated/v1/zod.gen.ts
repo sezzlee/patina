@@ -169,6 +169,7 @@ export const zErrorCode = z.enum([
     'gateway_catalog_listing_failed',
     'gateway_catalog_limit_exceeded',
     'gateway_catalog_unsupported',
+    'gateway_tools_unavailable',
     'catalog_archived',
     'catalog_version_conflict',
     'invalid_request',
@@ -1001,15 +1002,6 @@ export const zRunFailure = z.object({
 
 export const zRunId = z.uuid();
 
-export const zErrorResponse = z.object({
-    code: zErrorCode,
-    details: zPlanLimitExceeded.optional(),
-    message: z.string(),
-    requestId: z.uuid(),
-    resetsAt: z.iso.datetime({ offset: true }).optional(),
-    runId: zRunId.optional()
-});
-
 export const zMemberTask = z.strictObject({
     member: z.string(),
     rootId: zRunId,
@@ -1703,22 +1695,6 @@ export const zSubmissionReceipt = z.object({
     sessionId: zSessionId
 });
 
-export const zRunAccepted = z.object({
-    effectiveResourceLimits: zResourceLimits.optional(),
-    executionNodeId: z.uuid().optional(),
-    executionPolicyVersion: z.string(),
-    executionRootId: z.uuid().optional(),
-    exhaustion: zExhaustion.optional(),
-    experimentVariantId: z.string().nullish(),
-    profileId: zProfileId,
-    profileRevision: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
-    receipt: zSubmissionReceipt.optional(),
-    resources: zResourceSnapshot.optional(),
-    runId: zRunId,
-    sessionId: zSessionId,
-    status: zRunStatus
-});
-
 export const zSyncSkillRequest = z.strictObject({
     makeDefault: z.boolean().optional().default(false)
 });
@@ -1894,6 +1870,46 @@ export const zUiUsageTokens = z.object({
     outputTokens: z.int().gte(0).nullable()
 });
 
+export const zUnavailableToolReason = z.enum(['not_offered', 'not_permitted']);
+
+export const zUnavailableTool = z.object({
+    name: z.string(),
+    reason: zUnavailableToolReason
+});
+
+export const zErrorDetails = z.union([
+    zPlanLimitExceeded,
+    z.object({
+        unavailableTools: z.array(zUnavailableTool)
+    })
+]);
+
+export const zErrorResponse = z.object({
+    code: zErrorCode,
+    details: zErrorDetails.optional(),
+    message: z.string(),
+    requestId: z.uuid(),
+    resetsAt: z.iso.datetime({ offset: true }).optional(),
+    runId: zRunId.optional()
+});
+
+export const zRunAccepted = z.object({
+    effectiveResourceLimits: zResourceLimits.optional(),
+    executionNodeId: z.uuid().optional(),
+    executionPolicyVersion: z.string(),
+    executionRootId: z.uuid().optional(),
+    exhaustion: zExhaustion.optional(),
+    experimentVariantId: z.string().nullish(),
+    profileId: zProfileId,
+    profileRevision: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    receipt: zSubmissionReceipt.optional(),
+    resources: zResourceSnapshot.optional(),
+    runId: zRunId,
+    sessionId: zSessionId,
+    status: zRunStatus,
+    unavailableTools: z.array(zUnavailableTool).optional()
+});
+
 export const zUnknownCoverage = z.enum(['unknown']);
 
 export const zMeasurementUnavailable = z.object({
@@ -1928,6 +1944,7 @@ export const zSubmitRunRequest = z.strictObject({
     limits: zRunLimits.optional(),
     mcpServers: z.array(zMcpServerSelection).min(1).optional(),
     outputSchema: z.record(z.string(), z.unknown()).optional(),
+    requireGatewayTools: z.boolean().optional(),
     resourceLimits: zResourceLimits.optional(),
     skills: z.array(z.string()).max(64).optional(),
     tags: z.record(z.string(), z.string()).optional(),
@@ -2556,6 +2573,7 @@ export const zRunResponse = zRunOutcome.and(z.object({
     profileRevision: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
     resources: zResourceSnapshot.optional(),
     sessionId: zSessionId,
+    unavailableTools: z.array(zUnavailableTool).optional(),
     updatedAt: z.iso.datetime({ offset: true }),
     usage: zRunUsage
 }));
