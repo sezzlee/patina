@@ -1096,7 +1096,13 @@ fn get_thinking_config(
     model_config: &ModelConfig,
     thinking_budget: Option<i32>,
 ) -> Option<ThinkingConfig> {
-    if model_config.reasoning == Some(false)
+    if model_config
+        .thinking_override()
+        .is_some_and(|t| !t.supported)
+    {
+        return None;
+    }
+    if (model_config.reasoning == Some(false) && model_config.thinking_override().is_none())
         || model_config.thinking_effort() == Some(ThinkingEffort::Off)
     {
         if uses_thinking_level(&model_config.model_name) {
@@ -2455,6 +2461,25 @@ data: [DONE]"#;
         let schema = &result[0]["parametersJsonSchema"];
         assert_eq!(schema["properties"]["field"]["$ref"], "#/$defs/MyType");
         assert!(schema.get("$defs").is_some());
+    }
+
+    #[test]
+    fn test_get_thinking_config_override_precedes_inferred_reasoning() {
+        let mut config =
+            ModelConfig::new("gemini-2.5-flash").with_thinking_effort(ThinkingEffort::High);
+        config.reasoning = Some(false);
+        for supported in [true, false] {
+            let config = config
+                .clone()
+                .with_thinking_override(crate::model::ThinkingOverride {
+                    supported,
+                    mode: None,
+                });
+            assert_eq!(
+                get_thinking_config(&config, None).and_then(|c| c.thinking_budget),
+                supported.then_some(16384)
+            );
+        }
     }
 
     #[test]

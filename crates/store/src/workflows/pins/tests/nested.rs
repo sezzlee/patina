@@ -186,7 +186,7 @@ impl Tree {
     }
 
     async fn claim(&self) -> TestResult<RunFence> {
-        Ok(execution::claim_run(
+        let claim = execution::claim_run(
             &self.f.pool,
             &self.worker,
             Some(self.f.app),
@@ -194,8 +194,9 @@ impl Tree {
             120_000,
         )
         .await?
-        .ok_or("missing claim")?
-        .fence)
+        .ok_or("missing claim")?;
+        assert!(claim.pinned.is_some());
+        Ok(claim.fence)
     }
 
     async fn finish(&self, run: RunFence) -> TestResult {

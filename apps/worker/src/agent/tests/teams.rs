@@ -124,6 +124,7 @@ async fn team_parallel_all_releases_permits_and_replays_each_member_history() ->
     assert!(released);
     let a = f.claim().await?;
     let b = f.claim().await?;
+    assert!(lead.pinned.is_some() && a.pinned.is_some() && b.pinned.is_some());
     assert_eq!(a.session_id, team.members[1].session_id);
     assert_eq!(b.session_id, team.members[2].session_id);
     let (pa, pb) = tokio::try_join!(finish(&f, &a, "answer-a"), finish(&f, &b, "answer-b"))?;

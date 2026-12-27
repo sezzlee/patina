@@ -36,6 +36,7 @@ fn claimed_run(settings: Value, box_tools: BoxToolAccess) -> ClaimedRun {
         effective_deadline: None,
         resumed: false,
         access: ClaimAccess::Execute,
+        pinned: None,
         max_output_tokens: 4096,
         model: None,
         settings,

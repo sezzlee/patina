@@ -321,6 +321,12 @@ async fn check_catalog_limits(
     default_effort: Option<&str>,
 ) -> Result<Option<PublishProfileRevision>, StoreError> {
     let reference = input.credential_ref.as_deref().unwrap_or_default();
+    if let Some(name) = reference.strip_prefix("apikey:") {
+        query("SELECT FROM provider_key WHERE name = $1 FOR SHARE")
+            .bind(name)
+            .execute(&mut *connection)
+            .await?;
+    }
     let discovery = models::discovery(connection, reference).await?;
     let provider = models::provider_for(reference, discovery.as_ref());
     let requested_limit = usize::try_from(input.limits.max_output_tokens).unwrap_or_default();
@@ -342,6 +348,7 @@ async fn check_catalog_limits(
             }));
         }
         let entry = models::resolve(
+            reference,
             provider.map(|p| models::model_provider(p, model)),
             model,
             stored,
@@ -355,13 +362,11 @@ async fn check_catalog_limits(
             }));
         }
         let unsupported = |effort: &str| {
-            (entry.thinking_mode
-                == Some(patina_contracts::admin::ModelThinkingMode::AlwaysOnAdaptive)
-                && effort == "none")
-                || entry
-                    .reasoning_efforts
-                    .as_ref()
-                    .is_some_and(|levels| !levels.iter().any(|level| level.as_str() == effort))
+            models::unsupported_effort(
+                entry.thinking_mode,
+                entry.reasoning_efforts.as_deref(),
+                effort,
+            )
         };
         let per_model = input
             .settings

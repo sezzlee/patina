@@ -91,10 +91,14 @@ impl AnthropicFormatOptions {
             .request_param::<bool>("preserve_unsigned_thinking")
             .unwrap_or(self.preserve_unsigned_thinking)
             || preserve_thinking_context;
-        let always_on = canonical_thinking_mode(provider_name, &model_config.model_name)
+        let always_on = effective_thinking_mode(provider_name, model_config)
             == Some(ThinkingMode::AlwaysOnAdaptive);
         let thinking_disabled = !always_on
-            && (model_config.reasoning == Some(false)
+            && (model_config
+                .thinking_override()
+                .map(|t| t.supported)
+                .or(model_config.reasoning)
+                == Some(false)
                 || model_config.thinking_effort() == Some(ThinkingEffort::Off));
         let emit_clear_thinking = model_config
             .request_param::<bool>("emit_clear_thinking")
@@ -163,6 +167,16 @@ pub fn thinking_block_is_stale(message: &Message, current_model: Option<&str>) -
     current_model != requested && current_model != resolved
 }
 
+fn effective_thinking_mode(
+    provider_name: &str,
+    model_config: &ModelConfig,
+) -> Option<ThinkingMode> {
+    match model_config.thinking_override() {
+        Some(thinking) => thinking.mode,
+        None => canonical_thinking_mode(provider_name, &model_config.model_name),
+    }
+}
+
 fn canonical_thinking_mode(provider_name: &str, model_name: &str) -> Option<ThinkingMode> {
     maybe_get_canonical_model(provider_name, model_name)
         .and_then(|model| model.thinking_mode)
@@ -200,9 +214,11 @@ pub fn thinking_type(model_config: &ModelConfig) -> ThinkingType {
 }
 
 pub fn thinking_type_for_provider(provider_name: &str, model_config: &ModelConfig) -> ThinkingType {
-    let mode = canonical_thinking_mode(provider_name, &model_config.model_name);
+    let mode = effective_thinking_mode(provider_name, model_config);
     let reasoning = model_config
-        .reasoning
+        .thinking_override()
+        .map(|t| t.supported)
+        .or(model_config.reasoning)
         .or_else(|| canonical_reasoning(provider_name, model_config));
 
     if reasoning != Some(true) {
@@ -1197,7 +1213,7 @@ fn apply_thinking_config(
     }
 
     if !obj.contains_key("thinking")
-        && requires_explicit_thinking_disable(provider_name, &model_config.model_name)
+        && effective_thinking_mode(provider_name, model_config) == Some(ThinkingMode::Adaptive)
     {
         obj.insert("thinking".to_string(), json!({"type": "disabled"}));
     }
@@ -3148,6 +3164,32 @@ mod tests {
         let mut params = std::collections::HashMap::new();
         params.insert("thinking_effort".to_string(), json!(effort));
         ModelConfig::new(name).with_merged_request_params(params)
+    }
+
+    #[test]
+    fn test_thinking_type_override_controls_replay_and_explicit_disable() {
+        use crate::model::ThinkingOverride;
+        let off = cfg_with_effort("claude-future", "off");
+        for (mode, disabled, kind) in [
+            (ThinkingMode::Adaptive, true, "disabled"),
+            (ThinkingMode::AlwaysOnAdaptive, false, "adaptive"),
+        ] {
+            let config = off.clone().with_thinking_override(ThinkingOverride {
+                supported: true,
+                mode: Some(mode),
+            });
+            let options = AnthropicFormatOptions::default().for_model("anthropic", &config);
+            assert_eq!(options.thinking_disabled, disabled);
+            let mut body = json!({});
+            apply_thinking_config(&mut body, "anthropic", &config, 4096, options);
+            assert_eq!(body["thinking"]["type"], kind);
+        }
+        let config =
+            cfg_with_effort("claude-opus-4-6", "high").with_thinking_override(ThinkingOverride {
+                supported: false,
+                mode: None,
+            });
+        assert_eq!(thinking_type(&config), ThinkingType::Disabled);
     }
 
     #[test]

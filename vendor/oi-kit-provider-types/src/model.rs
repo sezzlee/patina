@@ -30,6 +30,7 @@ pub fn is_goose_internal_request_param(key: &str) -> bool {
     matches!(
         key,
         "thinking_effort"
+            | "thinking_override"
             | "disable_prompt_cache"
             | "cache_ttl"
             | "emit_clear_thinking"
@@ -58,6 +59,12 @@ pub struct WebSearchParam {
     pub allowed_domains: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none", alias = "max_uses")]
     pub max_uses: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct ThinkingOverride {
+    pub supported: bool,
+    pub mode: Option<crate::canonical::ThinkingMode>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -278,6 +285,17 @@ impl ModelConfig {
             }
         }
         self
+    }
+
+    pub fn with_thinking_override(mut self, thinking: ThinkingOverride) -> Self {
+        self.request_params
+            .get_or_insert_with(HashMap::new)
+            .insert("thinking_override".to_string(), serde_json::json!(thinking));
+        self
+    }
+
+    pub(crate) fn thinking_override(&self) -> Option<ThinkingOverride> {
+        self.request_param("thinking_override")
     }
 
     pub fn with_thinking_effort(mut self, effort: ThinkingEffort) -> Self {

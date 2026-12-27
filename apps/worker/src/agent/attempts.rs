@@ -148,7 +148,7 @@ impl AgentRun<'_> {
             delegation,
             // The grant names the family. The checkpoint above binds its exact
             // provider-resolved variant, including the requested effort.
-            model: if name == "antigravity" && subscription && delegation.is_none() {
+            model: if name == "antigravity" && subscription {
                 patina_store::profiles::effective_model(
                     &self.run.settings,
                     self.run.model.as_deref(),

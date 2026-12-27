@@ -360,7 +360,7 @@ const ANTIGRAVITY_FAMILIES: [(&str, &[&str]); 2] = [
 async fn antigravity_family_run(
     model: &str,
     effort: Option<ReasoningEffort>,
-) -> TestResult<(RunRow, Vec<Value>)> {
+) -> TestResult<Option<(RunRow, Vec<Value>)>> {
     let expires = Utc::now() + chrono::Duration::hours(1);
     let fixture = Fixture::new(Some("antigravity:")).await?;
     let key = test_key()?;
@@ -412,9 +412,14 @@ async fn antigravity_family_run(
         }
     })
     .await;
-    let AcceptRunOutcome::Accepted(run) = fixture
+    let session = fixture.session().await?;
+    query("UPDATE subscription_account SET models='[]' WHERE provider='antigravity' AND name=$1")
+        .bind(&fixture.profile.0)
+        .execute(&fixture.pool)
+        .await?;
+    let outcome = fixture
         .submit_with_options(
-            fixture.session().await?,
+            session,
             10_000,
             "run",
             "hi",
@@ -423,16 +428,20 @@ async fn antigravity_family_run(
                 ..Default::default()
             },
         )
-        .await?
-    else {
-        return Err("could not enqueue worker test run".into());
+        .await?;
+    let run = match outcome {
+        AcceptRunOutcome::Accepted(run) => run,
+        AcceptRunOutcome::UnsupportedFeature(patina_store::UnsupportedFeature::ReasoningEffort) => {
+            return Ok(None);
+        }
+        _ => return Err("could not enqueue worker test run".into()),
     };
     let worker = fixture
         .worker()
         .with_subscription(key, mock_backends(&server));
     let row = run_subscription(&fixture, worker, run.run.id, async { Ok(()) }).await?;
     let sent = sent.lock().unwrap().clone();
-    Ok((row, sent))
+    Ok(Some((row, sent)))
 }
 
 #[tokio::test]
@@ -454,7 +463,9 @@ async fn an_antigravity_family_runs_the_variant_its_effort_names() -> TestResult
     ];
     for (model, effort, expected) in cases {
         let label = format!("{model} {:?}", effort.map(ReasoningEffort::as_str));
-        let (row, sent) = antigravity_family_run(model, effort).await?;
+        let (row, sent) = antigravity_family_run(model, effort)
+            .await?
+            .ok_or("valid variant refused")?;
         assert_eq!(row.status, "succeeded", "{label}");
         assert_eq!(sent.len(), 1, "{label}");
         assert_eq!(sent[0]["model"], expected, "{label}");
@@ -471,14 +482,10 @@ async fn an_antigravity_family_fails_an_effort_it_does_not_offer_without_a_reque
     ];
     for (model, effort) in cases {
         let label = format!("{model} {}", effort.as_str());
-        let (row, sent) = antigravity_family_run(model, Some(effort)).await?;
-        assert_eq!(row.status, "failed", "{label}");
-        assert_eq!(
-            row.failure_code.as_deref(),
-            Some("unsupported_capability"),
+        assert!(
+            antigravity_family_run(model, Some(effort)).await?.is_none(),
             "{label}"
         );
-        assert!(sent.is_empty(), "{label}");
     }
     Ok(())
 }

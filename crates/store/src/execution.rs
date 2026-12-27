@@ -257,6 +257,7 @@ pub(crate) struct QueuedRun {
     max_output_tokens: i32,
     model: Option<String>,
     pub(crate) settings: Value,
+    pinned: Option<sqlx::types::Json<crate::admin::models::PinnedModel>>,
     credential_ref: Option<String>,
     retry_provider: bool,
     image_input: Option<bool>,
@@ -312,6 +313,7 @@ pub struct ClaimedRun {
     pub max_output_tokens: i32,
     pub model: Option<String>,
     pub settings: Value,
+    pub pinned: Option<crate::admin::models::PinnedModel>,
     pub effective_sandbox: patina_contracts::admin::SandboxMode,
     pub box_tools: BoxToolAccess,
     pub web_search: EffectiveWebSearch,
@@ -940,6 +942,7 @@ async fn dispatch_scoped_run(
         box_tools,
         web_search,
         settings: row.settings,
+        pinned: row.pinned.map(|model| model.0),
         credential_ref: row.credential_ref,
         image_input: row.image_input.unwrap_or(false),
     })))

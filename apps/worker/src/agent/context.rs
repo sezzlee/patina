@@ -1,9 +1,8 @@
 use std::{borrow::Cow, io};
 
 use oi_kit_provider_types::{
-    canonical::maybe_get_canonical_model,
-    context_limit::ContextLimitResolver,
     conversation::message::{Message, MessageContentBlock, ToolResponse},
+    model::DEFAULT_CONTEXT_LIMIT,
 };
 use rmcp::model::{ContentBlock, ImageContent, Tool};
 use serde::Serialize;
@@ -24,8 +23,27 @@ pub(super) struct Budget {
 }
 
 impl Budget {
+    pub(super) fn for_run(
+        run: &super::ClaimedRun,
+        provider: &str,
+        config: &super::ModelConfig,
+    ) -> Self {
+        let output = config.max_output_tokens();
+        if let Some(model) = &run.pinned {
+            if let Some(input) = model.capabilities.input_token_limit {
+                return Self::from_limit(input, 0);
+            }
+            if let Some(window) = model.capabilities.context_window {
+                return Self::from_limit(window, output);
+            }
+        }
+        Self::new(provider, &config.model_name, output)
+    }
+
     pub(super) fn new(provider: &str, model: &str, output: i32) -> Self {
-        Self::from_limit(context_limit(provider, model), output)
+        let limit = patina_store::admin::models::bundled_context(provider, model)
+            .unwrap_or(DEFAULT_CONTEXT_LIMIT);
+        Self::from_limit(limit, output)
     }
 
     pub(super) fn from_limit(limit: usize, output: i32) -> Self {
@@ -43,31 +61,6 @@ impl Budget {
     pub(super) fn tighten(&mut self, rejected_estimate: usize) {
         let estimate = self.input.min(rejected_estimate);
         self.input = estimate.saturating_sub(estimate.div_ceil(10));
-    }
-}
-
-/// The Claude and Antigravity subscriptions are not catalog providers, and Antigravity appends
-/// a tier (`-high`, `-tiered-xhigh`) to the catalog's model name.
-fn context_limit(provider: &str, model: &str) -> usize {
-    let catalog = match provider {
-        "claude" => "anthropic",
-        "antigravity" if model.starts_with("claude-") => "anthropic",
-        "antigravity" => "google",
-        provider => provider,
-    };
-    let resolver = ContextLimitResolver::new(catalog);
-    if provider != "antigravity" {
-        return resolver.resolve_local(model, None);
-    }
-    let mut name = model;
-    loop {
-        if let Some(canonical) = maybe_get_canonical_model(catalog, name) {
-            return canonical.limit.context;
-        }
-        match name.rsplit_once('-') {
-            Some((base, _)) if base.contains('-') => name = base,
-            _ => return resolver.resolve_local(model, None),
-        }
     }
 }
 
