@@ -29,8 +29,8 @@ use zeroize::Zeroizing;
 use super::request::{self, BETAS, USER_AGENT};
 use crate::limits::{self, Source};
 use crate::{
-    anthropic_capabilities::ModelCapabilities,
-    key_check::is_text_model,
+    anthropic_capabilities::anthropic,
+    key_check::{MAX_PAGES, Models, is_text_model, read_metadata},
     oauth,
     rate_limits::{SubscriptionRateLimitWindow, SubscriptionRateLimits, iso_timestamp},
     rejection::Rejection,
@@ -41,7 +41,6 @@ const MODELS_TIMEOUT: Duration = Duration::from_secs(15);
 const USAGE_BETA: &str = "oauth-2025-04-20";
 const FIVE_HOUR_WINDOW_MINUTES: i64 = 5 * 60;
 const SEVEN_DAY_WINDOW_MINUTES: i64 = 7 * 24 * 60;
-const MAX_MODELS: usize = 100;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const READ_TIMEOUT: Duration = Duration::from_mins(2);
 
@@ -83,18 +82,7 @@ pub struct ClaudeModel {
     pub id: String,
     pub display_name: Option<String>,
     pub efforts: Vec<String>,
-}
-
-#[derive(serde::Deserialize)]
-struct ModelList {
-    data: Vec<ListedModel>,
-}
-
-#[derive(serde::Deserialize)]
-struct ListedModel {
-    id: String,
-    display_name: Option<String>,
-    capabilities: Option<Value>,
+    pub capabilities: Option<patina_contracts::admin::ModelCapabilities>,
 }
 
 #[derive(serde::Deserialize)]
@@ -169,41 +157,52 @@ impl ClaudeBackend {
         &self,
         access: &ClaudeAccess,
     ) -> Result<Vec<ClaudeModel>, ClaudeCallError> {
-        let response = self
-            .client
-            .get(&self.models_url)
-            .timeout(MODELS_TIMEOUT)
-            .bearer_auth(access.access_token.as_str())
-            .header("anthropic-version", ANTHROPIC_API_VERSION)
-            .header("anthropic-beta", BETAS)
-            .header(header::USER_AGENT, USER_AGENT)
-            .send()
-            .await
-            .map_err(|_| ClaudeCallError::Request)?;
-        match response.status() {
-            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
-                return Err(ClaudeCallError::Unauthorized);
+        let mut models = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..MAX_PAGES {
+            let mut url =
+                url::Url::parse(&self.models_url).map_err(|_| ClaudeCallError::InvalidBaseUrl)?;
+            if let Some(ref cursor) = cursor {
+                url.query_pairs_mut().append_pair("after_id", cursor);
             }
-            status if !status.is_success() => return Err(ClaudeCallError::Status(status)),
-            _ => {}
+            let request = self
+                .client
+                .get(url)
+                .timeout(MODELS_TIMEOUT)
+                .bearer_auth(access.access_token.as_str())
+                .header("anthropic-version", ANTHROPIC_API_VERSION)
+                .header("anthropic-beta", BETAS)
+                .header(header::USER_AGENT, USER_AGENT);
+            let response = request.send().await.map_err(|_| ClaudeCallError::Request)?;
+            match response.status() {
+                StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
+                    return Err(ClaudeCallError::Unauthorized);
+                }
+                StatusCode::OK => {}
+                status => return Err(ClaudeCallError::Status(status)),
+            }
+            let (page, next) = read_metadata::<Models>(response)
+                .await
+                .and_then(Models::page)
+                .ok_or(ClaudeCallError::Request)?;
+            for model in page.into_iter().filter(|model| is_text_model(&model.id)) {
+                let capabilities = anthropic(&model.fields);
+                models.push(ClaudeModel {
+                    id: model.id,
+                    display_name: model.fields["display_name"]
+                        .as_str()
+                        .filter(|name| !name.is_empty())
+                        .map(str::to_owned),
+                    efforts: capabilities.effort_names(),
+                    capabilities: capabilities.into_option(),
+                });
+            }
+            if next.is_none() {
+                return Ok(models);
+            }
+            cursor = next;
         }
-        let list: ModelList = response
-            .json()
-            .await
-            .map_err(|_| ClaudeCallError::Request)?;
-        Ok(list
-            .data
-            .into_iter()
-            .filter(|model| {
-                (1..=200).contains(&model.id.encode_utf16().count()) && is_text_model(&model.id)
-            })
-            .map(|model| ClaudeModel {
-                id: model.id,
-                display_name: model.display_name.filter(|name| !name.is_empty()),
-                efforts: ModelCapabilities::efforts_of(model.capabilities),
-            })
-            .take(MAX_MODELS)
-            .collect())
+        Err(ClaudeCallError::Request)
     }
 }
 

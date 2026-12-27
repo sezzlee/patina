@@ -1,6 +1,8 @@
 use std::time::Duration;
 
-use patina_contracts::admin::{ProviderKeyProvider, ProviderKeySecret, SubscriptionModel};
+use patina_contracts::admin::{
+    ModelCapabilities, ModelThinkingMode, ProviderKeyProvider, ProviderKeySecret, SubscriptionModel,
+};
 use reqwest::{
     Client, StatusCode,
     header::{AUTHORIZATION, HeaderValue},
@@ -8,10 +10,36 @@ use reqwest::{
     retry,
 };
 use serde::Deserialize;
+use serde_json::Value;
 use url::Url;
 use zeroize::Zeroizing;
 
-use crate::anthropic_capabilities::ModelCapabilities;
+use crate::anthropic_capabilities::anthropic;
+
+pub(crate) const MAX_PAGES: usize = 8;
+
+pub(crate) fn token_limit(value: &Value, ceiling: usize) -> Option<usize> {
+    usize::try_from(value.as_u64()?)
+        .ok()
+        .filter(|n| (1..=ceiling).contains(n))
+}
+
+pub(crate) async fn read_metadata<T: serde::de::DeserializeOwned>(
+    mut response: reqwest::Response,
+) -> Option<T> {
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if body.len() + chunk.len() > 4 * 1024 * 1024 {
+            return None;
+        }
+        body.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(body.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&body)).ok()
+}
+
+pub(crate) fn valid_id(id: &str) -> bool {
+    !id.trim().is_empty() && !id.contains('\0') && id.encode_utf16().count() <= 200
+}
 
 #[derive(Clone)]
 pub struct ProviderKeyVerifier {
@@ -78,75 +106,109 @@ impl ProviderKeyVerifier {
             return Verification::Unavailable;
         };
         header.set_sensitive(true);
-        let mut request = self.client.get(url).header(header_name, header);
-        if provider == ProviderKeyProvider::Anthropic {
-            request = request.header("anthropic-version", "2023-06-01");
-        }
-        let Ok(response) = request.send().await else {
+        let mut data = Vec::new();
+        let mut cursor: Option<String> = None;
+        let Ok(base) = Url::parse(url) else {
             return Verification::Unavailable;
         };
-        match response.status() {
-            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Verification::Rejected,
-            StatusCode::BAD_REQUEST if provider == ProviderKeyProvider::Gemini => {
-                let body = response.json::<GeminiError>().await.ok();
-                if body.is_some_and(|body| {
-                    body.error
-                        .details
-                        .iter()
-                        .any(|detail| detail.reason.as_deref() == Some("API_KEY_INVALID"))
-                }) {
-                    Verification::Rejected
+        for _ in 0..MAX_PAGES {
+            let mut url = base.clone();
+            if let Some(ref cursor) = cursor {
+                let key = if provider == ProviderKeyProvider::Gemini {
+                    "pageToken"
                 } else {
-                    Verification::Unavailable
-                }
+                    "after_id"
+                };
+                url.query_pairs_mut().append_pair(key, cursor);
             }
-            status if status.is_success() => {
-                let models = response
-                    .bytes()
-                    .await
-                    .ok()
-                    .and_then(|body| {
-                        let body = body.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&body);
-                        match provider {
-                            ProviderKeyProvider::OpenAi | ProviderKeyProvider::Anthropic => {
-                                serde_json::from_slice::<Models>(body).ok()
-                            }
-                            ProviderKeyProvider::Gemini => {
-                                serde_json::from_slice::<GeminiModels>(body)
-                                    .ok()
-                                    .map(Into::into)
-                            }
-                        }
-                    })
-                    .map(|models| text_models(models, secret, provider));
-                match models {
-                    Some(models) => Verification::Valid(models),
-                    None if provider == ProviderKeyProvider::OpenAi => {
-                        Verification::Valid(Vec::new())
+            let mut request = self.client.get(url).header(header_name, header.clone());
+            if provider == ProviderKeyProvider::Anthropic {
+                request = request.header("anthropic-version", "2023-06-01");
+            }
+            let Ok(response) = request.send().await else {
+                return Verification::Unavailable;
+            };
+            return match response.status() {
+                StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Verification::Rejected,
+                StatusCode::BAD_REQUEST if provider == ProviderKeyProvider::Gemini => {
+                    let body = read_metadata::<GeminiError>(response).await;
+                    if body.is_some_and(|body| {
+                        body.error
+                            .details
+                            .iter()
+                            .any(|detail| detail.reason.as_deref() == Some("API_KEY_INVALID"))
+                    }) {
+                        Verification::Rejected
+                    } else {
+                        Verification::Unavailable
                     }
-                    None => Verification::Unavailable,
                 }
-            }
-            _ => Verification::Unavailable,
+                StatusCode::OK => {
+                    let page = if provider == ProviderKeyProvider::Gemini {
+                        read_metadata::<GeminiModels>(response)
+                            .await
+                            .and_then(GeminiModels::page)
+                    } else {
+                        read_metadata::<Models>(response)
+                            .await
+                            .and_then(Models::page)
+                    };
+                    let Some((models, next)) = page else {
+                        return if provider == ProviderKeyProvider::OpenAi {
+                            Verification::Valid(Vec::new())
+                        } else {
+                            Verification::Unavailable
+                        };
+                    };
+                    data.extend(models);
+                    if next.is_some() {
+                        cursor = next;
+                        continue;
+                    }
+                    Verification::Valid(text_models(data, secret, provider))
+                }
+                _ => Verification::Unavailable,
+            };
         }
+        Verification::Unavailable
     }
 }
 
 #[derive(Deserialize)]
-struct Models {
+pub(crate) struct Models {
     data: Vec<Model>,
-}
-
-#[derive(Deserialize)]
-struct Model {
-    id: String,
     #[serde(default)]
-    capabilities: Option<serde_json::Value>,
+    has_more: bool,
+    last_id: Option<String>,
+}
+
+impl Models {
+    pub(crate) fn page(self) -> Option<(Vec<Model>, Option<String>)> {
+        if self.data.is_empty() || self.data.iter().any(|model| !valid_id(&model.id)) {
+            return None;
+        }
+        let next = if self.has_more {
+            let last = &self.data.last()?.id;
+            Some(self.last_id.filter(|id| id == last)?)
+        } else {
+            None
+        };
+        Some((self.data, next))
+    }
 }
 
 #[derive(Deserialize)]
+pub(crate) struct Model {
+    pub(crate) id: String,
+    #[serde(flatten)]
+    pub(crate) fields: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct GeminiModels {
     models: Vec<GeminiModel>,
+    next_page_token: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -155,29 +217,44 @@ struct GeminiModel {
     name: String,
     #[serde(default)]
     supported_generation_methods: Vec<String>,
+    #[serde(flatten)]
+    fields: Value,
 }
 
-impl From<GeminiModels> for Models {
-    fn from(list: GeminiModels) -> Self {
-        let data = list
-            .models
-            .into_iter()
-            .filter_map(|model| {
-                if !model
-                    .supported_generation_methods
-                    .iter()
-                    .any(|method| method == "generateContent")
-                {
-                    return None;
-                }
-                let id = model.name.strip_prefix("models/")?.to_owned();
-                Some(Model {
-                    id,
-                    capabilities: None,
-                })
-            })
-            .collect();
-        Self { data }
+impl GeminiModels {
+    fn page(self) -> Option<(Vec<Model>, Option<String>)> {
+        if self.models.is_empty() {
+            return None;
+        }
+        let mut data = Vec::new();
+        for model in self.models {
+            let id = model
+                .name
+                .strip_prefix("models/")
+                .filter(|id| valid_id(id))?;
+            if model
+                .supported_generation_methods
+                .iter()
+                .any(|method| method == "generateContent")
+            {
+                data.push(Model {
+                    id: id.to_owned(),
+                    fields: model.fields,
+                });
+            }
+        }
+        Some((data, self.next_page_token.filter(|token| !token.is_empty())))
+    }
+}
+
+fn gemini(fields: &Value) -> ModelCapabilities {
+    let thinking_supported = fields["thinking"].as_bool();
+    ModelCapabilities {
+        input_token_limit: token_limit(&fields["inputTokenLimit"], 16_000_000),
+        max_output_tokens: token_limit(&fields["outputTokenLimit"], 2_000_000),
+        thinking_supported,
+        thinking_mode: (thinking_supported == Some(false)).then_some(ModelThinkingMode::Disabled),
+        ..ModelCapabilities::default()
     }
 }
 
@@ -198,36 +275,31 @@ struct GeminiErrorDetail {
 }
 
 fn text_models(
-    models: Models,
+    models: Vec<Model>,
     secret: &ProviderKeySecret,
     provider: ProviderKeyProvider,
 ) -> Vec<SubscriptionModel> {
-    if models
-        .data
-        .iter()
-        .any(|model| !(1..=200).contains(&model.id.encode_utf16().count()))
-    {
-        return Vec::new();
-    }
     let mut models: Vec<_> = models
-        .data
         .into_iter()
         .filter(|model| is_text_model(&model.id) && !model.id.contains(secret.expose()))
         .collect();
-    models.sort_unstable_by(|a, b| a.id.encode_utf16().cmp(b.id.encode_utf16()));
+    models.sort_by(|a, b| a.id.encode_utf16().cmp(b.id.encode_utf16()));
     models.dedup_by(|a, b| a.id == b.id);
-    models.truncate(300);
     models
         .into_iter()
-        .map(|model| SubscriptionModel {
-            id: model.id,
-            display_name: None,
-            efforts: if provider == ProviderKeyProvider::Anthropic {
-                ModelCapabilities::efforts_of(model.capabilities)
-            } else {
-                Vec::new()
-            },
-            quota: None,
+        .map(|model| {
+            let capabilities = match provider {
+                ProviderKeyProvider::OpenAi => ModelCapabilities::default(),
+                ProviderKeyProvider::Gemini => gemini(&model.fields),
+                ProviderKeyProvider::Anthropic => anthropic(&model.fields),
+            };
+            SubscriptionModel {
+                id: model.id,
+                display_name: None,
+                efforts: capabilities.effort_names(),
+                capabilities: capabilities.into_option(),
+                quota: None,
+            }
         })
         .collect()
 }
@@ -326,7 +398,7 @@ mod tests {
     }
 
     #[test]
-    fn normalizes_text_models_before_applying_the_limit() {
+    fn normalizes_text_models_without_truncating_discovery() {
         let secret =
             serde_json::from_str::<ProviderKeySecret>(r#""sk-fixture-not-a-real-key""#).unwrap();
         let data = (0..=300)
@@ -342,13 +414,13 @@ mod tests {
             ])
             .map(|id| Model {
                 id,
-                capabilities: None,
+                fields: Value::Null,
             })
             .collect();
-        let models = text_models(Models { data }, &secret, ProviderKeyProvider::OpenAi);
-        assert_eq!(models.len(), 300);
+        let models = text_models(data, &secret, ProviderKeyProvider::OpenAi);
+        assert_eq!(models.len(), 301);
         assert_eq!(models.first().unwrap().id, "text-000");
-        assert_eq!(models.last().unwrap().id, "text-299");
+        assert_eq!(models.last().unwrap().id, "text-300");
         assert!(
             models
                 .iter()
@@ -361,43 +433,88 @@ mod tests {
         let secret =
             serde_json::from_str::<ProviderKeySecret>(r#""sk-fixture-not-a-real-key""#).unwrap();
         let body = br#"{"data": [
-            {"id": "claude-opus-5-5", "capabilities": {
+            {"id": "claude-opus-5-5", "max_input_tokens":1000000, "max_tokens":128000, "capabilities": {
                 "effort": {"supported": true, "low": {"supported": true}, "high": {"supported": true}},
                 "thinking": {"supported": true, "types": {"adaptive": {"supported": true}}}}},
             {"id": "claude-plain"}
         ]}"#;
-        let efforts = |provider| {
-            text_models(serde_json::from_slice(body).unwrap(), &secret, provider)
-                .into_iter()
-                .map(|model| model.efforts)
-                .collect::<Vec<_>>()
+        let models = |provider| {
+            text_models(
+                serde_json::from_slice::<Models>(body)
+                    .unwrap()
+                    .page()
+                    .unwrap()
+                    .0,
+                &secret,
+                provider,
+            )
         };
-
-        assert_eq!(
-            efforts(ProviderKeyProvider::Anthropic),
-            [vec!["low".to_owned(), "high".to_owned()], Vec::new()]
-        );
+        let claude = models(ProviderKeyProvider::Anthropic);
+        assert_eq!(claude[0].efforts, ["low", "high"]);
+        let caps = claude[0].capabilities.as_ref().unwrap();
+        assert_eq!(caps.context_window, Some(1_000_000));
+        assert_eq!(caps.max_output_tokens, Some(128_000));
+        assert!(claude[1].capabilities.is_none());
         assert!(
-            efforts(ProviderKeyProvider::OpenAi)
+            models(ProviderKeyProvider::OpenAi)
                 .iter()
-                .all(Vec::is_empty)
+                .all(|m| m.capabilities.is_none() && m.efforts.is_empty())
         );
     }
 
     #[test]
+    fn gemini_input_is_separate_and_invalid_limits_do_not_erase_siblings() {
+        for invalid in [
+            json!(0),
+            json!(-42),
+            json!(1.5),
+            json!(16_000_001),
+            json!("123"),
+            Value::Null,
+        ] {
+            let list: GeminiModels = serde_json::from_value(json!({"models":[
+                {"name":"models/future", "inputTokenLimit":invalid,"outputTokenLimit":16384,"thinking":true,"supportedGenerationMethods":["generateContent"]},
+                {"name":"models/plain", "inputTokenLimit":900_000,"outputTokenLimit":invalid,"thinking":false,"supportedGenerationMethods":["generateContent"]},
+                {"name":"models/embed", "supportedGenerationMethods":["embedContent"]},
+                {"name":"models/no-methods"}
+            ],"nextPageToken":"page2"})).unwrap();
+            let (page, next) = list.page().unwrap();
+            assert_eq!(next.as_deref(), Some("page2"));
+            let secret = serde_json::from_value(json!("fixture-test-key-123456")).unwrap();
+            let models = text_models(page, &secret, ProviderKeyProvider::Gemini);
+            assert_eq!(models.len(), 2);
+            assert_eq!(
+                serde_json::to_value(&models[0].capabilities).unwrap(),
+                json!({"maxOutputTokens":16384,"thinkingSupported":true})
+            );
+            assert_eq!(
+                serde_json::to_value(&models[1].capabilities).unwrap(),
+                json!({"inputTokenLimit":900_000,"thinkingSupported":false,"thinkingMode":"disabled"})
+            );
+        }
+    }
+
+    #[test]
+    fn incomplete_anthropic_pages_cannot_replace_discovery() {
+        for page in [
+            json!({"data":[]}),
+            json!({"data":[{"id":"a"}],"has_more":true}),
+            json!({"data":[{"id":"a"}],"has_more":true,"last_id":"b"}),
+        ] {
+            assert!(
+                serde_json::from_value::<Models>(page)
+                    .unwrap()
+                    .page()
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
     fn invalid_id_invalidates_the_whole_model_list() {
-        let secret =
-            serde_json::from_str::<ProviderKeySecret>(r#""sk-fixture-not-a-real-key""#).unwrap();
-        let data = vec![
-            Model {
-                id: "valid".into(),
-                capabilities: None,
-            },
-            Model {
-                id: "😀".repeat(101),
-                capabilities: None,
-            },
-        ];
-        assert!(text_models(Models { data }, &secret, ProviderKeyProvider::OpenAi).is_empty());
+        let list: Models =
+            serde_json::from_value(json!({"data": [{"id":"valid"}, {"id":"😀".repeat(101)}]}))
+                .unwrap();
+        assert!(list.page().is_none());
     }
 }

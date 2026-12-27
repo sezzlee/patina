@@ -14,6 +14,7 @@ use oi_kit_provider_types::{
     model::ModelConfig,
 };
 use oi_kit_providers::http_status::extract_retry_after;
+use patina_contracts::admin::{ModelCapabilities, ModelThinkingMode};
 use reqwest::{Response, StatusCode};
 use rmcp::model::Tool;
 use serde::Serialize;
@@ -37,7 +38,6 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const METADATA_TIMEOUT: Duration = Duration::from_secs(15);
 const CLAUDE_BRIDGE_THINKING_BUDGET: i32 = 1024;
 const READ_TIMEOUT: Duration = Duration::from_mins(2);
-const MAX_MODELS: usize = 64;
 
 #[derive(Debug, thiserror::Error)]
 pub enum AntigravityCallError {
@@ -129,16 +129,24 @@ impl AntigravityBackend {
                 Fallback::OnAnyFailure,
             )
             .await?;
-        if !response.status().is_success() {
+        if response.status() != StatusCode::OK {
             return Err(status_error(&response));
         }
-        let catalog: Value = response
-            .json()
+        let catalog: Value = crate::key_check::read_metadata(response)
             .await
-            .map_err(|_| AntigravityCallError::InvalidMetadata)?;
+            .ok_or(AntigravityCallError::InvalidMetadata)?;
         let models = catalog["models"]
             .as_object()
             .ok_or(AntigravityCallError::InvalidMetadata)?;
+        if models
+            .iter()
+            .any(|(id, info)| !crate::key_check::valid_id(id) || !info.is_object())
+            || catalog
+                .get("groupedModels")
+                .is_some_and(|groups| !groups.is_object())
+        {
+            return Err(AntigravityCallError::InvalidMetadata);
+        }
         Ok(catalog_entries(models, &catalog["groupedModels"]))
     }
 
@@ -221,6 +229,8 @@ pub struct AntigravityModel {
     pub id: String,
     pub display_name: Option<String>,
     pub efforts: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<ModelCapabilities>,
     pub quota: Option<AntigravityQuota>,
 }
 
@@ -310,6 +320,13 @@ fn catalog_entries(models: &Map<String, Value>, grouped: &Value) -> Vec<Antigrav
                 id: id.clone(),
                 display_name: info["displayName"].as_str().map(str::to_owned),
                 efforts: Vec::new(),
+                capabilities: info["supportsThinking"].as_bool().map(|supported| {
+                    ModelCapabilities {
+                        thinking_supported: Some(supported),
+                        thinking_mode: (!supported).then_some(ModelThinkingMode::Disabled),
+                        ..ModelCapabilities::default()
+                    }
+                }),
                 quota,
             });
             continue;
@@ -323,11 +340,15 @@ fn catalog_entries(models: &Map<String, Value>, grouped: &Value) -> Vec<Antigrav
                 id: families[family].id.to_owned(),
                 display_name: families[family].display_name.map(str::to_owned),
                 efforts: families[family].offered.clone(),
+                capabilities: Some(ModelCapabilities {
+                    thinking_supported: Some(true),
+                    thinking_mode: Some(ModelThinkingMode::Variant),
+                    ..ModelCapabilities::default()
+                }),
                 quota,
             });
         }
     }
-    entries.truncate(MAX_MODELS);
     entries
 }
 

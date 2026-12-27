@@ -361,21 +361,27 @@ async fn model_catalog_joins_discovery_and_effective_prices() -> TestResult {
             {
                 "id": "gpt-5.4", "displayName": "GPT-5.4", "contextWindow": 1_050_000,
                 "maxOutputTokens": 128_000, "reasoningEfforts": ["none", "low", "medium", "high", "xhigh"],
-                "imageInput": true, "catalogMatch": "exact",
+                "imageInput": true, "catalogMatch": "exact", "contextSource":"catalog", "thinkingSupported":true,
                 "pricing": {"inputPerMTok": 2.5, "outputPerMTok": 15.0, "cachedInputPerMTok": 0.25, "source": "catalog"}
             },
             {
                 "id": alias, "displayName": "GPT-4o", "contextWindow": 128_000,
                 "maxOutputTokens": 16_384, "reasoningEfforts": [], "imageInput": true, "catalogMatch": "mapped",
+                "contextSource":"catalog","thinkingSupported":false,"thinkingMode":"disabled",
                 "pricing": {"inputPerMTok": 2.5, "outputPerMTok": 10.0, "cachedInputPerMTok": 1.25, "source": "catalog"}
             },
-            {"id": "unknown-model", "catalogMatch": "none"}
+            {"id": "unknown-model", "catalogMatch": "none", "contextWindow":128_000,"contextSource":"estimate",
+             "warnings":["context_unknown","thinking_unknown","price_missing"]}
         ])
     );
     let sub_path = format!("/admin/v1/models?credentialRef=chatgpt:{name}");
     let subscription = admin(&router, "GET", &sub_path, None).await?;
     assert_eq!(subscription.status, StatusCode::OK, "{}", subscription.json);
-    assert_eq!(subscription.json, before.json);
+    assert_eq!(subscription.json["models"][0], before.json["models"][0]);
+    assert_eq!(
+        subscription.json["models"][2]["warnings"],
+        json!(["context_unknown", "thinking_unknown"])
+    );
 
     let mut price_ids = Vec::new();
     for (effective_from, output) in [
@@ -419,20 +425,31 @@ async fn model_catalog_prefers_the_efforts_the_provider_reported_over_the_bundle
     );
     let name = format!("efforts-{}", Uuid::now_v7());
     let models = json!([
-        {"id": "gpt-5.4", "displayName": null, "efforts": ["low", "ultra"]},
-        {"id": "unknown-model", "displayName": null, "efforts": ["none", "high"]},
+        {"id": "gpt-5.4", "displayName": null, "efforts": ["low", "ultra"],
+         "capabilities":{"contextWindow":272_000,"maxContextWindow":872_000}},
+        {"id": "unknown-model", "displayName": null, "efforts": ["none", "high"],
+         "capabilities":{"contextWindow":500_000,"thinkingSupported":true}},
         {"id": "another-unknown", "displayName": null, "efforts": ["ultra"]}
     ]);
-    query("INSERT INTO subscription_account (name, provider, models) VALUES ($1, 'chatgpt', $2)")
+    query("INSERT INTO subscription_account (name, provider, models, models_refreshed_at) VALUES ($1, 'chatgpt', $2, '2026-01-01T00:00:00Z')")
         .bind(&name)
         .bind(&models)
         .execute(&fixture.pool)
         .await?;
 
     let path = format!("/admin/v1/models?credentialRef=chatgpt:{name}");
-    let listed = admin(&router, "GET", &path, None).await?;
+    let listed = admin(&router, "GET", &format!("{path}&modelId=removed"), None).await?;
 
     assert_eq!(listed.status, StatusCode::OK, "{}", listed.json);
+    assert_eq!(listed.json["modelsRefreshedAt"], "2026-01-01T00:00:00.000Z");
+    assert_eq!(listed.json["models"][0]["contextWindow"], 272_000);
+    assert_eq!(listed.json["models"][1]["contextSource"], "provider");
+    assert_eq!(listed.json["models"][1]["contextWindow"], 500_000);
+    assert!(listed.json["models"][1].get("pricing").is_none());
+    assert_eq!(
+        listed.json["resolvedModel"]["warnings"],
+        json!(["context_unknown", "thinking_unknown", "model_not_listed"])
+    );
     let efforts: Vec<_> = listed.json["models"]
         .as_array()
         .ok_or("models is not a list")?

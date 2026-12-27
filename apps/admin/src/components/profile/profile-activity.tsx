@@ -13,6 +13,8 @@ import { useRelativeTimeNow } from '@/hooks/use-live-clock';
 import { formatRelativeTime, formatTimestamp } from '@/lib/format';
 import { m } from '@/paraglide/messages';
 import { profileRevisionsQuery } from '@/queries';
+import { ModelDetails, useModelCatalog } from './model-fields';
+import { selectedProfileModels } from './model-catalog';
 
 export function ProfileApplications({ profile }: { profile: AdminProfile }) {
   return (
@@ -123,6 +125,7 @@ export function ProfileHistory({ profile }: { profile: AdminProfile }) {
                     <li key={line}>{line}</li>
                   ))}
                 </ul>
+                <RevisionWarnings revision={revision} />
               </div>
             </li>
           ))}
@@ -130,6 +133,21 @@ export function ProfileHistory({ profile }: { profile: AdminProfile }) {
       )}
     </PageSection>
   );
+}
+
+function RevisionWarnings({ revision }: { revision: ProfileRevisionSummary }) {
+  const selected = selectedProfileModels(
+    revision.model ?? '',
+    revision.allowedModels,
+  );
+  const { catalogById } = useModelCatalog(
+    revision.credentialRef ?? '',
+    selected,
+  );
+  return selected.map((id) => {
+    const item = catalogById.get(id);
+    return item ? <ModelDetails key={id} model={item} warningsOnly /> : null;
+  });
 }
 
 function describeChanges(

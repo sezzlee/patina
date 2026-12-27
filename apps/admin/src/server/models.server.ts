@@ -7,23 +7,24 @@ import * as sdk from '@sezzlee/patina-client/admin/generated';
 import {
   zErrorResponse,
   zListAdminModelsResponse,
-  type AdminModel,
+  type ListAdminModelsResponse,
 } from '@sezzlee/patina-contracts/admin';
 import { readAdmin } from './admin.server';
 import { adminEnvironment } from './environment.server';
 
 export type CredentialModelsLookup =
-  { kind: 'found'; models: AdminModel[] } | { kind: 'not_found' };
+  ({ kind: 'found' } & ListAdminModelsResponse) | { kind: 'not_found' };
 
 export function readCredentialModels(
   credentialRef: string,
+  modelId?: string,
 ): Promise<CredentialModelsLookup> {
   return readAdmin(async () => {
     const { patinaUrl, adminApiKey } = adminEnvironment();
     const { response, data, error } = await sdk.listAdminModels({
       baseUrl: patinaUrl,
       auth: adminApiKey,
-      query: { credentialRef },
+      query: { credentialRef, modelId },
     });
 
     if (response === undefined || !response.ok) {
@@ -50,6 +51,6 @@ export function readCredentialModels(
         'The admin models response does not match the protocol.',
       );
     }
-    return { kind: 'found', models: parsed.data.models };
+    return { kind: 'found', ...parsed.data };
   });
 }

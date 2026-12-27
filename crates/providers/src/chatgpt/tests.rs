@@ -149,7 +149,7 @@ async fn models_send_codex_headers_and_keep_visible_entries_in_priority_order() 
             "slug": "gpt-later", "visibility": "list", "priority": 5, "future_field": true,
         }),
         json!({
-            "slug": "gpt-first", "display_name": "First", "visibility": "list", "priority": 2,
+            "context_window":272_000,"max_context_window":872_000,"slug": "gpt-first", "display_name": "First", "visibility": "list", "priority": 2,
             "supported_reasoning_levels": [{"effort": "high", "description": "High"}],
         }),
         json!({"slug": "gpt-hidden", "visibility": "hide", "priority": 1}),
@@ -164,11 +164,13 @@ async fn models_send_codex_headers_and_keep_visible_entries_in_priority_order() 
     let backend =
         ChatGptBackend::with_backend(&format!("{}/backend-api/codex", server.base)).unwrap();
     let models = backend.list_models(&tokens().access()).await.unwrap();
-    assert_eq!(models.len(), 100);
+    assert_eq!(models.len(), 102);
     assert_eq!(
         serde_json::to_value(&models[..2]).unwrap(),
         json!([
-            {"id": "gpt-first", "displayName": "First", "efforts": ["high"]},
+            {"id": "gpt-first", "displayName": "First", "efforts": ["high"],"capabilities":{
+                "contextWindow":272_000,"maxContextWindow":872_000,"thinkingSupported":true,"thinkingMode":"level","reasoningEfforts":["high"]
+            }},
             {"id": "gpt-later", "displayName": null, "efforts": []},
         ])
     );

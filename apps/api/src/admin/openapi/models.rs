@@ -19,6 +19,7 @@ pub(super) fn operations() -> [Route; 1] {
                     true,
                     string(),
                 ))
+                .parameter(parameter("modelId", ParameterIn::Query, false, string()))
                 .response(
                     "200",
                     json::<ListAdminModelsResponse>("Models discovered for the credential."),

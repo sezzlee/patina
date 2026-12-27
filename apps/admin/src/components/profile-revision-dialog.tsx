@@ -238,6 +238,17 @@ function useProfileForm(options: EditProfileOptions | CreateProfileOptions) {
         }
       }
 
+      await Promise.all(
+        activeModels
+          .filter((id) => !latestCatalog.has(id))
+          .map(async (id) => {
+            const result = await queryClient
+              .query(credentialModelsQuery(value.credentialRef, id))
+              .catch(() => undefined);
+            if (result?.kind === 'found' && result.resolvedModel)
+              latestCatalog.set(id, result.resolvedModel);
+          }),
+      );
       const ceiling = findMinMaxOutput(activeModels, latestCatalog)?.tokens;
       let revisionValues = value;
       if (ceiling !== undefined && value.maxOutputTokens > ceiling) {
@@ -285,7 +296,15 @@ function useProfileForm(options: EditProfileOptions | CreateProfileOptions) {
     form.store,
     (state) => state.values.credentialRef,
   );
-  const catalog = useModelCatalog(credentialRef);
+  const model = useStore(form.store, (state) => state.values.model);
+  const allowedModels = useStore(
+    form.store,
+    (state) => state.values.allowedModels,
+  );
+  const catalog = useModelCatalog(
+    credentialRef,
+    selectedProfileModels(normalizeAsciiDashes(model), allowedModels),
+  );
   return {
     form,
     catalog,

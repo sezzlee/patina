@@ -314,6 +314,7 @@ fn assert_refreshed_metadata(refreshed: &Value) -> TestResult {
         refreshed["models"],
         json!([{
             "id": "gpt-fixture", "displayName": "Fixture", "efforts": ["high"], "quota": null,
+            "capabilities":{"thinkingSupported":true,"thinkingMode":"level","reasoningEfforts":["high"]},
         }])
     );
     Ok(())

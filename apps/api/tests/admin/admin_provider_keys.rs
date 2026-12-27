@@ -272,6 +272,14 @@ async fn worker_can_open_provider_keys_during_their_lifecycle() -> TestResult {
     .await?;
     assert_eq!(restored.status, StatusCode::OK);
     assert_active(&restored.json, name, "7777", &[])?;
+    assert!(
+        query_scalar::<_, bool>(
+            "SELECT models_refreshed_at IS NULL FROM provider_key WHERE name = $1"
+        )
+        .bind(name)
+        .fetch_one(&fixture.pool)
+        .await?
+    );
     Ok(())
 }
 

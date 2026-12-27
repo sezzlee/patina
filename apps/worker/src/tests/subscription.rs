@@ -863,7 +863,7 @@ async fn keeper_refresh_unblocks_run_and_preserves_rotated_token_and_unknown_fie
     let (sealed, account, renewed): (Vec<u8>, String, bool) = sqlx::query_as(
         "SELECT sealed_auth, provider_account_id,
                 access_expires_at > clock_timestamp() AND refreshed_at IS NOT NULL
-                    AND refresh_requested_at IS NULL AND keeper_lease IS NULL
+                    AND models_refreshed_at IS NOT NULL AND refresh_requested_at IS NULL AND keeper_lease IS NULL
          FROM subscription_account WHERE id = $1",
     )
     .bind(id)
@@ -882,7 +882,7 @@ async fn keeper_refresh_unblocks_run_and_preserves_rotated_token_and_unknown_fie
     assert_eq!(plan.as_deref(), Some("pro"));
     assert_eq!(
         models,
-        json!([{"id":"gpt-5.5","displayName":"GPT-5.5","efforts":["high"]}])
+        json!([{"id":"gpt-5.5","displayName":"GPT-5.5","efforts":["high"], "capabilities":{"thinkingSupported":true,"thinkingMode":"level","reasoningEfforts":["high"]}}])
     );
     DateTime::parse_from_rfc3339(limits["checkedAt"].as_str().unwrap())?;
     assert_eq!(
@@ -926,7 +926,7 @@ async fn refresh_preserves_metadata_when_the_backend_cannot_read_it() -> TestRes
     let (fixture, key, id) = subscription(Utc::now() - chrono::Duration::minutes(1)).await?;
     let limits = json!({"primary":null,"secondary":null,"ordinaryUsageAllowed":false,"checkedAt":"2026-01-01T00:00:00.000Z"});
     let models = json!([{"id":"previous","displayName":null,"efforts":[]}]);
-    query("UPDATE subscription_account SET plan_type = 'plus', rate_limits = $2, models = $3 WHERE id = $1")
+    query("UPDATE subscription_account SET plan_type = 'plus', rate_limits = $2, models = $3, models_refreshed_at = '2020-01-01T00:00:00Z' WHERE id = $1")
         .bind(id)
         .bind(&limits)
         .bind(&models)
@@ -949,7 +949,7 @@ async fn refresh_preserves_metadata_when_the_backend_cannot_read_it() -> TestRes
         (Some("plus".to_owned()), limits, models)
     );
     let refreshed: bool = query_scalar(
-        "SELECT access_expires_at > clock_timestamp() AND keeper_lease IS NULL
+        "SELECT access_expires_at > clock_timestamp() AND keeper_lease IS NULL AND models_refreshed_at = '2020-01-01T00:00:00Z'
          FROM subscription_account WHERE id = $1",
     )
     .bind(id)
@@ -1364,9 +1364,11 @@ async fn keeper_refreshes_another_account_before_device_login_finishes() -> Test
     let (fixture, key, refresh_id) = subscription(Utc::now() + chrono::Duration::hours(1)).await?;
     let login_name = format!("login-{}", Uuid::now_v7());
     let id: Uuid = query_scalar(
-        "INSERT INTO subscription_account (name, provider) VALUES ($1, 'chatgpt') RETURNING id",
+        "INSERT INTO subscription_account (name, provider, provider_account_id, models, models_refreshed_at)
+         VALUES ($1, 'chatgpt', 'previous-account', $2, now()) RETURNING id",
     )
     .bind(&login_name)
+    .bind(json!([{"id":"previous","displayName":null,"efforts":[]}]))
     .fetch_one(&fixture.pool)
     .await?;
     let approved = Arc::new(AtomicBool::new(false));
@@ -1432,7 +1434,7 @@ async fn keeper_refreshes_another_account_before_device_login_finishes() -> Test
     let sealed: Vec<u8> = query_scalar(
         "SELECT sealed_auth FROM subscription_account
          WHERE id = $1 AND status = 'active' AND provider_account_id = 'test-account'
-           AND plan_type = 'plus'
+           AND models = '[]'::jsonb AND models_refreshed_at IS NULL AND plan_type = 'plus'
            AND login_user_code IS NULL AND login_url IS NULL
            AND login_expires_at IS NULL AND keeper_lease IS NULL",
     )

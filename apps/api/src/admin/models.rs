@@ -19,6 +19,7 @@ admin_routes! {
 #[serde(rename_all = "camelCase")]
 struct ModelsQuery {
     credential_ref: String,
+    model_id: Option<String>,
 }
 
 async fn list(
@@ -26,8 +27,13 @@ async fn list(
     query: Result<Query<ModelsQuery>, QueryRejection>,
 ) -> Result<Json<ListAdminModelsResponse>, ApiError> {
     let Query(query) = query.map_err(|_| ApiError::validation("credentialRef"))?;
-    let models = models::list(&pool, &query.credential_ref)
+    if query.model_id.as_ref().is_some_and(|id| {
+        id.trim().is_empty() || id.contains('\0') || id.encode_utf16().count() > 200
+    }) {
+        return Err(ApiError::validation("modelId"));
+    }
+    let models = models::list(&pool, &query.credential_ref, query.model_id.as_deref())
         .await?
         .ok_or_else(|| ApiError::not_found("The credential was not found."))?;
-    Ok(Json(ListAdminModelsResponse { models }))
+    Ok(Json(models))
 }

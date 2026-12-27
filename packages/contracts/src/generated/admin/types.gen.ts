@@ -27,13 +27,18 @@ export type AdminLiveSnapshot = {
 
 export type AdminModel = {
     catalogMatch: CatalogMatch;
+    contextSource?: ModelContextSource | undefined;
     contextWindow?: number | undefined;
     displayName?: string | undefined;
     id: string;
     imageInput?: boolean | undefined;
+    inputTokenLimit?: number | undefined;
     maxOutputTokens?: number | undefined;
     pricing?: AdminModelPricing | undefined;
     reasoningEfforts?: Array<ReasoningEffort> | undefined;
+    thinkingMode?: ModelThinkingMode | undefined;
+    thinkingSupported?: boolean | undefined;
+    warnings?: Array<ModelWarning> | undefined;
 };
 
 export type AdminModelPricing = {
@@ -1124,6 +1129,8 @@ export type LimitWait = {
 
 export type ListAdminModelsResponse = {
     models: Array<AdminModel>;
+    modelsRefreshedAt?: string | undefined;
+    resolvedModel?: AdminModel | undefined;
 };
 
 export type ListAdminProblemsResponse = {
@@ -1465,6 +1472,18 @@ export type ModelCallUsage = {
     reasoningTokens: number | null;
 };
 
+export type ModelCapabilities = {
+    contextWindow?: number | undefined;
+    inputTokenLimit?: number | undefined;
+    maxContextWindow?: number | undefined;
+    maxOutputTokens?: number | undefined;
+    reasoningEfforts?: Array<ReasoningEffort> | undefined;
+    thinkingMode?: ModelThinkingMode | undefined;
+    thinkingSupported?: boolean | undefined;
+};
+
+export type ModelContextSource = 'provider' | 'catalog' | 'estimate';
+
 export type ModelCostStatus = 'priced' | 'subscription' | 'unknown_price' | 'unknown_usage' | 'awaiting_usage';
 
 export type ModelPriceList = {
@@ -1493,6 +1512,8 @@ export type ModelQuota = {
     resetsAt: string | null;
 };
 
+export type ModelThinkingMode = 'disabled' | 'budget' | 'adaptive' | 'always_on_adaptive' | 'level' | 'variant';
+
 export type ModelTokenPrices = {
     cacheRead: UsdAmount;
     cacheWrite: UsdAmount;
@@ -1500,6 +1521,8 @@ export type ModelTokenPrices = {
     reasoning?: UsdAmount | null | undefined;
     uncachedInput: UsdAmount;
 };
+
+export type ModelWarning = 'context_unknown' | 'thinking_unknown' | 'model_not_listed' | 'price_missing';
 
 export type MonthlySpend = {
     monthlyBudgetUsd: number;
@@ -2500,6 +2523,7 @@ export type SubscriptionLogin = {
 export type SubscriptionLoginKind = 'deviceCode' | 'paste';
 
 export type SubscriptionModel = {
+    capabilities?: ModelCapabilities | undefined;
     displayName: string | null;
     efforts: Array<string>;
     id: string;
@@ -6672,6 +6696,7 @@ export type ListAdminModelsData = {
     path?: never | undefined;
     query: {
         credentialRef: string;
+        modelId?: string | undefined;
     };
     url: '/admin/v1/models';
 };

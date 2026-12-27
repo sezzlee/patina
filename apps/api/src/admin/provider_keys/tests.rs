@@ -74,13 +74,20 @@ async fn provider_key_create_verifies_anthropic_and_gemini_and_profiles_use_disc
         let reference = format!("apikey:{name}");
         assert_eq!(created["credentialRef"], reference);
         assert_eq!(created["provider"], provider);
+        let caps = if provider == "anthropic" {
+            json!({"contextWindow":500_000,"maxOutputTokens":128})
+        } else {
+            json!({"inputTokenLimit":900_000,"maxOutputTokens":128,"thinkingSupported":false,"thinkingMode":"disabled"})
+        };
         assert_eq!(
             created["models"],
-            json!([{"id":model,"displayName":null,"efforts":[],"quota":null}])
+            json!([{
+                "id":model,"displayName":null,"efforts":[],"quota":null,"capabilities":caps
+            }])
         );
         assert!(!created.to_string().contains(KEY));
         let (ciphertext, key_id): (Vec<u8>, String) =
-            sqlx::query_as("SELECT sealed_secret, key_id FROM provider_key WHERE name = $1")
+            sqlx::query_as("SELECT sealed_secret, key_id FROM provider_key WHERE name = $1 AND models_refreshed_at IS NOT NULL")
                 .bind(&name)
                 .fetch_one(&pool)
                 .await
@@ -93,37 +100,81 @@ async fn provider_key_create_verifies_anthropic_and_gemini_and_profiles_use_disc
             KEY
         );
 
-        let profile_path = format!("/admin/v1/profiles/{name}/revisions");
-        let mut profile = json!({
-            "displayName": name, "adapterKind": "agent", "adapter": "patina",
-            "credentialRef": reference, "settings": {"model": "undiscovered"},
-            "capabilities": {"textStreaming":true,"tools":false,"approvals":false,
-                "structuredOutput":true},
-            "limits": {"deadlineMs": 1000, "maxOutputTokens": 128}
-        });
-        let (status, _) = post(&router, &profile_path, profile.clone()).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
-        profile["settings"]["model"] = json!(model);
-        let (status, published) = post(&router, &profile_path, profile).await;
-        assert_eq!(status, StatusCode::CREATED, "{published}");
-        assert_eq!(published["credentialRef"], reference);
+        check_model_policy(&router, &name, &reference, model, provider).await;
     }
     server.abort();
 }
 
-async fn anthropic_models(headers: HeaderMap) -> Response {
+async fn check_model_policy(
+    router: &Router,
+    name: &str,
+    reference: &str,
+    model: &str,
+    provider: &str,
+) {
+    let profile_path = format!("/admin/v1/profiles/{name}/revisions");
+    let mut profile = json!({
+        "displayName": name, "adapterKind": "agent", "adapter": "patina",
+        "credentialRef": reference, "settings": {"model": "undiscovered"},
+        "capabilities": {"textStreaming":true,"tools":false,"approvals":false,
+            "structuredOutput":true},
+        "limits": {"deadlineMs": 1000, "maxOutputTokens": 128}
+    });
+    let (status, _) = post(router, &profile_path, profile.clone()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    profile["settings"]["model"] = json!(model);
+    profile["limits"]["maxOutputTokens"] = json!(129);
+    let (status, error) = post(router, &profile_path, profile.clone()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        error["message"],
+        format!(
+            "The request is not valid: limits.maxOutputTokens (model {model} supports at most 128)."
+        )
+    );
+    profile["limits"]["maxOutputTokens"] = json!(128);
+    if provider == "gemini" {
+        profile["settings"]["effort"] = json!("high");
+        let (status, error) = post(router, &profile_path, profile.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            error["message"],
+            "The request is not valid: settings.effort."
+        );
+        profile["settings"]
+            .as_object_mut()
+            .unwrap()
+            .remove("effort");
+    }
+    let (status, published) = post(router, &profile_path, profile).await;
+    assert_eq!(status, StatusCode::CREATED, "{published}");
+    assert_eq!(published["credentialRef"], reference);
+}
+
+async fn anthropic_models(headers: HeaderMap, uri: axum::http::Uri) -> Response {
     assert_eq!(headers["anthropic-version"], "2023-06-01");
     if headers["x-api-key"] == KEY {
-        Json(json!({"data": [{"id":"claude-sonnet-4-6"}]})).into_response()
+        if uri.query().is_none() {
+            return Json(
+                json!({"data":[{"id":"claude-image"}],"has_more":true,"last_id":"claude-image"}),
+            )
+            .into_response();
+        }
+        assert_eq!(uri.query(), Some("after_id=claude-image"));
+        Json(json!({"data": [{"id":"claude-sonnet-4-6","max_input_tokens":500_000,"max_tokens":128}]})).into_response()
     } else {
         StatusCode::UNAUTHORIZED.into_response()
     }
 }
 
-async fn gemini_models(headers: HeaderMap) -> Response {
+async fn gemini_models(headers: HeaderMap, uri: axum::http::Uri) -> Response {
     if headers["x-goog-api-key"] == KEY {
+        if uri.query().is_none() {
+            return Json(json!({"models":[{"name":"models/embed","supportedGenerationMethods":["embedContent"]}],"nextPageToken":"page2"})).into_response();
+        }
+        assert_eq!(uri.query(), Some("pageToken=page2"));
         Json(json!({"models": [
-            {"name":"models/gemini-2.5-flash","supportedGenerationMethods":["generateContent"]},
+            {"name":"models/gemini-2.5-flash","inputTokenLimit":900_000,"outputTokenLimit":128,"thinking":false,"supportedGenerationMethods":["generateContent"]},
             {"name":"models/gemini-embedding","supportedGenerationMethods":["embedContent"]}
         ]}))
         .into_response()

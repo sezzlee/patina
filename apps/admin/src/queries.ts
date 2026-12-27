@@ -184,6 +184,7 @@ export const subscriptionsQuery = queryOptions({
       const old = previousByName.get(account.name);
       if (
         old?.provider !== account.provider ||
+        old.refreshedAt !== account.refreshedAt ||
         replaceEqualDeep(old.models, account.models) !== old.models
       ) {
         void client.invalidateQueries({
@@ -241,10 +242,13 @@ export function liveSnapshotQuery(
   });
 }
 
-export function credentialModelsQuery(credentialRef: string) {
+export function credentialModelsQuery(credentialRef: string, modelId?: string) {
   return queryOptions({
-    queryKey: ['models', credentialRef],
-    queryFn: () => listCredentialModels({ data: { credentialRef } }),
+    queryKey:
+      modelId === undefined
+        ? ['models', credentialRef]
+        : ['models', credentialRef, modelId],
+    queryFn: () => listCredentialModels({ data: { credentialRef, modelId } }),
     staleTime: 60_000,
   });
 }

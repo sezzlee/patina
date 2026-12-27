@@ -377,6 +377,22 @@ async fn a_thinking_family_is_one_model_offering_its_levels_with_the_tightest_qu
 
     let models = backend.list_models(&access()).await.unwrap();
 
+    let standalone = models
+        .iter()
+        .find(|model| model.id == "gemini-3-flash")
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(&standalone.capabilities).unwrap(),
+        json!({"thinkingSupported":true})
+    );
+    let family = models
+        .iter()
+        .find(|model| model.id == "gemini-4-neon")
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(&family.capabilities).unwrap(),
+        json!({"thinkingSupported":true,"thinkingMode":"variant"})
+    );
     let mut listed: Vec<_> = models
         .iter()
         .map(|model| {
