@@ -606,6 +606,8 @@ async fn only_the_matching_stage_can_spend_the_owners_last_child() -> TestResult
                 .work;
             assert_eq!(work.remaining_children, Some(0));
             assert_eq!(work.remaining_descendants, Some(2));
+            assert_eq!(work.used_model_attempts, Some(0));
+            assert_eq!(work.used_model_turns, Some(0));
             assert_eq!(
                 work.remaining_model_attempts,
                 held.view.resources.work.remaining_model_attempts

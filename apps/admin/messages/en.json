@@ -1651,6 +1651,8 @@
   "ledger_clock": "Execution / wall time left",
   "ledger_paused": "Waiting for human input",
   "ledger_counts": "Attempts / turns left",
+  "ledger_attempts_used": "Model attempts used / root limit",
+  "ledger_turns_used": "Model turns used / root limit",
   "ledger_slots": "Active / available slots",
   "ledger_history": "Provider attempts",
   "ledger_state": "Purpose and state",

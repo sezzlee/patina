@@ -4,8 +4,19 @@ use patina_contracts::admin::ModelCallUsage;
 use patina_store::{
     costs::{Completion, Purpose, WebSearchUsage},
     execution::{RunFence, recover_expired_runs},
-    ledger::{Transition, provider::*, transition},
+    ledger::{Reader, Transition, provider::*, resource_snapshot, transition},
+    retention,
 };
+
+async fn work(f: &Fixture, root: Uuid) -> TestResult<patina_contracts::v1::ResourceWork> {
+    Ok(
+        resource_snapshot(&f.pool, Reader::Actor(f.scope("tenant")), root, None)
+            .await?
+            .ok_or("missing root")?
+            .resources
+            .work,
+    )
+}
 
 async fn running() -> TestResult<(Fixture, RunFence)> {
     let f = Fixture::new(4, None).await?;
@@ -152,6 +163,10 @@ async fn authorization_survives_reclaim_and_only_one_fence_can_dispatch() -> Tes
     assert_eq!(close(&f, root).await?, Outcome::Busy);
     assert_eq!(balance(&f, root, root, ModelAttempts).await?, (9, 0, 1, 0));
     assert_eq!(balance(&f, root, root, ModelTurns).await?, (1, 0, 0, 0));
+    let pending = work(&f, root).await?;
+    assert_eq!(pending.used_model_attempts, Some(1));
+    assert_eq!(pending.used_model_turns, Some(1));
+    assert_eq!(pending.remaining_model_turns, Some(1));
     assert_eq!(
         complete(&f, receipt, 20).await?,
         Outcome::Applied(Settlement { estimated: false })
@@ -242,6 +257,8 @@ async fn unreadable_root_does_not_keep_later_roots_open() -> TestResult {
 
 #[tokio::test]
 async fn rejection_only_consumes_an_attempt() -> TestResult {
+    use patina_store::execution::{FinishState, Finished, finish_run};
+
     let (f, run) = running().await?;
     let root = run.run_id.0;
     let first = start(&f, run, request(run)).await?;
@@ -252,7 +269,42 @@ async fn rejection_only_consumes_an_attempt() -> TestResult {
     complete(&f, second, 2).await?;
     assert_eq!(balance(&f, root, root, ModelTurns).await?, (1, 0, 1, 0));
     assert_eq!(balance(&f, root, root, ModelAttempts).await?, (8, 0, 2, 0));
-    conserved(&f, root).await
+    let open = work(&f, root).await?;
+    assert_eq!(open.used_model_attempts, Some(2));
+    assert_eq!(open.used_model_turns, Some(1));
+    assert_eq!(open.remaining_model_attempts, Some(8));
+    assert_eq!(open.remaining_model_turns, Some(1));
+    conserved(&f, root).await?;
+
+    assert_eq!(
+        finish_run(&f.pool, run, Finished::Cancelled).await?,
+        FinishState::Finished
+    );
+    assert_eq!(close(&f, root).await?, Outcome::Applied(()));
+    query("UPDATE run SET finished_at=now()-interval '60 days' WHERE (application_id,id)=($1,$2)")
+        .bind(f.id.0)
+        .bind(root)
+        .execute(&f.pool)
+        .await?;
+    assert_eq!(
+        retention::purge_expired_run_events(&f.pool, Some(f.id), 1).await?,
+        1
+    );
+    let closed = work(&f, root).await?;
+    assert_eq!(closed.used_model_attempts, Some(2));
+    assert_eq!(closed.used_model_turns, Some(1));
+    assert_eq!(closed.remaining_model_attempts, Some(0));
+    assert_eq!(closed.remaining_model_turns, Some(0));
+    assert_eq!(
+        retention::delete_expired_runs(&f.pool, Some(f.id), 1).await?,
+        1
+    );
+    assert!(
+        resource_snapshot(&f.pool, Reader::Actor(f.scope("tenant")), root, None)
+            .await?
+            .is_none()
+    );
+    Ok(())
 }
 
 #[tokio::test]
@@ -273,6 +325,9 @@ async fn terminal_before_dispatch_voids_authorization_without_billing() -> TestR
     ));
     assert_eq!(balance(&f, root, root, ModelAttempts).await?, (10, 0, 0, 0));
     assert_eq!(balance(&f, root, root, ModelTurns).await?, (2, 0, 0, 0));
+    let refunded = work(&f, root).await?;
+    assert_eq!(refunded.used_model_attempts, Some(0));
+    assert_eq!(refunded.used_model_turns, Some(0));
     finish_slot(&f, run).await?;
     assert_eq!(close(&f, root).await?, Outcome::Applied(()));
     Ok(())
@@ -361,6 +416,9 @@ async fn compaction_and_output_recovery_spend_turns() -> TestResult {
     }
     assert_eq!(balance(&f, root, root, ModelTurns).await?, (0, 0, 2, 0));
     assert_eq!(balance(&f, root, root, ModelAttempts).await?, (8, 0, 2, 0));
+    let used = work(&f, root).await?;
+    assert_eq!(used.used_model_attempts, Some(2));
+    assert_eq!(used.used_model_turns, Some(2));
     conserved(&f, root).await
 }
 

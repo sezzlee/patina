@@ -1164,6 +1164,8 @@ it('scopes execution evidence to the actor or the selected admin application', a
               availableParallelSlots: 0,
               modelAttemptsMode: 'limited',
               modelTurnsMode: 'limited',
+              usedModelAttempts: 2,
+              usedModelTurns: 1,
               remainingModelTurns: 0,
               remainingModelAttempts: 1,
             },
@@ -1182,6 +1184,8 @@ it('scopes execution evidence to the actor or the selected admin application', a
     nodeId: id,
   });
   expect(balances.resources.spend.root.usd).toBe(20);
+  expect(balances.resources.work.usedModelAttempts).toBe(2);
+  expect(balances.resources.work.usedModelTurns).toBe(1);
   expect(balances.resources.work.remainingModelTurns).toBe(0);
   const admin = createPatinaAdminClient({
     baseUrl,

@@ -210,6 +210,14 @@ pub struct ResourceWork {
     pub remaining_descendants: Option<i64>,
     pub model_attempts_mode: CounterMode,
     pub model_turns_mode: CounterMode,
+    /// Authorized model calls, including retries. Only root totals include descendants.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub used_model_attempts: Option<i64>,
+    /// Model turns charged or pending in the same scope. A rejected attempt releases its turn.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub used_model_turns: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub remaining_model_attempts: Option<i64>,

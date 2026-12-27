@@ -113,7 +113,11 @@ Operatör `rootDefaults.limits` içinde yürütme ve toplam süreyi, model denem
 
 Çalıştırma ve iş akışı isteklerinde isteğe bağlı `resourceLimits.maxUsd` sonlu ve pozitif olmalıdır. Uygulama, profil ve istek sınırlarının en düşüğü tüm köke uygulanır. Sınır tanımlanmamışsa USD harcamasını yalnızca aylık bütçe sınırlar.
 
-Patina her model çağrısından ve alt iş başlangıcından önce iki bütçeyi de denetler. Birine ulaşınca yeni işler durur. Gönderilmiş çağrıların tutarı kaydedilir ve sınırı aşabilir. Yeniden denemeler ve özetler dahil her gönderim bir deneme sayılır. Üretimden önce reddedildiği doğrulanan çağrı tur tüketmez.
+Patina her model çağrısından ve alt iş başlangıcından önce iki bütçeyi de denetler. Birine ulaşınca yeni işler durur. Gönderilmiş çağrıların tutarı kaydedilir ve sınırı aşabilir.
+
+`GET /v1/executions/{root_id}/resources` yanıtındaki `resources.work` alanına bakın. `usedModelAttempts`, yeni izinle tekrarlanan istekler, bağlam özetleme ve kurtarma çağrıları dahil olmak üzere kökte tüm ağacın, `nodeId` ile başka bir düğüm seçildiğinde yalnızca o düğümün izin verilen model çağrılarını sayar. Aynı iznin yeniden kullanılması veya tahminin düzeltilmesi sayıyı artırmaz. `usedModelTurns` hem bekleyen hem de sonuçlanan çağrıları içerir. Üretimden önce reddedildiği doğrulanan çağrının turu geri verilir. Gönderilmemiş bir çağrının izni iptal edilirse hem deneme hem tur geri verilir.
+
+Sınır belirlenmiş bir kök açıkken kullanılan ve kalan miktarların toplamı ilgili sınıra eşittir. Planlama açıksa `remainingModelAttempts` ve `remainingModelTurns` plan için ayrılan miktarları içermez. Bu durumda `progress.capacity` alanında ayrılan miktarı da toplama ekleyin. Bir düğüm seçseniz bile kalan miktarlar köke aittir. Kök kapanınca kullanılmayan haklar iade edilir ve kullanım sayıları korunur. Sınır olmasa da bilinen sayılar gösterilir. Bilinmeyen sayılar yanıtta yer almaz.
 
 `GET /v1/executions/{root_id}/resources` yanıtından `resources.spend` alanını okuyun. Düğümü `nodeId` ile seçin. `spend.updated` olayı `executionRootId`, `executionNodeId` ve aynı `spend` nesnesini içerir. Bu nesne `maxUsd`, `overshootUsd`, `root` ve `node` toplamlarını gösterir.
 

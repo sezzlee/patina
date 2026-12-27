@@ -227,6 +227,8 @@ async fn shared_budget_recovers_an_unknown_send_and_bills_late_evidence_once() -
     let view = resource_snapshot(pool, Reader::Actor(scope), t.id, None)
         .await?
         .ok_or("missing root")?;
+    assert_eq!(view.resources.work.used_model_attempts, Some(1));
+    assert_eq!(view.resources.work.used_model_turns, Some(1));
     assert_eq!(view.resources.spend.root.usd.to_bits(), 7_f64.to_bits());
     Ok(())
 }
@@ -556,6 +558,38 @@ async fn shared_budget_delegate_cancel_leaves_its_owner_live() -> TestResult {
     let child = ids[0];
     let mut delegated = request(root, 1);
     delegated.delegation = Some(child);
+    query(
+        "INSERT INTO execution_allocation(application_id,root_id,node_id,dimension,mode)
+           VALUES ($1,$2,$2,'model_attempts','unmetered')",
+    )
+    .bind(t.f.id.0)
+    .bind(t.id)
+    .execute(pool)
+    .await?;
+    let initial = resource_snapshot(pool, Reader::Actor(t.f.scope("tenant")), t.id, None)
+        .await?
+        .ok_or("missing root")?
+        .resources
+        .work;
+    assert_eq!(
+        initial.model_attempts_mode,
+        patina_contracts::v1::CounterMode::Unmetered
+    );
+    assert_eq!(initial.used_model_attempts, Some(0));
+    assert!(
+        serde_json::to_value(initial)?
+            .get("usedModelTurns")
+            .is_none()
+    );
+    let idle = resource_snapshot(pool, Reader::Actor(t.f.scope("tenant")), t.id, Some(child))
+        .await?
+        .ok_or("missing delegate")?
+        .resources
+        .work;
+    assert_eq!(idle.used_model_attempts, Some(0));
+    assert_eq!(idle.used_model_turns, None);
+    let rejected = t.send(root, delegated).await?;
+    settle(pool, rejected, Observation::Rejected).await?;
     let receipt = t.send(root, delegated).await?;
     let mut tx = pool.begin().await?;
     assert_eq!(
@@ -573,6 +607,15 @@ async fn shared_budget_delegate_cancel_leaves_its_owner_live() -> TestResult {
     let view = resource_snapshot(pool, Reader::Actor(t.f.scope("tenant")), t.id, None)
         .await?
         .ok_or("missing view")?;
+    assert_eq!(view.resources.work.used_model_attempts, Some(3));
+    assert_eq!(view.resources.work.used_model_turns, Some(2));
+    let node = resource_snapshot(pool, Reader::Actor(t.f.scope("tenant")), t.id, Some(child))
+        .await?
+        .ok_or("missing delegate")?
+        .resources
+        .work;
+    assert_eq!(node.used_model_attempts, Some(2));
+    assert_eq!(node.used_model_turns, Some(1));
     assert_eq!(view.resources.spend.root.usd.to_bits(), 15_f64.to_bits());
     Ok(())
 }

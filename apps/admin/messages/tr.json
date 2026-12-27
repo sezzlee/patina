@@ -1651,6 +1651,8 @@
   "ledger_clock": "Kalan yürütme / toplam süre",
   "ledger_paused": "İnsan yanıtı bekleniyor",
   "ledger_counts": "Kalan deneme / tur",
+  "ledger_attempts_used": "Kullanılan model denemesi / kök sınırı",
+  "ledger_turns_used": "Kullanılan model turu / kök sınırı",
   "ledger_slots": "Dolu / boş yer",
   "ledger_history": "Sağlayıcı denemeleri",
   "ledger_state": "Amaç ve durum",

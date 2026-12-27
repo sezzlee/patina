@@ -1411,6 +1411,14 @@ export type ResourceWork = {
     remainingDescendants?: number | undefined;
     remainingModelAttempts?: number | undefined;
     remainingModelTurns?: number | undefined;
+    /**
+     * Authorized model calls, including retries. Only root totals include descendants.
+     */
+    usedModelAttempts?: number | undefined;
+    /**
+     * Model turns charged or pending in the same scope. A rejected attempt releases its turn.
+     */
+    usedModelTurns?: number | undefined;
 };
 
 export type ResumeExecutionReceipt = {
