@@ -51,7 +51,7 @@ struct ServerLimit {
     cooldown: Mutex<Instant>,
 }
 
-fn call_deadline(run: Option<Instant>, timeout: Duration) -> Instant {
+pub(crate) fn call_deadline(run: Option<Instant>, timeout: Duration) -> Instant {
     let end = Instant::now() + timeout;
     run.map_or(end, |at| end.min(at))
 }
@@ -84,53 +84,74 @@ impl Gateways {
             .map_err(|_| unavailable())?
             .ok_or_else(unavailable)?;
         let limit = self.limit(run.application_id);
-        let pinned = if let Some(tools) = catalog::pinned(pool, run, grant.registration)
-            .await
-            .map_err(|_| RunError::Store)?
-        {
-            tools
-        } else {
-            let tools = catalog::list_tools(pool, run.application_id)
+        let timeout =
+            Duration::from_secs(u64::try_from(inputs.timeout_seconds).map_err(|_| unavailable())?);
+        let tools = if grant.catalog.is_some() {
+            let eligible = limit
+                .run(
+                    call_deadline(deadline, timeout),
+                    confirmed(pool, run, &grant),
+                )
                 .await
-                .map_err(|_| RunError::Store)?
-                .ok_or_else(unavailable)?;
-            let names = mcp::model_names(
-                &grant.name,
-                tools
-                    .iter()
-                    .filter(|tool| tool.present)
-                    .map(|tool| tool.original_name.as_str()),
-            )
-            .map_err(|_| unavailable())?;
-            match catalog::pin(pool, run, grant.registration, &names)
+                .map_err(|e| {
+                    if matches!(e, GatewayError::CatalogChanged) {
+                        contract_changed()
+                    } else {
+                        unavailable()
+                    }
+                })?;
+            user_tools(eligible)?
+        } else {
+            let pinned = if let Some(tools) = catalog::pinned(pool, run, grant.registration)
                 .await
                 .map_err(|_| RunError::Store)?
             {
-                PinOutcome::Pinned(tools) => tools,
-                PinOutcome::ContractChanged => return Err(contract_changed()),
-                PinOutcome::Unavailable => return Err(unavailable()),
-            }
+                tools
+            } else {
+                let tools = catalog::list_tools(pool, run.application_id)
+                    .await
+                    .map_err(|_| RunError::Store)?
+                    .ok_or_else(unavailable)?;
+                let names = mcp::model_names(
+                    &grant.name,
+                    tools
+                        .iter()
+                        .filter(|tool| tool.present)
+                        .map(|tool| tool.original_name.as_str()),
+                )
+                .map_err(|_| unavailable())?;
+                match catalog::pin(pool, run, grant.registration, &names)
+                    .await
+                    .map_err(|_| RunError::Store)?
+                {
+                    PinOutcome::Pinned(tools) => tools,
+                    PinOutcome::ContractChanged => return Err(contract_changed()),
+                    PinOutcome::Unavailable => return Err(unavailable()),
+                }
+            };
+            pinned
+                .into_iter()
+                .map(|tool| {
+                    let name = tool.definition["modelName"]
+                        .as_str()
+                        .ok_or_else(unavailable)?
+                        .to_owned();
+                    let definition =
+                        serde_json::from_value(tool.definition).map_err(|_| unavailable())?;
+                    Ok((
+                        name,
+                        RemoteTool {
+                            user: None,
+                            original_name: tool.original_name,
+                            effect: tool.effect,
+                            definition,
+                        },
+                    ))
+                })
+                .collect::<Result<_, RunError>>()?
         };
-        let tools = pinned
-            .into_iter()
-            .map(|tool| {
-                let name = tool.definition["modelName"]
-                    .as_str()
-                    .ok_or_else(unavailable)?
-                    .to_owned();
-                let definition =
-                    serde_json::from_value(tool.definition).map_err(|_| unavailable())?;
-                Ok((
-                    name,
-                    RemoteTool {
-                        original_name: tool.original_name,
-                        effect: tool.effect,
-                        definition,
-                    },
-                ))
-            })
-            .collect::<Result<_, RunError>>()?;
         Ok(Some(GatewayTools {
+            session: grant.catalog.map(|k| k.session_id.0),
             server: grant.name,
             tenant: grant.tenant_id,
             actor: grant.actor_id,
@@ -140,9 +161,7 @@ impl Gateways {
             deadline,
             limit,
             tools,
-            timeout: Duration::from_secs(
-                u64::try_from(inputs.timeout_seconds).map_err(|_| unavailable())?,
-            ),
+            timeout,
         }))
     }
 }
@@ -190,7 +209,7 @@ impl ServerLimit {
     }
 }
 
-fn unavailable() -> RunError {
+pub(crate) fn unavailable() -> RunError {
     RunError::Failed(failure(
         FailureCode::ToolGatewayUnavailable,
         "The application tool gateway is unavailable.",
@@ -204,13 +223,109 @@ pub(crate) fn contract_changed() -> RunError {
     ))
 }
 
+use gateway::user_catalog::{self, BoundTool};
+
+fn confirmation_error(reason: mcp::user_catalog::Refusal) -> GatewayError {
+    use mcp::user_catalog::Refusal;
+    tracing::warn!(code=?reason,"gateway confirmation refused");
+    match reason {
+        Refusal::Mismatch => GatewayError::CatalogChanged,
+        Refusal::LimitExceeded => GatewayError::Limit,
+        _ => GatewayError::Identity,
+    }
+}
+
+async fn confirm(session: &mut Session, grant: &gateway::LiveGateway) -> Result<(), GatewayError> {
+    if let Some(key) = &grant.catalog {
+        mcp::user_catalog::confirm(session, key)
+            .await
+            .map_err(confirmation_error)?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn confirmed(
+    pool: &PgPool,
+    run: RunFence,
+    grant: &gateway::LiveGateway,
+) -> Result<Vec<BoundTool>, GatewayError> {
+    grant.confirm_catalog().await.map_err(confirmation_error)?;
+    let tools = user_catalog::eligible(pool, run, grant)
+        .await
+        .map_err(|_| GatewayError::Policy)?
+        .ok_or(GatewayError::Policy)?;
+    tracing::debug!(count = tools.len(), "confirmed gateway tools");
+    Ok(tools)
+}
+
+struct UserTool {
+    reference: String,
+    source: String,
+    connection: String,
+    revision: String,
+    digest: String,
+}
+
+fn user_tools(eligible: Vec<BoundTool>) -> Result<HashMap<String, RemoteTool>, RunError> {
+    let mut tools = HashMap::new();
+    for BoundTool {
+        tool,
+        reference,
+        digest,
+    } in eligible
+    {
+        let read_only = tool.effect == patina_contracts::v1::GatewayEffect::Read;
+        // This name also reaches evidence and intent records. Keep it opaque.
+        let name = format!("mcp_user_{}", &reference[..54]);
+        let remote = RemoteTool {
+            original_name: tool.name,
+            user: Some(UserTool {
+                reference,
+                source: tool.source_id,
+                connection: tool.connection_id,
+                revision: tool.authorization_revision,
+                digest,
+            }),
+            effect: if read_only {
+                Effect::Read
+            } else {
+                Effect::Write
+            },
+            definition: DiscoveredTool {
+                description: if tool.description.trim().is_empty() {
+                    "Application gateway tool".into()
+                } else {
+                    tool.description
+                },
+                input_schema: tool.input_schema,
+                output_schema: tool.output_schema.map(Value::Object),
+                read_only,
+            },
+        };
+        if tools.insert(name, remote).is_some() {
+            return Err(contract_changed());
+        }
+    }
+    Ok(tools)
+}
+
 struct RemoteTool {
+    user: Option<UserTool>,
     original_name: String,
     effect: Effect,
     definition: DiscoveredTool,
 }
 
+impl RemoteTool {
+    fn identifier(&self) -> &str {
+        self.user
+            .as_ref()
+            .map_or(&self.original_name, |u| &u.reference)
+    }
+}
+
 pub(crate) struct GatewayTools<'a> {
+    session: Option<Uuid>,
     server: String,
     tenant: String,
     actor: String,
@@ -233,7 +348,7 @@ impl GatewayTools<'_> {
         .into_iter()
         .map(|(name, effect)| {
             (name.to_owned(), RemoteTool {
-                original_name: name.to_owned(), effect,
+                user:None, original_name: name.to_owned(), effect,
                 definition: serde_json::from_value(json!({
                     "description":"Access record","inputSchema":{"type":"object"},"readOnly":true
                 })).unwrap(),
@@ -241,6 +356,7 @@ impl GatewayTools<'_> {
         })
         .collect();
         GatewayTools {
+            session: None,
             server: "fixture".into(),
             tenant: "tenant".into(),
             actor: "actor".into(),
@@ -268,6 +384,20 @@ impl GatewayTools<'_> {
             .iter()
             .filter(|(_, tool)| !reads_only || tool.effect == Effect::Read)
             .map(|(name, tool)| {
+                if let Some(user) = &tool.user {
+                    let session = self.session.ok_or(patina_tools::CatalogError::Schema)?;
+                    return tool.definition.deferred(
+                        name.clone(),
+                        tool.effect == Effect::Write,
+                        self.run.application_id,
+                        mcp::discovery::Source::UserGateway {
+                            session,
+                            reference: user.reference.clone(),
+                        },
+                        &user.source,
+                        &tool.original_name,
+                    );
+                }
                 tool.definition.deferred(
                     name.clone(),
                     tool.effect == Effect::Write,
@@ -305,8 +435,9 @@ impl GatewayTools<'_> {
         )
         .await?;
         session.initialize().await?;
+        confirm(&mut session, &initial).await?;
         let (grant, operation) =
-            gateway::authorize_read(self.pool, self.run, &tool.original_name, Uuid::now_v7())
+            gateway::authorize_read(self.pool, self.run, tool.identifier(), Uuid::now_v7())
                 .await
                 .map_err(|_| GatewayError::Identity)?
                 .ok_or(GatewayError::Policy)?;
@@ -315,7 +446,7 @@ impl GatewayTools<'_> {
         {
             return Err(GatewayError::Policy);
         }
-        let metadata = self.metadata(&grant, operation);
+        let metadata = self.metadata(&grant, operation, tool);
         if !context.mark_sent() {
             return Err(GatewayError::Transport);
         }
@@ -347,7 +478,7 @@ impl GatewayTools<'_> {
                 .await
         };
         close(session).await;
-        if grant.authority.workflow_id.is_some()
+        if (grant.authority.workflow_id.is_some() || grant.catalog.is_some())
             && !gateway::complete_read(self.pool, self.run, operation, result.is_ok())
                 .await
                 .map_err(|_| GatewayError::Identity)?
@@ -357,7 +488,7 @@ impl GatewayTools<'_> {
         result
     }
 
-    fn metadata(&self, grant: &gateway::LiveGateway, operation: Uuid) -> Value {
+    fn metadata(&self, grant: &gateway::LiveGateway, operation: Uuid, tool: &RemoteTool) -> Value {
         let authority = &grant.authority;
         let mut metadata = json!({
             "applicationId": self.run.application_id.0, "tenantId": grant.tenant_id, "actorId": grant.actor_id,
@@ -365,6 +496,16 @@ impl GatewayTools<'_> {
             "routerFence": authority.router_fence, "productFence": authority.product_fence,
             "grantGeneration": authority.grant_generation, "operationId": operation,
         });
+        if let (Some(user), Some(key)) = (&tool.user, &grant.catalog) {
+            metadata["registrationGeneration"] = json!(key.registration);
+            metadata["sessionId"] = json!(key.session_id);
+            metadata["catalogDigest"] = json!(key.digest);
+            metadata["sourceId"] = json!(user.source);
+            metadata["connectionId"] = json!(user.connection);
+            metadata["authorizationRevision"] = json!(user.revision);
+            metadata["definitionDigest"] = json!(user.digest);
+            metadata["effect"] = json!(tool.effect);
+        }
         if let Some(workflow) = authority.workflow_id {
             metadata["workflowId"] = json!(workflow);
         }
@@ -457,7 +598,10 @@ fn dispatch_failure(error: &GatewayError, context: &DispatchContext<'_>) -> Disp
 }
 
 fn gateway_failure(error: &GatewayError) -> DispatchOutcome {
-    if matches!(error, GatewayError::Policy | GatewayError::Signing) {
+    if matches!(
+        error,
+        GatewayError::Policy | GatewayError::Signing | GatewayError::CatalogChanged
+    ) {
         return DispatchOutcome::RejectedWithMessage(error.to_string());
     }
     DispatchOutcome::Failed(ToolOutput::text(error.to_string(), None))
@@ -833,7 +977,7 @@ mod tests {
         let _held = limit.permits.acquire_many(4).await.unwrap();
         let name = "mcp_fixture_write";
         let gateway = GatewayTools {
-            server: "fixture".into(),
+            session:None, server: "fixture".into(),
             tenant: "tenant".into(),
             actor: "actor".into(),
             registration: 1,
@@ -843,7 +987,7 @@ mod tests {
             limit: Arc::clone(&limit),
             timeout: Duration::ZERO,
             tools: HashMap::from([(name.to_owned(), RemoteTool {
-                original_name: "Write".into(),
+                user:None, original_name: "Write".into(),
                 effect: Effect::Write,
                 definition: serde_json::from_value(json!({
                     "description":"Write a record","inputSchema":{"type":"object"},"readOnly":false,

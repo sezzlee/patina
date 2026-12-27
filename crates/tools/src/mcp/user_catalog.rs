@@ -241,6 +241,20 @@ impl Listing {
     }
 }
 
+fn params(key: &CatalogKey, confirm: bool) -> Value {
+    json!({"_meta": {"patina/gateway": {
+        "format": "gateway-catalog-v1", "scope": key, "confirmOnly": confirm
+    }}})
+}
+
+/// A confirmation belongs to this authenticated session only. Never reuse it
+/// across searches, attempts or grant rotations.
+pub async fn confirm(session: &mut Session, key: &CatalogKey) -> Result<(), Refusal> {
+    let page = session.rpc("tools/list", params(key, true)).await?;
+    Listing::default().append(page, &key.digest, true)?;
+    Ok(())
+}
+
 async fn discover(
     key: &CatalogKey,
     url: &str,
@@ -251,9 +265,7 @@ async fn discover(
         Session::connect(Endpoint::ApplicationGateway, url, token, DISCOVERY_BYTES).await?;
     session.initialize().await?;
     let mut listing = Listing::default();
-    let mut params = json!({"_meta": {"patina/gateway": {
-        "format": "gateway-catalog-v1", "scope": key, "confirmOnly": cached.is_some()
-    }}});
+    let mut params = params(key, cached.is_some());
     loop {
         let page = session.rpc("tools/list", params.clone()).await?;
         let Some(cursor) = listing.append(page, &key.digest, cached.is_some())? else {

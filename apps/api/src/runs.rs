@@ -176,11 +176,6 @@ pub(crate) async fn submit(
     if let Some(grant) = requested.gateway
         && let AcceptRunOutcome::CatalogRequired(pending) = outcome
     {
-        // Enable only when execution and recovery workers understand per-user pins.
-        const USER_CATALOG_ADMISSION: bool = false;
-        if !USER_CATALOG_ADMISSION {
-            return Err(crate::gateway_discovery::catalog_error(Refusal::Disabled));
-        }
         let listed = pending
             .list(&discoveries.user_catalogs, grant)
             .await

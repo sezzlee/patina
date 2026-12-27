@@ -40,11 +40,13 @@ impl AgentRun<'_> {
         let fingerprint = self.fingerprint(std::iter::once(encoded.as_slice()));
         let name = definition.map_or("unknown_tool", Definition::name);
         let operation = match definition.and_then(Definition::remote).map(|t| &t.source) {
-            Some(Source::Gateway { .. }) => Some(if definition.is_some_and(Definition::mutates) {
-                "gateway_write"
-            } else {
-                "gateway_read"
-            }),
+            Some(Source::Gateway { .. } | Source::UserGateway { .. }) => {
+                Some(if definition.is_some_and(Definition::mutates) {
+                    "gateway_write"
+                } else {
+                    "gateway_read"
+                })
+            }
             Some(Source::External { .. }) => Some(if definition.is_some_and(Definition::mutates) {
                 "mcp_write"
             } else {

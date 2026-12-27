@@ -147,7 +147,7 @@ pub struct PolicyInputs {
 }
 
 impl PolicyInputs {
-    fn allows_tool(&self, name: &str, ceiling: &Value) -> bool {
+    pub(super) fn allows_tool(&self, name: &str, ceiling: &Value) -> bool {
         super::allows_tool(
             name,
             ceiling,
@@ -167,7 +167,7 @@ impl PolicyInputs {
     }
 }
 
-const INPUTS: &str = "
+pub(super) const INPUTS: &str = "
     SELECT CASE WHEN s.gateway_target IS NOT NULL THEN jsonb_build_object('mode','allowlist','tools',jsonb_build_array(s.gateway_target#>>'{contract,name}'))
  ELSE p.settings #> '{toolPolicy,gateway}' END AS profile_gateway,s.agent_body#>'{tools,gateway}' AS agent_gateway,
            s.execution_policy #> '{tools,gateway}' AS run_gateway,
@@ -439,7 +439,7 @@ pub async fn pin<S: std::hash::BuildHasher>(
         .await?;
     let ceiling: Option<Value> = query_scalar(
         "SELECT CASE WHEN enabled THEN tool_ceiling ELSE $3 END
-         FROM mcp_server_policy WHERE application_id = $1 AND registration_generation = $2",
+         FROM mcp_server_policy WHERE application_id = $1 AND registration_generation = $2 AND user_catalog_rules IS NULL",
     )
     .bind(app.0)
     .bind(registration)
@@ -573,7 +573,7 @@ async fn enabled(
          JOIN run r ON (r.application_id,r.id)=(c.application_id,c.run_id)
          CROSS JOIN LATERAL jsonb_array_elements(c.catalog) p(tool)
          WHERE s.application_id = $1 AND c.run_id = $2 AND s.registration_generation = $3
-           AND ($4::text IS NULL OR t.original_name = $4) AND s.enabled AND t.enabled AND t.present
+           AND ($4::text IS NULL OR t.original_name = $4) AND s.user_catalog_rules IS NULL AND r.user_catalog_digest IS NULL AND s.enabled AND t.enabled AND t.present
            AND COALESCE(t.effect_override,
                         CASE WHEN t.definition -> 'readOnly' = 'true' THEN 'read' ELSE 'write' END) = p.tool ->> 'effect'
            AND p.tool ->> 'originalName' = t.original_name AND ($5::text IS NULL OR p.tool ->> 'effect' = $5)

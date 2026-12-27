@@ -318,8 +318,7 @@ async fn rotate_catalog(f: &Fixture) -> TestResult {
 }
 
 #[tokio::test]
-async fn user_catalog_stage_one_refuses_before_listing_and_never_falls_back_to_static() -> TestResult
-{
+async fn user_catalog_refuses_invalid_submissions_and_workflows_before_listing() -> TestResult {
     let f = Fixture::new().await?;
     let gateway = registered_gateway(&f).await?;
     let session = f.new_session().await?;
@@ -334,7 +333,6 @@ async fn user_catalog_stage_one_refuses_before_listing_and_never_falls_back_to_s
     };
     disabled(f.submit(session.id("id"), "key", "", body.clone()).await?);
     rotate_catalog(&f).await?;
-    disabled(f.submit(session.id("id"), "key", "", body.clone()).await?);
     for invalid in [json!("A".repeat(64)), json!("a"), json!(null), json!(4)] {
         body["toolGateway"]["catalogDigest"] = invalid;
         f.submit(session.id("id"), "key", "", body.clone())
@@ -530,5 +528,19 @@ async fn check_user_pin(f: &Fixture, run: patina_contracts::RunId) -> TestResult
     .fetch_all(&f.pool)
     .await?;
     assert_eq!(rights, [("records.get".to_owned(), false)]);
+    let worker = patina_store::execution::WorkerRegistration {
+        instance_id: Uuid::now_v7(),
+        slots: 1,
+        provider_key_id: None,
+        subscriptions_resolved: false,
+    };
+    worker.heartbeat(&f.pool, 120_000).await?;
+    let rejected = query("UPDATE worker_registration SET adapters=adapters #- '{patina,maintenanceUserCatalogVersion}' WHERE instance_id=$1")
+        .bind(worker.instance_id).execute(&f.pool).await.err().ok_or("incompatible worker registered")?;
+    assert_eq!(
+        rejected.as_database_error().and_then(|e| e.constraint()),
+        Some("require_user_catalog_worker")
+    );
+
     Ok(())
 }

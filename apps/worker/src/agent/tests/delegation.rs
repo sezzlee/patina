@@ -467,3 +467,52 @@ async fn delegate_checks_lease_after_admission_before_calling_the_model() -> Tes
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn user_catalog_delegate_cannot_discover_writes_or_dispatch_a_parent_write_reference()
+-> TestResult {
+    let case = crate::tests::tool_calls::user_catalog::Case::new(false).await?;
+    let gateway = case.prepare(&case.claim).await?;
+    let invoke = |write| {
+        call(
+            "call_tool",
+            json!({"ref":case.reference(write),"arguments_json":"{}"}),
+        )
+    };
+    let provider = RecordingProvider::new(
+        "openai",
+        [
+            calls(Message::assistant().with_tool_request("ask", Ok(delegate("read record")))),
+            calls(
+                Message::assistant().with_tool_request("find", Ok(call("search_tools", json!({})))),
+            ),
+            calls(
+                Message::assistant()
+                    .with_tool_request("forged", Ok(invoke(true)))
+                    .with_tool_request("read", Ok(invoke(false))),
+            ),
+            text("child answer"),
+            text("done"),
+        ],
+    );
+    run_with_platform(
+        &case.f.worker(),
+        &case.claim,
+        Some(&gateway),
+        &provider,
+        false,
+    )
+    .await;
+    let requests = provider.recorded();
+    assert_eq!(requests.len(), 5);
+    let child = format!("{:?}", requests[3].messages);
+    assert!(
+        child.contains("read-sentinel")
+            && child.contains("record found")
+            && child.contains("Tool unavailable")
+    );
+    assert!(!child.contains("write-sentinel") && !child.contains("deny-sentinel"));
+    assert!(!format!("{:?}", requests[4].messages).contains("read-sentinel"));
+    case.check_call(false);
+    Ok(())
+}

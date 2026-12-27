@@ -45,6 +45,8 @@ const EXTERNAL_CATALOG_BYTES: usize = 128 * 1024;
 
 #[derive(Debug, Error)]
 pub enum GatewayError {
+    #[error("The gateway catalog changed.")]
+    CatalogChanged,
     #[error("The gateway address is not allowed.")]
     Address,
     #[error("The gateway transport failed.")]

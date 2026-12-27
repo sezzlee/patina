@@ -45,7 +45,7 @@ impl GatewayTools<'_> {
         };
         let request = WriteRequest {
             tool_call_id,
-            tool_name: &tool.original_name,
+            tool_name: tool.identifier(),
             arguments_sha256: Sha256::digest(arguments).into(),
         };
         let pending = match writes::permitted(self.pool, self.run, request, pending).await {
@@ -54,9 +54,9 @@ impl GatewayTools<'_> {
                 return DispatchOutcome::Parked(Box::new(patina_tools::ParkedCall::Input(
                     patina_tools::InputWait::Write {
                         server: None,
-                        name: tool.original_name.clone(),
+                        name: tool.identifier().to_owned(),
                         arguments: request.arguments_sha256,
-                        summary: argument_preview(&tool.definition, input),
+                        summary: if tool.user.is_some() {"Arguments hidden".into()} else {argument_preview(&tool.definition, input)},
                     },
                 )));
             }
@@ -103,6 +103,7 @@ impl GatewayTools<'_> {
         )
         .await?;
         session.initialize().await?;
+        super::confirm(&mut session, &initial).await?;
         // The authorization transaction can commit even if its reply is lost.
         call.dispatched.store(true, Ordering::Release);
         let Some(grant) =
@@ -123,7 +124,7 @@ impl GatewayTools<'_> {
             }
             return Err(GatewayError::Policy);
         }
-        let metadata = self.metadata(&grant, operation);
+        let metadata = self.metadata(&grant, operation, tool);
         let claims = json!({
             "aud": grant.url, "jti": operation, "metadata": metadata,
             "registrationGeneration": grant.registration, "tool": tool.original_name,
@@ -149,6 +150,7 @@ impl GatewayTools<'_> {
             Err(GatewayError::Identity) => Err(GatewayError::Policy),
             // The request was sent. Keep the write in flight for reconciliation.
             Err(GatewayError::ResponseWithheld) => return Err(GatewayError::ResponseWithheld),
+            Err(GatewayError::Rpc) if tool.user.is_some() => return Err(GatewayError::Rpc),
             Err(
                 error @ (GatewayError::Rpc | GatewayError::RateLimited(_) | GatewayError::Signing),
             ) => Err(error),

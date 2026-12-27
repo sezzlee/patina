@@ -1,9 +1,16 @@
 use std::sync::Arc;
 
-use patina_contracts::{ApplicationId, RunId, v1::FencedGrant};
+use super::{GrantRow, LiveGateway, catalog, writes};
+use crate::execution::RunFence;
+use patina_contracts::{
+    ApplicationId, RunId,
+    v1::{FencedGrant, GatewayCatalogTool, GatewayEffect, gateway_catalog_digest},
+};
+use patina_runtime::authority::{Permissions, Right};
 use patina_tools::mcp::user_catalog::{CatalogCache, CatalogKey, Refusal, VerifiedCatalog};
 use serde::Deserialize;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, PgPool, query, query_as, query_scalar};
 use subtle::ConstantTimeEq;
 
@@ -37,6 +44,23 @@ struct Rules {
 }
 
 impl Rules {
+    fn parse(value: Value) -> Option<Self> {
+        let rules: Self = serde_json::from_value(value).ok()?;
+        if rules
+            .deny
+            .iter()
+            .chain(&rules.read)
+            .chain(&rules.write)
+            .any(|matcher| {
+                let (Matcher::Exact(value) | Matcher::Prefix(value)) = matcher;
+                value.is_empty() || value.len() > 512
+            })
+        {
+            return None;
+        }
+        Some(rules)
+    }
+
     fn allows(&self, name: &str, write: bool) -> bool {
         let allow = if write { &self.write } else { &self.read };
         !self.deny.iter().any(|m| m.matches(name)) && allow.iter().any(|m| m.matches(name))
@@ -202,7 +226,7 @@ pub(crate) async fn registration(
          WHERE s.application_id=$1 FOR SHARE OF s",
     )
     .bind(scope.application_id.0)
-    .fetch_optional(conn)
+    .fetch_optional(&mut *conn)
     .await?;
     let Some((generation, enabled, ceiling, Some(rules), url)) = row else {
         return Ok(if digest.is_some() {
@@ -217,18 +241,15 @@ pub(crate) async fn registration(
     if !enabled || generation != registration {
         return Ok(Registration::Refused(Refusal::Disabled));
     }
-    let Ok(rules) = serde_json::from_value::<Rules>(rules) else {
+    let Some(rules) = Rules::parse(rules) else {
         return Ok(Registration::Refused(Refusal::Disabled));
     };
-    if rules
-        .deny
-        .iter()
-        .chain(&rules.read)
-        .chain(&rules.write)
-        .any(|matcher| {
-            let (Matcher::Exact(value) | Matcher::Prefix(value)) = matcher;
-            value.is_empty() || value.len() > 512
-        })
+    query("SELECT pg_advisory_xact_lock_shared(hashtextextended('patina.user_catalog',0))")
+        .execute(&mut *conn)
+        .await?;
+    if !query_scalar::<_, bool>("SELECT user_catalog_fleet_ready()")
+        .fetch_one(conn)
+        .await?
     {
         return Ok(Registration::Refused(Refusal::Disabled));
     }
@@ -248,10 +269,201 @@ pub(crate) async fn registration(
     })))
 }
 
+pub struct BoundTool {
+    pub tool: GatewayCatalogTool,
+    pub reference: String,
+    pub digest: String,
+}
+
+impl BoundTool {
+    fn bind(
+        scope: ActorScope<'_>,
+        registration: i64,
+        tool: GatewayCatalogTool,
+    ) -> Result<Self, StoreError> {
+        let digest = gateway_catalog_digest(std::slice::from_ref(&tool))?;
+        let identity = (
+            scope.application_id,
+            registration,
+            scope.tenant_id,
+            scope.actor_id,
+            &tool.source_id,
+            &tool.connection_id,
+            &tool.authorization_revision,
+            &tool.name,
+            tool.effect,
+            &digest,
+        );
+        let reference = hex::encode(Sha256::digest(serde_json::to_vec(&identity)?));
+        Ok(Self {
+            tool,
+            reference,
+            digest,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+struct Pin {
+    format: String,
+    tools: Vec<GatewayCatalogTool>,
+}
+
+/// Re-open after the network round trip. A rotated grant cannot use the
+/// previous grant's confirmation, even when both cover identical definitions.
+pub async fn eligible(
+    pool: &PgPool,
+    run: RunFence,
+    confirmed: &LiveGateway,
+) -> Result<Option<Vec<BoundTool>>, StoreError> {
+    let mut tx = pool.begin().await?;
+    let Some(guard) = crate::ledger::Guard::for_fence(&mut tx, run).await? else {
+        return Ok(None);
+    };
+    if !guard.permits(&mut tx, run).await? {
+        return Ok(None);
+    }
+    let Some(row) = super::lock_live_grant(&mut tx, run).await? else {
+        return Ok(None);
+    };
+    if confirmed.authority.run_id != run.run_id.0
+        || confirmed.authority.router_fence != run.fence
+        || confirmed.catalog.as_ref().is_none_or(|key| {
+            key.application_id != run.application_id || key.session_id.0 != row.session_id
+        })
+        || row.registration != confirmed.registration
+        || row.grant_generation != confirmed.authority.grant_generation
+        || row.user_catalog_digest.as_ref() != confirmed.catalog.as_ref().map(|k| &k.digest)
+        || row.tenant_id != confirmed.tenant_id
+        || row.actor_id != confirmed.actor_id
+    {
+        return Ok(None);
+    }
+    allowed(&mut tx, run, &row).await
+}
+
+pub(super) async fn allowed(
+    tx: &mut PgConnection,
+    run: RunFence,
+    row: &GrantRow,
+) -> Result<Option<Vec<BoundTool>>, StoreError> {
+    let Some((text,rules,ceiling,permissions)) = query_as::<_,(String,Value,Value,sqlx::types::Json<Permissions>)>(
+        "SELECT c.catalog,p.user_catalog_rules,p.tool_ceiling,e.effective->'permissions'
+         FROM run_user_gateway_catalog c
+         JOIN run r ON (r.application_id,r.id,r.session_id,r.user_catalog_digest)=
+                        (c.application_id,c.run_id,c.session_id,c.digest)
+         JOIN mcp_server_policy p ON (p.application_id,p.registration_generation)=(c.application_id,c.registration_generation)
+         JOIN execution_authority e ON (e.application_id,e.root_id,e.node_id)=(r.application_id,r.execution_root_id,r.execution_node_id)
+         WHERE c.application_id=$1 AND c.run_id=$2 AND c.registration_generation=$3
+           AND c.tenant_id=$4 AND c.actor_id=$5 AND r.fence=$6 AND r.workflow_id IS NULL
+           AND p.enabled AND p.user_catalog_rules IS NOT NULL FOR SHARE OF p")
+        .bind(run.application_id.0).bind(run.run_id.0).bind(row.registration)
+        .bind(&row.tenant_id).bind(&row.actor_id).bind(run.fence).fetch_optional(&mut *tx).await?
+    else {return Ok(None)};
+    let Some(rules) = Rules::parse(rules) else {
+        return Ok(None);
+    };
+    let pin: Pin = serde_json::from_str(&text)?;
+    if pin.format != "gateway-catalog-v1"
+        || rules.max_tools.is_some_and(|n| pin.tools.len() > n)
+        || rules.max_bytes.is_some_and(|n| text.len() > n)
+    {
+        return Ok(None);
+    }
+    let inputs: catalog::PolicyInputs = query_as(catalog::INPUTS)
+        .bind(run.application_id.0)
+        .bind(run.run_id.0)
+        .bind(run.fence)
+        .fetch_one(&mut *tx)
+        .await?;
+    let writes = match writes::write_mode(tx, run).await? {
+        Some(writes::WriteMode::Forward) => permissions.rights.contains(&Right::ForwardApproval),
+        Some(writes::WriteMode::Gateway) => permissions.rights.contains(&Right::GatewayWrites),
+        None => false,
+    };
+    let mut result = Vec::new();
+    for tool in pin.tools {
+        let write = tool.effect != GatewayEffect::Read;
+        if (write && !writes)
+            || !rules.allows(&tool.name, write)
+            || !inputs.allows_tool(&tool.name, &ceiling)
+        {
+            continue;
+        }
+        let bound = BoundTool::bind(
+            ActorScope {
+                application_id: run.application_id,
+                tenant_id: &row.tenant_id,
+                actor_id: &row.actor_id,
+            },
+            row.registration,
+            tool,
+        )?;
+        if permissions.rights.contains(&Right::Gateway {
+            registration: row.registration,
+            tool: bound.tool.name.clone(),
+            write,
+            definition: bound.digest.clone(),
+        }) {
+            result.push(bound);
+        }
+    }
+    Ok(Some(result))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn user_catalog_reference_rejects_foreign_scope_and_changed_definitions() {
+        let scope = ActorScope {
+            application_id: ApplicationId(uuid::Uuid::nil()),
+            tenant_id: "tenant",
+            actor_id: "actor",
+        };
+        let original = json!({"name":"records.get","description":"read-sentinel","inputSchema":{"type":"object","additionalProperties":false},
+            "sourceId":"records","connectionId":"one","authorizationRevision":"v1","effect":"read"});
+        let bind = |scope, registration, value| {
+            BoundTool::bind(scope, registration, serde_json::from_value(value).unwrap())
+                .unwrap()
+                .reference
+        };
+        let expected = "bc57590804447b50027b54bb20b52c7967353cd3837638d140aaab1d59c11315";
+        assert_eq!(bind(scope, 7, original.clone()), expected);
+        for other in [
+            ActorScope {
+                actor_id: "other",
+                ..scope
+            },
+            ActorScope {
+                tenant_id: "other",
+                ..scope
+            },
+            ActorScope {
+                application_id: ApplicationId(uuid::Uuid::now_v7()),
+                ..scope
+            },
+        ] {
+            assert_ne!(bind(other, 7, original.clone()), expected);
+        }
+        assert_ne!(bind(scope, 8, original.clone()), expected);
+        for (field, value) in [
+            ("sourceId", json!("other")),
+            ("connectionId", json!("two")),
+            ("authorizationRevision", json!("v2")),
+            ("description", json!("other")),
+            ("name", json!("records.new")),
+            ("effect", json!("write")),
+            ("inputSchema", json!({"type":"object"})),
+            ("outputSchema", json!({"type":"object"})),
+        ] {
+            let mut changed = original.clone();
+            changed[field] = value;
+            assert_ne!(bind(scope, 7, changed), expected, "{field}");
+        }
+    }
 
     #[test]
     fn user_catalog_rules_deny_first_and_separate_writes_from_anchored_reads() {

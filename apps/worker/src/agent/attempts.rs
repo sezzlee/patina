@@ -74,7 +74,12 @@ impl AgentRun<'_> {
         }
     }
 
-    async fn retry(&self, prior: Receipt, input: Request<'_>) -> Result<Receipt, RunError> {
+    async fn retry(
+        &self,
+        prior: Receipt,
+        input: Request<'_>,
+        pages: Option<(&[super::Message], &[super::Message])>,
+    ) -> Result<Receipt, RunError> {
         finish(self.pool, prior, Observation::Rejected).await?;
         self.await_model_admission().await?;
         let Checkpoint::Pending(decision) =
@@ -82,6 +87,16 @@ impl AgentRun<'_> {
         else {
             return Err(RunError::FenceLost);
         };
+        // The adapter will resend the same bytes. Do not authorize it if the
+        // live projection has changed since the original send.
+        if let Some((stored, sent)) = pages
+            && Box::pin(self.disclose(stored, input.delegation.is_some()))
+                .await?
+                .as_ref()
+                != sent
+        {
+            return Err(crate::gateway::contract_changed());
+        }
         self.permission(&decision).await
     }
 
@@ -142,6 +157,13 @@ impl AgentRun<'_> {
                 ),
                 ModelSource::ApiKey(_) => None,
             };
+            let messages = Box::pin(self.disclose(request.messages, delegation.is_some())).await?;
+            let pages = matches!(messages, std::borrow::Cow::Owned(_))
+                .then_some((request.messages, messages.as_ref()));
+            let request = &ModelRequest {
+                messages: &messages,
+                ..*request
+            };
             let first = self.permission(&decision).await?;
             let send = async {
                 tokio::select! {
@@ -158,7 +180,9 @@ impl AgentRun<'_> {
             };
             let (guarded, prefix) = Box::pin(patina_providers::prefix::observe(
                 first.operator_call().previous_prefix_bytes,
-                patina_providers::fallback::guard(send, first, |prior| self.retry(prior, input)),
+                patina_providers::fallback::guard(send, first, |prior| {
+                    self.retry(prior, input, pages)
+                }),
             ))
             .await;
             let (receipt, result) = guarded?;

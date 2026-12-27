@@ -636,13 +636,13 @@ pub(crate) async fn insert_run(
                               input, instructions, output_schema, deadline_ms, max_output_tokens, model, weight, last_event_seq,
                               id, gateway_version, gateway_product_fence, gateway_grant_generation,
                               gateway_registration_generation, gateway_fenced_token, gateway_token_digest,
-                              feature, tags, reasoning_effort, tool_overrides, long_run_control, workflow_id, input_wait_ms, snapshot_id, execution_digest, context, max_total_input_wait_ms, execution_parent_run_id, experiment_variant_id, execution_policy_version, execution_node_id)
+                              feature, tags, reasoning_effort, tool_overrides, long_run_control, workflow_id, input_wait_ms, snapshot_id, execution_digest, context, max_total_input_wait_ms, execution_parent_run_id, experiment_variant_id, execution_policy_version, execution_node_id,user_catalog_digest)
              SELECT $1::uuid, $2::uuid, $3::text, $4::bytea, $5::jsonb, $6::jsonb, $7::jsonb,
                      $8::int, $9::int, $10::text, $11::smallint, 1,
                      $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, true, $24,
                      LEAST(COALESCE($25::integer, 86400000), (SELECT max_input_wait_ms FROM application WHERE id = $1)),
                      snapshot_id, sha256('patina/run-execution/v1'::bytea || uuid_send(snapshot_id) || $4::bytea),
-                     $26::text, $27::bigint, $28, $29, $30,$31
+                     $26::text, $27::bigint, $28, $29, $30,$31,$32
              FROM pin RETURNING id
          ), first_event AS (
              INSERT INTO run_event (application_id, run_id, seq, type, payload)
@@ -682,6 +682,7 @@ pub(crate) async fn insert_run(
     .bind(parent)
     .bind(admission.options.experiment_variant_id)
     .bind(crate::execution::AUTHORITY).bind(id)
+    .bind(gateway.and_then(|g|g.catalog_digest.as_deref()))
     .fetch_one(&mut *tx)
     .await?;
     Ok(RunId(id))

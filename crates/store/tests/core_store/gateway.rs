@@ -1216,3 +1216,52 @@ async fn discovery_started_before_a_newer_request_is_discarded() -> TestResult {
     assert!(catalog::pending_discovery(&f.pool, f.id).await?.is_some());
     Ok(())
 }
+
+#[tokio::test]
+async fn user_catalog_requires_execution_and_recovery_support_even_on_draining_workers()
+-> TestResult {
+    use patina_tools::mcp::user_catalog::Refusal;
+    let f = Fixture::new(4, None).await?;
+    register(&f).await?;
+    let generation: i64 = query_scalar(
+        "UPDATE application SET gateway_registration_generation=gateway_registration_generation+1
+         WHERE id=$1 RETURNING gateway_registration_generation",
+    )
+    .bind(f.id.0)
+    .fetch_one(&f.pool)
+    .await?;
+    query("UPDATE mcp_server_policy SET registration_generation=$2,user_catalog_rules='{}' WHERE application_id=$1")
+        .bind(f.id.0).bind(generation).execute(&f.pool).await?;
+    let session = f.session("tenant").await?;
+    let input = json!({"kind":"text","text":"hello"});
+    let admission = f.admission(session, "catalog", &[4; 32], &input);
+    let grant: FencedGrant = serde_json::from_value(json!({
+        "mode":"fenced-v1","token":TOKEN,"productFence":2,"grantGeneration":4,
+        "catalogDigest":"a".repeat(64)
+    }))?;
+    let worker = WorkerRegistration {
+        instance_id: Uuid::now_v7(),
+        slots: 1,
+        provider_key_id: None,
+        subscriptions_resolved: false,
+    };
+    for missing in [
+        "executionUserCatalogVersion",
+        "maintenanceUserCatalogVersion",
+    ] {
+        worker.heartbeat(&f.pool, 120_000).await?;
+        query("UPDATE worker_registration SET draining=true, adapters=adapters #- ARRAY['patina',$2::text] WHERE instance_id=$1")
+            .bind(worker.instance_id).bind(missing).execute(&f.pool).await?;
+        let outcome = accept_run_with_tools(&f.pool, &admission, with_gateway(&grant)).await?;
+        worker.heartbeat(&f.pool, 120_000).await?;
+        assert!(matches!(
+            outcome,
+            AcceptRunOutcome::CatalogRefused(Refusal::Disabled)
+        ));
+    }
+    assert!(matches!(
+        accept_run_with_tools(&f.pool, &admission, with_gateway(&grant)).await?,
+        AcceptRunOutcome::CatalogRequired(_)
+    ));
+    Ok(())
+}

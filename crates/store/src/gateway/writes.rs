@@ -77,13 +77,34 @@ async fn authorized(
     run: RunFence,
     row: &GrantRow,
     tool_name: &str,
-) -> Result<Option<WriteMode>, StoreError> {
+) -> Result<Option<(WriteMode, Value)>, StoreError> {
+    let Some(mode) = write_mode(tx, run).await? else {
+        return Ok(None);
+    };
+    if row.user_catalog_digest.is_some() {
+        let bound = super::user_catalog::allowed(tx, run, row)
+            .await?
+            .into_iter()
+            .flatten()
+            .find(|t| {
+                t.reference == tool_name
+                    && t.tool.effect == patina_contracts::v1::GatewayEffect::Write
+            });
+        return Ok(bound.map(|t| {
+            let schema = json!({
+                "definitionDigest": t.digest,
+                "inputSchema": t.tool.input_schema,
+                "outputSchema": t.tool.output_schema,
+            });
+            (mode, schema)
+        }));
+    }
     if !catalog::effect_enabled(tx, run, row.registration, tool_name, catalog::Effect::Write)
         .await?
     {
         return Ok(None);
     }
-    write_mode(tx, run).await
+    Ok(Some((mode, write_schema(tx, run, tool_name).await?)))
 }
 
 pub async fn permitted(
@@ -102,21 +123,20 @@ pub async fn permitted(
     let Some(row) = lock_live_grant(&mut tx, run).await? else {
         return Ok(None);
     };
-    let pending = match (
-        authorized(&mut tx, run, &row, request.tool_name).await?,
-        pending,
-    ) {
-        (Some(WriteMode::Gateway), None) => {
+    let Some((mode, schema)) = authorized(&mut tx, run, &row, request.tool_name).await? else {
+        return Ok(None);
+    };
+    let pending = match (mode, pending) {
+        (WriteMode::Gateway, None) => {
             return Ok(Some(Permission::Send(PendingWrite {
                 input_id: None,
                 operation_id: Uuid::now_v7(),
             })));
         }
-        (Some(WriteMode::Forward), None) => return Ok(Some(Permission::RequestApproval)),
-        (Some(WriteMode::Forward), Some(pending)) => pending,
+        (WriteMode::Forward, None) => return Ok(Some(Permission::RequestApproval)),
+        (WriteMode::Forward, Some(pending)) => pending,
         _ => return Ok(None),
     };
-    let schema = write_schema(&mut tx, run, request.tool_name).await?;
     let digest = approval_digest(&row, run, request, pending.operation_id, &schema)?;
     let approved: bool = query_scalar(
         "SELECT EXISTS (
@@ -170,11 +190,11 @@ pub(crate) async fn prepare(
     let Some(row) = lock_live_grant(&mut *tx, run).await? else {
         return Ok(None);
     };
-    if authorized(&mut *tx, run, &row, request.tool_name).await? != Some(WriteMode::Forward) {
+    let Some((WriteMode::Forward, schema)) = authorized(tx, run, &row, request.tool_name).await?
+    else {
         return Ok(None);
-    }
+    };
     let operation_id = Uuid::now_v7();
-    let schema = write_schema(&mut *tx, run, request.tool_name).await?;
     let digest = approval_digest(&row, run, request, operation_id, &schema)?;
 
     let input_id = crate::run_inputs::insert(
@@ -244,10 +264,15 @@ pub(crate) async fn input_open(
     tx: &mut PgConnection,
     run: RunFence,
     id: Uuid,
+    approving: bool,
+    confirmed: Option<i32>,
 ) -> Result<bool, StoreError> {
     let Some(row) = super::waiting_grant(tx, run).await? else {
         return Ok(false);
     };
+    if approving && row.user_catalog_digest.is_some() && confirmed != Some(row.grant_generation) {
+        return Ok(false);
+    }
     let Some((name, call, hash, operation, digest)) =
         sqlx::query_as::<_, (String, Uuid, Vec<u8>, Uuid, Vec<u8>)>(
             "SELECT tool_name, tool_call_id, arguments_sha256, id, consent_digest
@@ -263,10 +288,9 @@ pub(crate) async fn input_open(
     else {
         return Ok(false);
     };
-    if authorized(tx, run, &row, &name).await? != Some(WriteMode::Forward) {
+    let Some((WriteMode::Forward, schema)) = authorized(tx, run, &row, &name).await? else {
         return Ok(false);
-    }
-    let schema = write_schema(tx, run, &name).await?;
+    };
     Ok(digest
         == approval_digest(
             &row,
@@ -319,11 +343,16 @@ pub async fn authorize_write(
     };
     if row.registration != initial.registration
         || row.authority().grant_generation != initial.authority.grant_generation
-        || authorized(&mut tx, run, &row, request.tool_name).await? != Some(mode)
+        || row.user_catalog_digest.as_ref() != initial.catalog.as_ref().map(|key| &key.digest)
     {
         return Ok(None);
     }
-    let schema = write_schema(&mut tx, run, request.tool_name).await?;
+    let Some((current, schema)) = authorized(&mut tx, run, &row, request.tool_name).await? else {
+        return Ok(None);
+    };
+    if current != mode {
+        return Ok(None);
+    }
     let digest = approval_digest(&row, run, request, pending.operation_id, &schema)?;
     if mode == WriteMode::Gateway
         && !record_pending(&mut tx, run, request, &row, pending, &digest).await?

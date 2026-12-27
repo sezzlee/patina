@@ -35,7 +35,7 @@ macro_rules! grant_query { ($suffix:literal)=>{concat!("
            r.workflow_id, r.gateway_registration_generation AS registration,
            r.gateway_fenced_token AS envelope, r.gateway_token_digest AS digest,
            a.tool_gateway_name AS name, a.tool_gateway_url AS url,
-           s.tenant_id, s.actor_id
+           s.tenant_id, s.actor_id, r.user_catalog_digest, r.session_id
     FROM run r
     JOIN session s ON (s.application_id, s.id) = (r.application_id, r.session_id)
     JOIN application a ON a.id = r.application_id
@@ -44,9 +44,20 @@ macro_rules! grant_query { ($suffix:literal)=>{concat!("
       AND a.gateway_registration_generation = r.gateway_registration_generation
       AND r.gateway_claim_binding = jsonb_build_object('name', a.tool_gateway_name, 'url', a.tool_gateway_url)
       AND r.gateway_version = 1 AND r.gateway_fenced_token IS NOT NULL
+      AND (r.user_catalog_digest IS NULL OR (r.workflow_id IS NULL AND EXISTS (
+          SELECT FROM run_user_gateway_catalog c
+          JOIN mcp_server_policy p ON (p.application_id,p.registration_generation)=(c.application_id,c.registration_generation)
+          WHERE (c.application_id,c.run_id,c.session_id,c.registration_generation,c.digest)=
+                (r.application_id,r.id,s.id,r.gateway_registration_generation,r.user_catalog_digest)
+            AND c.tenant_id=s.tenant_id AND c.actor_id=s.actor_id
+            AND p.enabled AND p.user_catalog_rules IS NOT NULL)))
       AND r.cancel_requested_at IS NULL ",$suffix)};}
 const LIVE_GRANT: &str = grant_query!(
     "AND r.status='running' AND t.ended_at IS NULL AND t.worker_id=r.lease_owner AND r.lease_expires_at>clock_timestamp()"
+);
+const ROTATABLE_GRANT: &str = grant_query!(
+    "AND ((r.status='running' AND t.ended_at IS NULL AND t.worker_id=r.lease_owner AND r.lease_expires_at>clock_timestamp())
+       OR (r.status='waiting_mcp_task' AND r.user_catalog_digest IS NOT NULL AND r.workflow_id IS NULL))"
 );
 async fn waiting_grant(
     tx: &mut PgConnection,
@@ -152,6 +163,7 @@ fn workflow_aad(
 }
 
 pub(crate) struct PreparedGrant {
+    pub(crate) catalog_digest: Option<String>,
     key: GrantKey,
     token: Zeroizing<String>,
     pub(crate) registration: i64,
@@ -223,6 +235,7 @@ pub(crate) async fn workflow_grant(
         return Err(StoreError::GatewaySecret);
     }
     Ok(Some(PreparedGrant {
+        catalog_digest: None,
         key,
         token,
         registration,
@@ -251,6 +264,7 @@ pub(crate) async fn prepare_grant(
     let generation =
         i32::try_from(grant.grant_generation()).map_err(|_| StoreError::GatewaySecret)?;
     Ok(registration.map(|registration| PreparedGrant {
+        catalog_digest: grant.catalog_digest().map(str::to_owned),
         key,
         token: Zeroizing::new(grant.token().to_owned()),
         registration,
@@ -261,6 +275,8 @@ pub(crate) async fn prepare_grant(
 
 #[derive(FromRow)]
 struct GrantRow {
+    user_catalog_digest: Option<String>,
+    session_id: Uuid,
     run_id: Uuid,
     attempt_id: Uuid,
     router_fence: i32,
@@ -296,7 +312,7 @@ pub async fn grant_authority(
 ) -> Result<Option<GatewayGrantAuthority>, StoreError> {
     // Workflow steps are verifiable here but stay excluded from grant rotation.
     let sql = format!(
-        "{LIVE_GRANT} AND s.tenant_id = $3 AND s.actor_id = $4 AND s.split_owner_node_id IS NULL
+        "{ROTATABLE_GRANT} AND s.tenant_id = $3 AND s.actor_id = $4 AND s.split_owner_node_id IS NULL
          AND s.workflow_id IS NOT DISTINCT FROM r.workflow_id"
     );
     let row: Option<GrantRow> = query_as(AssertSqlSafe(sql))
@@ -333,7 +349,7 @@ pub async fn rotate_grant(
     if scoped.is_none() {
         return Ok(RotateOutcome::NotFound);
     }
-    let Some(mut row): Option<GrantRow> = query_as(LIVE_GRANT)
+    let Some(mut row): Option<GrantRow> = query_as(ROTATABLE_GRANT)
         .bind(scope.application_id.0)
         .bind(run.0)
         .fetch_optional(&mut *tx)
@@ -365,7 +381,8 @@ pub async fn rotate_grant(
     let updated = query(
         "UPDATE run SET gateway_fenced_token = $3, gateway_token_digest = $4,
              gateway_product_fence = $5, gateway_grant_generation = $6, updated_at = clock_timestamp()
-         WHERE application_id = $1 AND id = $2 AND lease_expires_at > clock_timestamp()",
+         WHERE application_id = $1 AND id = $2 AND (lease_expires_at > clock_timestamp()
+             OR (status='waiting_mcp_task' AND user_catalog_digest IS NOT NULL))",
     ).bind(scope.application_id.0).bind(run.0).bind(envelope).bind(digest.as_slice())
         .bind(request.product_fence).bind(generation).execute(&mut *tx).await?;
     if updated.rows_affected() == 0 {
@@ -379,6 +396,7 @@ pub async fn rotate_grant(
 }
 
 pub struct LiveGateway {
+    pub catalog: Option<patina_tools::mcp::user_catalog::CatalogKey>,
     pub authority: GatewayGrantAuthority,
     pub registration: i64,
     pub name: String,
@@ -388,6 +406,67 @@ pub struct LiveGateway {
     pub token: Zeroizing<String>,
 }
 
+/// Confirm before taking the answer locks. The locked consent digest
+/// independently binds the grant generation and definition after this await.
+pub(crate) async fn confirm_approval(
+    pool: &PgPool,
+    scope: ActorScope<'_>,
+    run: RunId,
+    input: Uuid,
+) -> Result<Option<i32>, StoreError> {
+    let Some(row): Option<GrantRow> = query_as(grant_query!(
+        "AND r.status='waiting_mcp_task' AND r.user_catalog_digest IS NOT NULL
+         AND s.tenant_id=$3 AND s.actor_id=$4 AND EXISTS (
+             SELECT FROM run_input i WHERE (i.application_id,i.run_id,i.id)=($1,$2,$5)
+             AND i.source='gateway' AND i.state='open' AND i.wait_generation=r.wait_generation)"
+    ))
+    .bind(scope.application_id.0)
+    .bind(run.0)
+    .bind(scope.tenant_id)
+    .bind(scope.actor_id)
+    .bind(input)
+    .fetch_optional(pool)
+    .await?
+    else {
+        return Ok(None);
+    };
+    let fence = RunFence {
+        application_id: scope.application_id,
+        run_id: run,
+        fence: row.router_fence,
+    };
+    let grant = open_gateway(fence, row)?;
+    if let Err(code) = Box::pin(grant.confirm_catalog()).await {
+        tracing::warn!(?code, "gateway approval refused");
+        return Ok(None);
+    }
+    Ok(Some(grant.authority.grant_generation))
+}
+
+impl LiveGateway {
+    pub async fn confirm_catalog(&self) -> Result<(), patina_tools::mcp::user_catalog::Refusal> {
+        use patina_tools::mcp::{self, Endpoint, Session, user_catalog::Refusal};
+        let key = self.catalog.as_ref().ok_or(Refusal::Disabled)?;
+        let confirm = async {
+            let mut session = Session::connect(
+                Endpoint::ApplicationGateway,
+                &self.url,
+                &self.token,
+                mcp::DISCOVERY_BYTES,
+            )
+            .await?;
+            session.initialize().await?;
+            let result = mcp::user_catalog::confirm(&mut session, key).await;
+            let _ =
+                tokio::time::timeout(std::time::Duration::from_millis(100), session.close()).await;
+            result
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(10), confirm)
+            .await
+            .unwrap_or(Err(Refusal::LimitExceeded))
+    }
+}
+
 pub(crate) async fn parent_grant(
     tx: &mut PgConnection,
     run: RunFence,
@@ -395,8 +474,12 @@ pub(crate) async fn parent_grant(
     let Some(row) = lock_live_grant(tx, run).await? else {
         return Ok(None);
     };
+    if row.user_catalog_digest.is_some() {
+        return Ok(None);
+    }
     let key = GrantKey::configured()?.ok_or(StoreError::GatewaySecret)?;
     let grant = PreparedGrant {
+        catalog_digest: None,
         key,
         registration: row.registration,
         product_fence: row.product_fence,
@@ -426,6 +509,16 @@ fn open_gateway(run: RunFence, row: GrantRow) -> Result<LiveGateway, StoreError>
     );
     let token = key.open(&row.envelope, aad.as_bytes())?;
     Ok(LiveGateway {
+        catalog: row.user_catalog_digest.as_ref().map(|digest| {
+            patina_tools::mcp::user_catalog::CatalogKey {
+                application_id: run.application_id,
+                registration: row.registration,
+                tenant_id: row.tenant_id.clone(),
+                actor_id: row.actor_id.clone(),
+                session_id: patina_contracts::SessionId(row.session_id),
+                digest: digest.clone(),
+            }
+        }),
         authority: row.authority(),
         registration: row.registration,
         name: row.name,
@@ -452,7 +545,19 @@ pub async fn authorize_read(
     let Some(row) = lock_live_grant(&mut tx, run).await? else {
         return Ok(None);
     };
-    if !catalog::read_enabled(&mut tx, run, row.registration, original_name).await? {
+    let permitted = if row.user_catalog_digest.is_some() {
+        user_catalog::allowed(&mut tx, run, &row)
+            .await?
+            .is_some_and(|tools| {
+                tools.iter().any(|t| {
+                    t.reference == original_name
+                        && t.tool.effect == patina_contracts::v1::GatewayEffect::Read
+                })
+            })
+    } else {
+        catalog::read_enabled(&mut tx, run, row.registration, original_name).await?
+    };
+    if !permitted {
         return Ok(None);
     }
     let operation = query_scalar(

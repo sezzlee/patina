@@ -440,6 +440,38 @@ async fn locked_input(
     Ok(Some((row, ledger)))
 }
 
+async fn input_allowed(
+    tx: &mut PgConnection,
+    fence: RunFence,
+    input: Uuid,
+    request: &InputRequest,
+    answer: &Answer,
+    confirmed: Option<i32>,
+) -> Result<bool, StoreError> {
+    if matches!(request, InputRequest::Agent { .. }) {
+        return Ok(true);
+    }
+    if !writes::forwards_tool_approvals(tx, fence).await? {
+        return Ok(false);
+    }
+    match request {
+        InputRequest::ExternalMcpWrite { .. } => {
+            external_writes::input_open(tx, fence, input).await
+        }
+        InputRequest::Gateway { .. } => {
+            writes::input_open(
+                tx,
+                fence,
+                input,
+                matches!(answer, Answer::Approve),
+                confirmed,
+            )
+            .await
+        }
+        _ => Ok(true),
+    }
+}
+
 pub async fn answer(
     pool: &PgPool,
     scope: ActorScope<'_>,
@@ -447,6 +479,11 @@ pub async fn answer(
     input: Uuid,
     answer: &Answer,
 ) -> Result<Decided, StoreError> {
+    let confirmed = if matches!(answer, Answer::Approve) {
+        Box::pin(crate::gateway::confirm_approval(pool, scope, owner, input)).await?
+    } else {
+        None
+    };
     let mut tx = pool.begin().await?;
     let Some((row, ledger)) = locked_input(&mut tx, scope, owner, input).await? else {
         return Ok(Decided::NotFound);
@@ -474,16 +511,7 @@ pub async fn answer(
     if !valid(&request, answer) {
         return Ok(Decided::Invalid);
     }
-    if !matches!(request, InputRequest::Agent { .. })
-        && (!writes::forwards_tool_approvals(&mut tx, fence).await?
-            || !match request {
-                InputRequest::ExternalMcpWrite { .. } => {
-                    external_writes::input_open(&mut tx, fence, input).await?
-                }
-                InputRequest::Gateway { .. } => writes::input_open(&mut tx, fence, input).await?,
-                _ => true,
-            })
-    {
+    if !input_allowed(&mut tx, fence, input, &request, answer, confirmed).await? {
         query(
             "UPDATE run_input
              SET state = 'closed', resolution = 'revoked'

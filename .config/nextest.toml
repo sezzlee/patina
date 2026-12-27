@@ -54,3 +54,8 @@ threads-required = 'num-test-threads'
 [[profile.default.overrides]]
 filter = 'package(patina-api) & test(merged_problems_separate_applications)'
 threads-required = 'num-test-threads'
+
+# Mixed-fleet admission changes a live worker's advertised capabilities.
+[[profile.default.overrides]]
+filter = 'test(user_catalog_requires_execution_and_recovery_support)'
+threads-required = 'num-test-threads'
