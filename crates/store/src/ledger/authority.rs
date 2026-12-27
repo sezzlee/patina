@@ -374,7 +374,7 @@ impl Target {
         ]
     }
 
-    fn requested_gateway_tools(&self) -> Names {
+    pub(super) fn requested_gateway_tools(&self) -> Names {
         let [_, agent, session] = self.gateway_policies();
         let session = session
             .filter(|p| p["mode"] == "allowlist")
@@ -391,7 +391,7 @@ impl Target {
         crate::gateway::permits_gateway(profile, agent, session)
     }
 
-    fn allows_gateway(&self, tool: &str, ceiling: &Value) -> bool {
+    pub(super) fn allows_gateway(&self, tool: &str, ceiling: &Value) -> bool {
         let [profile, agent, session] = self.gateway_policies();
         crate::gateway::allows_tool(tool, ceiling, profile, agent, session)
     }
@@ -576,16 +576,10 @@ async fn subject_live(
         return Ok(sqlx::query_scalar("SELECT EXISTS(
             SELECT FROM run r JOIN application app ON app.id=r.application_id
             JOIN session s ON (s.application_id,s.id)=(r.application_id,r.session_id)
-            JOIN mcp_server_policy p ON p.application_id=r.application_id
-            JOIN mcp_tool_policy t ON t.application_id=p.application_id
-            WHERE (r.application_id,r.execution_root_id,r.execution_node_id)=($1,$2,$3)
+            JOIN run_gateway_catalog_pin c ON (c.application_id,c.run_id)=(r.application_id,r.id)
+            WHERE (r.application_id,r.execution_root_id,r.id)=($1,$2,$3)
               AND ($4='' OR EXISTS (SELECT FROM application_profile g WHERE (g.application_id,g.profile_id)=(r.application_id,$4)))
-              AND r.gateway_registration_generation=app.gateway_registration_generation
-              AND p.registration_generation=app.gateway_registration_generation AND p.enabled AND t.enabled AND t.present
-              AND t.original_name=s.gateway_target#>>'{contract,name}'
-              AND execution_gateway_allowed(r,p.registration_generation,t.original_name,
-                coalesce(t.effect_override,CASE WHEN t.definition->'readOnly'='true' THEN 'read' ELSE 'write' END)='write',
-                t.definition))").bind(root.app).bind(root.id).bind(node.id).bind(&a.profile).fetch_one(conn).await?);
+              AND s.gateway_target IS NOT NULL AND r.gateway_registration_generation=app.gateway_registration_generation)").bind(root.app).bind(root.id).bind(node.id).bind(&a.profile).fetch_one(conn).await?);
     }
     Ok(sqlx::query_scalar(concat!("SELECT EXISTS(SELECT FROM run r JOIN session s ON (s.application_id,s.id)=(r.application_id,r.session_id)
         JOIN application_profile granted ON (granted.application_id,granted.profile_id)=(s.application_id,s.profile_id)

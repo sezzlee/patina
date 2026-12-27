@@ -815,7 +815,7 @@ fn invocation_bound_counts_nested_recovery_and_only_the_larger_if_branch() {
     load["catch"] = json!([
         {"codes":["invocation_failed"],"then":agent("recover",json!(["retry"]))},
         {"codes":["evaluation_error"],"then":{"kind":"tool","id":"lookup",
-         "target":{"source":"gateway","name":"Lookup"},"arguments":{"kind":"input","path":[]},
+         "target":{"source":"gateway","sourceId":"fixture","name":"Lookup","effect":"read","inputSchema":{"type":"object"}},"arguments":{"kind":"input","path":[]},
          "outputSchema":{},"timeoutMs":5000,"maxOutputBytes":1024,"retry":retry(5)}}
     ]);
     let plan = definition(&json!({"kind":"sequence","id":"run","steps":[
@@ -882,8 +882,8 @@ fn invocation_bound_equals_consumption_for_fixed_sequences_and_parallel_branches
                 agent(&format!("read{i}"),json!(["read"])),
                 {"kind":"value","id":format!("skip{i}"),"value":{"kind":"literal","value":0}},
                 {"kind":"tool","id":format!("lookup{i}"),
-                 "target":{"source":"gateway","name":"Lookup","effect":"read",
-                           "schemaDigest":"a".repeat(64),"inputSchema":{}},
+                 "target":{"source":"gateway","sourceId":"fixture","name":"Lookup","effect":"read",
+                           "schemaDigest":"a".repeat(64),"inputSchema":{"type":"object"}},
                  "arguments":{"kind":"input","path":[]},"outputSchema":{},
                  "timeoutMs":5000,"maxOutputBytes":1024}
             ]

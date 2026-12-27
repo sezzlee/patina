@@ -4,9 +4,12 @@
 use super::{Outcome, StoreError, Transition, authority::Target};
 use crate::{
     catalog::{Leaf, Resolved, leaves},
-    gateway::{PreparedGrant, policy_allows},
+    gateway::{policy_allows, user_catalog::WorkflowOffer},
 };
-use patina_contracts::v1::{AgentSelector, DefinitionIdentity, GatewayEffect, WorkflowDefinition};
+use patina_contracts::v1::{
+    AgentSelector, DefinitionIdentity, GatewayEffect, GatewayTarget, UnavailableTool,
+    WorkflowDefinition,
+};
 use patina_runtime::authority::{Authority, Choice, Permissions, Right, Subject};
 use serde_json::Value;
 use sqlx::{PgConnection, query, query_as, query_scalar};
@@ -169,13 +172,78 @@ impl super::Guard {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) struct AgentGrant {
+    pub rights: std::collections::BTreeSet<Right>,
+    #[serde(rename = "unavailableTools")]
+    pub missing: Vec<UnavailableTool>,
+}
+
+pub(super) fn bind_agent(
+    offer: &WorkflowOffer,
+    target: &Target,
+    permissions: &mut Permissions,
+    parent: Option<&Permissions>,
+) -> AgentGrant {
+    let missing = offer.grant(
+        permissions,
+        target.requested_gateway_tools(),
+        parent,
+        |name, ceiling| target.allows_gateway(name, ceiling),
+    );
+    let rights = permissions
+        .rights
+        .iter()
+        .filter(|r| matches!(r, Right::UserGateway { .. }))
+        .cloned()
+        .collect();
+    AgentGrant { rights, missing }
+}
+
+pub(super) fn direct_right(
+    offer: &WorkflowOffer,
+    tool: &GatewayTarget,
+    parent: Option<&Permissions>,
+) -> Result<Option<Right>, ()> {
+    let Some(actual) = offer.tools.find(&tool.source_id, &tool.name) else {
+        return Ok(None);
+    };
+    let write = actual.effect == GatewayEffect::Write;
+    if !offer.rules.allows(&tool.name, write) || !policy_allows(Some(&offer.ceiling), &tool.name) {
+        return Ok(None);
+    }
+    let Some(def) = offer.definitions.iter().find(|d| d.name == tool.name) else {
+        return Ok(None);
+    };
+    let right = Right::UserGateway {
+        registration: offer.registration,
+        write,
+        definition: def.digest.clone(),
+    };
+    if parent
+        .is_some_and(|p| !p.rights.contains(&right) || (write && p.gateway_write_right().is_none()))
+    {
+        return Ok(None);
+    }
+    if actual.effect != tool.effect || actual.input_schema != tool.input_schema {
+        return Err(());
+    }
+    Ok(Some(right))
+}
+
+pub(crate) enum Resolution {
+    Bound(Box<Authority>, Value),
+    Exceeded,
+    Mismatch(String),
+}
+
 pub(crate) async fn resolve(
     conn: &mut PgConnection,
     app: Uuid,
     plan: &mut Resolved<WorkflowDefinition>,
     policy: Option<&Value>,
-    grant: Option<&PreparedGrant>,
-) -> Result<Option<Authority>, StoreError> {
+    offer: Option<&WorkflowOffer>,
+) -> Result<Resolution, StoreError> {
     let (catalog, digest) = match &plan.identity {
         DefinitionIdentity::Inline { digest } => (None, digest),
         DefinitionIdentity::Catalog {
@@ -185,7 +253,9 @@ pub(crate) async fn resolve(
         } => (Some((id.to_string(), *version)), digest),
     };
     let mut permissions = Permissions::default();
-    for (_, leaf) in leaves(&mut plan.body.root, "") {
+    let mut agents = serde_json::json!({});
+    let mut write_right = None;
+    for (path, leaf) in leaves(&mut plan.body.root, "") {
         match leaf {
             Leaf::Agent(node, selector, _, _, gateway) => {
                 let AgentSelector::Inline { definition } = selector else {
@@ -200,15 +270,15 @@ pub(crate) async fn resolve(
                 )
                 .await?
                 else {
-                    return Ok(None);
+                    return Ok(Resolution::Exceeded);
                 };
                 let mut a = target.resolve(definition.model.as_deref(), None)?;
                 if !target.available().contains(&a.model) {
-                    return Ok(None);
+                    return Ok(Resolution::Exceeded);
                 }
-                if gateway {
-                    let Some(g) = grant else { return Ok(None) };
-                    target.gateway(conn, app, g, &mut a.permissions).await?;
+                if gateway && let Some(offer) = offer {
+                    agents[node] =
+                        serde_json::to_value(bind_agent(offer, &target, &mut a.permissions, None))?;
                 }
                 // The agent pin binds its exact tool set. Keep the write right
                 // visible on the workflow even when it has no direct tool step.
@@ -222,48 +292,48 @@ pub(crate) async fn resolve(
                 });
             }
             Leaf::Tool(_, tool, _) => {
-                let Some(grant) = grant else { return Ok(None) };
-                let write = tool.effect == Some(GatewayEffect::Write);
-                let Some((definition,ceiling,forward,owned))=sqlx::query_as::<_,(String,Value,bool,bool)>(
-                  "SELECT encode(sha256(convert_to(t.definition::text,'UTF8')),'hex'),s.tool_ceiling,a.allow_approval_forwarding,a.gateway_owns_writes
-                   FROM mcp_tool_policy t JOIN mcp_server_policy s USING(application_id) JOIN application a ON a.id=t.application_id
-                   WHERE t.application_id=$1 AND t.original_name=$2 AND s.registration_generation=$3
-                     AND s.enabled AND t.enabled AND t.present FOR SHARE OF t,s")
-                    .bind(app).bind(&tool.name).bind(grant.registration).fetch_optional(&mut *conn).await? else {return Ok(None)};
-                if !policy_allows(Some(&ceiling), &tool.name)
-                    || !policy_allows(policy.and_then(|p| p.pointer("/tools/gateway")), &tool.name)
-                {
-                    return Ok(None);
+                let write = tool.effect == GatewayEffect::Write;
+                if !policy_allows(policy.and_then(|p| p.pointer("/tools/gateway")), &tool.name) {
+                    return Ok(Resolution::Exceeded);
+                }
+                if let Some(offer) = offer {
+                    match direct_right(offer, tool, None) {
+                        Ok(Some(right)) => {
+                            permissions.rights.insert(right);
+                        }
+                        Ok(None) => return Ok(Resolution::Exceeded),
+                        Err(()) => return Ok(Resolution::Mismatch(format!("{path}/target"))),
+                    }
                 }
                 if write {
-                    let Some(right) = super::authority::gateway_write_right(policy, forward, owned)
-                    else {
-                        return Ok(None);
+                    if write_right.is_none() {
+                        let (forward,owned) = query_as("SELECT allow_approval_forwarding,gateway_owns_writes FROM application WHERE id=$1").bind(app).fetch_one(&mut *conn).await?;
+                        write_right = super::authority::gateway_write_right(policy, forward, owned);
+                    }
+                    let Some(right) = write_right.clone() else {
+                        return Ok(Resolution::Exceeded);
                     };
                     permissions.rights.insert(right);
                 }
-                permissions.rights.insert(Right::Gateway {
-                    registration: grant.registration,
-                    tool: tool.name.clone(),
-                    write,
-                    definition,
-                });
             }
         }
     }
-    Ok(Some(Authority {
-        subject: Subject::Workflow {
-            catalog,
-            digest: digest.clone(),
-        },
-        profile: String::new(),
-        revision: 0,
-        model: String::new(),
-        credential: None,
-        credential_id: None,
-        tiers: std::collections::BTreeMap::default(),
-        choice: Choice::Definition,
-        permissions,
-        destinations: [String::new()].into(),
-    }))
+    Ok(Resolution::Bound(
+        Box::new(Authority {
+            subject: Subject::Workflow {
+                catalog,
+                digest: digest.clone(),
+            },
+            profile: String::new(),
+            revision: 0,
+            model: String::new(),
+            credential: None,
+            credential_id: None,
+            tiers: std::collections::BTreeMap::default(),
+            choice: Choice::Definition,
+            permissions,
+            destinations: [String::new()].into(),
+        }),
+        agents,
+    ))
 }

@@ -509,7 +509,7 @@ async fn verify_activation(
     .await?;
     assert_eq!(retained, before);
     assert!(query_scalar::<_,bool>(
-        "SELECT worker_supports_user_catalog(adapters) AND NOT worker_supports_workflow_user_catalog(adapters)
+        "SELECT worker_supports_user_catalog(adapters) AND worker_supports_workflow_user_catalog(adapters)
          FROM worker_registration WHERE worker_id<>'old'"
     ).fetch_one(&mut *connection).await?);
     patina_store::migrate_connection(connection).await?;

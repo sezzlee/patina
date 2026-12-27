@@ -35,6 +35,14 @@ pub(super) fn components() -> Result<Components, ExportError> {
     flatten_run_events(&mut components)?;
     flatten_workflow_nodes(&mut components)?;
     workflow_schemas(&mut components)?;
+    let Some(RefOr::T(Schema::Object(mut grant))) = components.schemas.get("FencedGrant").cloned()
+    else {
+        return Err(ExportError("FencedGrant"));
+    };
+    grant.required.push("catalogDigest".into());
+    components
+        .schemas
+        .insert("WorkflowGatewayGrant".into(), Schema::Object(grant).into());
     let Some(RefOr::T(Schema::Object(submission))) =
         components.schemas.get_mut("SubmitWorkflowRequest")
     else {
@@ -42,7 +50,7 @@ pub(super) fn components() -> Result<Components, ExportError> {
     };
     submission.properties.insert(
         "toolGateway".into(),
-        Ref::from_schema_name("FencedGrant").into(),
+        Ref::from_schema_name("WorkflowGatewayGrant").into(),
     );
     for (name, tag) in [
         ("Gateway", "mode"),

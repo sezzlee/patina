@@ -1,5 +1,6 @@
 use super::{Attempt, Dimension, Item, NodeLimits, Outcome, ResultOf, StoreError, Tx};
 use crate::{
+    catalog::{Leaf, leaves},
     execution::RunFence,
     gateway,
     ledger::capacity::Demand,
@@ -9,8 +10,8 @@ use crate::{
 use patina_contracts::{
     SessionId, WorkflowId,
     v1::{
-        DefinitionIdentity, WorkflowDefinition, WorkflowEventBody, WorkflowLimits, storable_value,
-        validate_workflow_input,
+        AgentSelector, DefinitionIdentity, WorkflowDefinition, WorkflowEventBody, WorkflowLimits,
+        storable_value, validate_workflow_input,
     },
 };
 use patina_runtime::authority::{Choice, Permissions, Right, Subject};
@@ -66,12 +67,12 @@ impl Item<'_> {
         body: &mut WorkflowDefinition,
         targets: &Value,
         policy: Option<&Value>,
-    ) -> ResultOf<()> {
-        use crate::catalog::{Leaf, leaves};
-        use patina_contracts::v1::{AgentSelector, GatewayEffect};
+        offer: Option<&gateway::user_catalog::WorkflowOffer>,
+    ) -> ResultOf<Value> {
+        let mut agents = json!({});
         for (_, leaf) in leaves(&mut body.root, "") {
             match leaf {
-                Leaf::Agent(node, AgentSelector::Inline { definition }, ..) => {
+                Leaf::Agent(node, AgentSelector::Inline { definition }, _, _, gateway) => {
                     let Some(target) = super::authority::Target::workflow_agent(
                         tx,
                         self.batch.scope.application_id.0,
@@ -83,7 +84,18 @@ impl Item<'_> {
                     else {
                         return Ok(Outcome::AuthorityExceeded);
                     };
-                    let candidate = target.resolve(definition.model.as_deref(), None)?;
+                    let mut candidate = target.resolve(definition.model.as_deref(), None)?;
+                    if gateway {
+                        let Some(offer) = offer else {
+                            return Ok(Outcome::AuthorityExceeded);
+                        };
+                        agents[node] = serde_json::to_value(crate::ledger::workflow::bind_agent(
+                            offer,
+                            &target,
+                            &mut candidate.permissions,
+                            Some(&child.permissions),
+                        ))?;
+                    }
                     if self.repeats(&candidate.subject) {
                         return Ok(Outcome::CallCycle);
                     }
@@ -110,20 +122,27 @@ impl Item<'_> {
                         return Ok(Outcome::AuthorityExceeded);
                     }
                 }
-                Leaf::Tool(_, tool, _) => {
-                    let write = tool.effect == Some(GatewayEffect::Write);
-                    let allowed = child.permissions.rights.iter().any(|right| {
-                        matches!(right, Right::Gateway { tool: name, write: effect, .. }
-                            if name == &tool.name && *effect == write)
-                    });
-                    if !allowed || (write && child.permissions.gateway_write_right().is_none()) {
+                Leaf::Tool(node, tool, _) => {
+                    let Some(offer) = offer else {
+                        return Ok(Outcome::AuthorityExceeded);
+                    };
+                    if targets[node]["generation"] != offer.registration
+                        || !matches!(
+                            crate::ledger::workflow::direct_right(
+                                offer,
+                                tool,
+                                Some(&child.permissions)
+                            ),
+                            Ok(Some(_))
+                        )
+                    {
                         return Ok(Outcome::AuthorityExceeded);
                     }
                 }
                 Leaf::Agent(..) => return Ok(Outcome::AuthorityExceeded),
             }
         }
-        Ok(Outcome::Applied(()))
+        Ok(Outcome::Applied(agents))
     }
 
     async fn plan_limits(
@@ -188,6 +207,47 @@ impl Item<'_> {
         })
     }
 
+    async fn check_gateway(
+        &self,
+        tx: &mut Tx<'_>,
+        run: RunFence,
+        child: &patina_runtime::authority::Authority,
+        body: &mut WorkflowDefinition,
+        targets: &Value,
+        policy: Option<&Value>,
+    ) -> ResultOf<(Option<gateway::PreparedGrant>, Value)> {
+        let (grant, offer) = if body.root.uses_gateway() {
+            let Some(grant) = gateway::parent_grant(tx, run).await? else {
+                return Ok(Outcome::AuthorityExceeded);
+            };
+            let Some(offer) = gateway::user_catalog::WorkflowOffer::inherited(tx, run).await?
+            else {
+                return Ok(Outcome::AuthorityExceeded);
+            };
+            (Some(grant), Some(offer))
+        } else {
+            (None, None)
+        };
+        let check = self
+            .check_steps(tx, child, body, targets, policy, offer.as_ref())
+            .await?;
+        let Outcome::Applied(agents) = check else {
+            return check.refusal();
+        };
+        if grant.is_some() {
+            let marked = crate::ledger::mark_workflow_user_catalog_root(
+                tx,
+                self.batch.scope,
+                self.batch.guard.root.id,
+            )
+            .await?;
+            if !matches!(marked, Outcome::Applied(())) {
+                return marked.refusal();
+            }
+        }
+        Ok(Outcome::Applied((grant, agents)))
+    }
+
     pub(super) async fn workflow(
         &self,
         tx: &mut Tx<'_>,
@@ -219,20 +279,12 @@ impl Item<'_> {
         };
         let parallel =
             i32::try_from(limits.max_parallel).map_err(|_| StoreError::LedgerInvariant)?;
-        let grant = if body.root.uses_gateway() {
-            let Some(grant) = gateway::parent_grant(tx, run).await? else {
-                return Ok(Outcome::AuthorityExceeded);
-            };
-            Some(grant)
-        } else {
-            None
-        };
-        let check = self
-            .check_steps(tx, &child, &mut body, &pin["targets"], policy.as_ref())
+        let checked = self
+            .check_gateway(tx, run, &child, &mut body, &pin["targets"], policy.as_ref())
             .await?;
-        if !matches!(check, Outcome::Applied(())) {
-            return check.refusal();
-        }
+        let Outcome::Applied((grant, agents)) = checked else {
+            return checked.refusal();
+        };
         let outcome = self
             .insert(
                 tx,
@@ -258,14 +310,15 @@ impl Item<'_> {
         }
         let inserted=query("INSERT INTO workflow(application_id,id,tenant_id,actor_id,accepted_key,digest,request,max_invocations,
             max_parallel,max_attempts,deadline_at,due_at,rust_owned,snapshot_id,definition_identity,targets,execution_digest,
-            execution_parent_run_id,execution_node_id)
+            execution_parent_run_id,execution_node_id,user_catalog_digest,user_catalog_agent_rights)
             SELECT $1,$2,$3,$4,$5,$6,$7||jsonb_build_object('deadlineAt',to_char(wall_deadline_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'),'limits',($7::jsonb->'limits')||jsonb_build_object('maxParallel',parallel_ceiling)),$8,parallel_ceiling,1,
-                date_trunc('milliseconds',wall_deadline_at),clock_timestamp(),true,$9,$10,$11,sha256('patina/workflow-execution/v1'::bytea || uuid_send($9) || $6),parent_id,id
+                date_trunc('milliseconds',wall_deadline_at),clock_timestamp(),true,$9,$10,$11,sha256('patina/workflow-execution/v1'::bytea || uuid_send($9) || $6),parent_id,id,$13,$14
             FROM execution_node WHERE (application_id,root_id,id)=($1,$12,$2)
             ON CONFLICT (application_id,tenant_id,actor_id,accepted_key) DO NOTHING")
             .bind(app.0).bind(id).bind(scope.tenant_id).bind(scope.actor_id).bind(key).bind(self.digest)
             .bind(request).bind(i32::try_from(limits.max_invocations).map_err(|_|StoreError::LedgerInvariant)?)
-            .bind(snapshot).bind(Json(&identity)).bind(&pin["targets"]).bind(self.batch.guard.root.id).execute(&mut **tx).await?;
+            .bind(snapshot).bind(Json(&identity)).bind(&pin["targets"]).bind(self.batch.guard.root.id)
+            .bind(grant.as_ref().and_then(|g|g.catalog_digest.as_deref())).bind(grant.as_ref().map(|_|agents)).execute(&mut **tx).await?;
         if inserted.rows_affected() == 0 {
             return Ok(Outcome::Conflict);
         }
@@ -381,28 +434,35 @@ impl Item<'_> {
         let Some(grant) = gateway::workflow_grant(tx, app, workflow).await? else {
             return Ok(Outcome::AuthorityExceeded);
         };
-        let Some((tool,write,definition,ceiling))=query_as::<_,(String,bool,String,Value)>(
-            "SELECT t.original_name,i.target_identity->>'effect'='write',encode(sha256(convert_to(t.definition::text,'UTF8')),'hex'),s.tool_ceiling
-             FROM workflow_invocation i JOIN mcp_tool_policy t ON t.application_id=i.application_id AND t.original_name=i.target_identity->>'name'
-             JOIN mcp_server_policy s ON s.application_id=i.application_id
-             WHERE (i.application_id,i.workflow_id,i.ordinal)=($1,$2,$3) AND s.enabled AND t.enabled AND t.present
-               AND s.registration_generation=$4 AND s.registration_generation=(i.target_identity->>'generation')::bigint
-               AND t.original_name=i.request#>>'{target,contract,name}' AND t.definition->'inputSchema'=i.request#>'{target,contract,inputSchema}'
-               AND coalesce(t.effect_override,CASE WHEN t.definition->'readOnly'='true' THEN 'read' ELSE 'write' END)=i.target_identity->>'effect'
-             FOR SHARE OF s,t")
-            .bind(app.0).bind(workflow.0).bind(attempt.ordinal).bind(grant.registration).fetch_optional(&mut **tx).await?
-            else {return Ok(Outcome::AuthorityExceeded)};
-        if !gateway::policy_allows(Some(&ceiling), &tool) {
+        let Some((text, digest)) = query_as::<_,(String,String)>(
+            "SELECT c.catalog,c.digest FROM workflow_gateway_catalog_pin c JOIN workflow_invocation i
+             ON (i.application_id,i.workflow_id)=(c.application_id,c.workflow_id)
+             WHERE (c.application_id,c.workflow_id,i.ordinal)=($1,$2,$3)
+               AND c.registration_generation=(i.target_identity->>'generation')::bigint
+               AND i.request#>>'{target,contract,name}'=i.target_identity->>'name'
+               AND i.request#>>'{target,contract,sourceId}'=i.target_identity->>'sourceId'
+               AND i.request#>>'{target,contract,effect}'=i.target_identity->>'effect'
+               AND i.request#>>'{target,contract,schemaDigest}'=i.target_identity->>'schemaDigest'")
+            .bind(app.0).bind(workflow.0).bind(attempt.ordinal).fetch_optional(&mut **tx).await? else {return Ok(Outcome::AuthorityExceeded)};
+        let tools = patina_tools::mcp::user_catalog::CatalogTools::decode(&text, &digest)
+            .map_err(|_| StoreError::LedgerInvariant)?;
+        let contract: patina_contracts::v1::GatewayTarget =
+            serde_json::from_value(self.request.input["target"]["contract"].clone())?;
+        let Some(tool) = tools.find(&contract.source_id, &contract.name) else {
+            return Ok(Outcome::AuthorityExceeded);
+        };
+        if contract.effect != tool.effect || contract.input_schema != tool.input_schema {
             return Ok(Outcome::AuthorityExceeded);
         }
+        let definition = patina_contracts::v1::gateway_catalog_digest(std::slice::from_ref(tool))?;
+        let write = tool.effect == patina_contracts::v1::GatewayEffect::Write;
         let owner = self.batch.guard.authority();
         let mut candidate = owner.clone();
         candidate.subject = Subject::Gateway;
         candidate.choice = Choice::Parent;
         let mut required = Permissions::default();
-        required.rights.insert(Right::Gateway {
+        required.rights.insert(Right::UserGateway {
             registration: grant.registration,
-            tool,
             write,
             definition,
         });
@@ -450,7 +510,7 @@ impl Item<'_> {
             &child,
             &NodeLimits::default(),
             Some(attempt),
-            Some(&grant),
+            Some((&grant, &[])),
         )
         .await
     }

@@ -39,6 +39,11 @@ impl From<CatalogError> for ApiError {
             ),
             Refusal::Invalid => Self::validation("definition"),
             Refusal::NotFound => Self::not_found("Catalog entry or dependency unavailable."),
+            Refusal::AuthorityExceeded => Self::new(
+                StatusCode::FORBIDDEN,
+                ErrorCode::AuthorityExceeded,
+                "Gateway access unavailable.",
+            ),
             Refusal::Forbidden => Self::forbidden("Catalog management disabled."),
             Refusal::Unsupported => Self::unsupported("Incompatible definition."),
             Refusal::IdempotencyConflict => Self::new(

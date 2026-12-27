@@ -230,6 +230,7 @@ struct InvocationRow {
     waiting_workflow_id: Option<Uuid>,
     wait_reason: Option<Json<patina_contracts::v1::WaitReason>>,
     pending_inputs: Json<Vec<patina_contracts::v1::PendingInput>>,
+    unavailable_tools: Json<Vec<patina_contracts::v1::UnavailableTool>>,
     failure: Option<Json<WorkflowInvocationFailure>>,
 }
 
@@ -250,6 +251,7 @@ impl From<InvocationRow> for WorkflowInvocation {
             waiting_workflow_id: row.waiting_workflow_id.map(WorkflowId),
             wait_reason: row.wait_reason.map(|v| v.0),
             pending_inputs: row.pending_inputs.0,
+            unavailable_tools: row.unavailable_tools.0,
             failure: row.failure.map(|failure| failure.0),
         }
     }
@@ -270,6 +272,8 @@ pub async fn list_workflow_invocations(
                 to_jsonb(profile_revision) AS profile_revision, to_jsonb(status) AS status,
                 attempts, label, phase, run_id,
                 wait.wait_reason, wait.waiting_workflow_id,
+                coalesce((SELECT r.unavailable_tools FROM run r
+                    WHERE (r.application_id,r.workflow_id,r.id)=(inv.application_id,inv.workflow_id,inv.run_id)), '[]'::jsonb) AS unavailable_tools,
                 visible_pending_inputs(inv.application_id,inv.run_id) AS pending_inputs, CASE WHEN failure_code IS NOT NULL THEN
                   jsonb_build_object('code', failure_code, 'message', failure_message) END AS failure
          FROM workflow_invocation inv

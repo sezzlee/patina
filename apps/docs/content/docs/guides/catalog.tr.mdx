@@ -7,7 +7,7 @@ Ajan uygulamaya, profil operatöre aittir. Ajan yalnızca uygulamaya açılan bi
 
 [Tanımı doğrulamak](/tr/docs/reference/api/validate-catalog-definition) için `POST /v1/catalog/validate` adresine ajan veya iş akışını `{ body }` olarak gönderin. Okuma yetkisi yeterlidir. Doğrulama kayıt oluşturmaz ve tekrar anahtarı istemez. Yanıt `valid`, `issues` ve `resolved` alanlarını içerir. Her sorun için `body` içindeki konum JSON Pointer olarak, ayrıca hata kodu ve açıklama döner. Sorun varsa `resolved` değeri null olur.
 
-Yapı, sınır ve ifade kapsamı sorunları `invalid_request`, bulunamayan veya arşivlenmiş sürüm, izinsiz profil ve eksik araçlar `not_found`, uyumsuz ayar ve araç koşulları `unsupported_capability` üretir. Bozuk istek HTTP 400 döndürür. Yayında aynı denetimler yinelenir. Yeniden denemek için yayın gövdesiyle anahtarını birlikte saklayın.
+Yapı, sınır ve ifade kapsamı sorunları `invalid_request`, bulunamayan veya arşivlenmiş sürüm ya da izinsiz profil `not_found`, uyumsuz ayar ve araç koşulları `unsupported_capability` üretir. Bozuk istek HTTP 400 döndürür. Yayında aynı denetimler yinelenir. Yeniden denemek için yayın gövdesiyle anahtarını birlikte saklayın.
 
 Doğrulama, ajan başvurularını açtıktan sonra workflow tanımına 256 KiB sınırı uygular. Sohbetten çağrılan workflow nesne girdisi kabul etmelidir. Profil izni kaldırılırsa kuyruktaki ajan işleri ve yeni model çağrıları `unsupported_capability` hatasıyla durur.
 
@@ -65,7 +65,7 @@ const restoredQuote = workflowSelector(restored.version);
 
 İncelediğiniz son sürümün numarasını girin. Göndermeden önce isteği ve `Idempotency-Key` değerini saklayın. Daha sonra başka bir sürüm yayımlansa bile aynı istek ve anahtarla aynı sürümü ve yayın kaydını alırsınız. Anahtarı farklı bir katalog işleminde kullanırsanız `409 idempotency_conflict` döner.
 
-Yalnızca etkin iş akışlarının önceki sürümlerine dönebilirsiniz. Son sürüm değişmişse, kaynak zaten son sürümse veya özet uyuşmuyorsa `409 catalog_version_conflict`, kayıt arşivlenmişse `409 catalog_archived` döner. Kaynak sürüm bulunamazsa, kayıt başka bir uygulamaya ya da bir ajana aitse veya bir bağımlılık arşivlenmişse `404 not_found` alırsınız. Gateway sözleşmesi değişmişse `422 unsupported_capability` döner. Bağımlılığı düzeltin veya güncellenmiş bir tanım yayımlayın. Başarısız istek geçmişi değiştirmez.
+Yalnızca etkin iş akışlarının önceki sürümlerine dönebilirsiniz. Son sürüm değişmişse, kaynak zaten son sürümse veya özet uyuşmuyorsa `409 catalog_version_conflict`, kayıt arşivlenmişse `409 catalog_archived` döner. Kaynak sürüm bulunamazsa, kayıt başka bir uygulamaya ya da bir ajana aitse veya bir bağımlılık arşivlenmişse `404 not_found` alırsınız. Gateway kuralları artık araca izin vermiyorsa `403 authority_exceeded` döner. Bağımlılığı düzeltin veya güncellenmiş bir tanım yayımlayın. Başarısız istek geçmişi değiştirmez.
 
 Yönetim panelinde **Sürüm geçmişi** bölümünde önceki bir sürümü açıp **v… sürümüne dön** seçeneğini kullanın. Panel yalnızca sürüm numaralarını ve özeti gönderir. Büyük tam sayılar içeren tanımlar için paneli veya sayıları kayıpsız okuyan bir HTTP istemcisini kullanın. Yayın başarılı olsa bile TypeScript SDK’sı güvenli aralığı aşan tam sayıları içeren yanıtları reddeder.
 
@@ -104,9 +104,30 @@ Daha önce kabul edilen planlar artık reddedilebilir. Hiçbir adım başlamaz v
 
 ## Gateway araçları
 
-`gatewayTool('Lookup', input(), { id: 'lookup', outputSchema: {}, timeoutMs: 5000, maxOutputBytes: 4096 })` yalnızca kaynak ve araç adını içeren bir hedef kurar. Sunucu yayında ve anlık kabulde uygulamanın etkin gateway kaydından `inputSchema`, `effect` ve `schemaDigest` alanlarını tamamlar. Bu alanlardan birini gönderirseniz kayıtla eşleşmesi gerekir. Sürüm ve özeti tamamlanmış gövdeyi kapsar. Çalışma anında sözleşme değişmişse adım `tool_contract_changed` ile durur. Araç çağrısı için geçerli bir gateway yetkisi gerekir.
+Aracın özgün adını, kaynak kimliğini, etkisini ve tam girdi şemasını belirtin. Yardımcı işlev `source: 'gateway'` ekler. Doğrudan adım model veya sandbox kullanmaz.
 
-Geçerli bir gateway yetkisi gerekir. `gatewayOwnsWrites` açıkken kayıtlı gateway yazma yetkisini varsayılan olarak denetler. `approvals: "forward"` adımın onay istemesini sağlar. `"decline"` yazmayı engeller. Sonucu belirsiz bir yazma işlemi otomatik olarak yinelenmez.
+```ts
+const lookup = gatewayTool(
+  {
+    sourceId: 'records',
+    name: 'records.get',
+    effect: 'read',
+    inputSchema: { type: 'object', additionalProperties: false },
+  },
+  literal({}),
+  { id: 'lookup', outputSchema: {}, timeoutMs: 5000, maxOutputBytes: 4096 },
+);
+```
+
+Patina yayında kullanıcı araçlarını listelemeden kaydı, kuralları ve çağrı grafiğini denetler. Girdi şemasından `schemaDigest` hesaplar ve uyuşmayan özeti reddeder. Sabit gateway adımları ve yalnızca ad içeren hedefler artık desteklenmez.
+
+İstekte [kullanıcıya özel yetkiyi](/tr/docs/guides/gateway-catalogs), teklifin tamamına ait `toolGateway.catalogDigest` değerini ve uygulamanın üretip belirtece bağladığı `gatewayScopeId` UUID değerini gönderin. Kapsam kimliği isteğin en üst düzeyindedir. Aynı anahtarla yinelenen istek ilk kabulü kullanır. Kapsam veya özet değişirse yeni anahtar kullanın.
+
+Çalışmayacak dallar ve hata yakalayıcıları dahil her doğrudan hedef zorunludur. Eksik, izinsiz veya farklı kaynaktaki araç `403 authority_exceeded` döndürür. İzinli aracın etkisi veya şeması farklıysa `422 unsupported_capability` döner. Ayrı bir iş akışının hedefleri çağrı sırasında, çağıran beklemeye alınmadan önce denetlenir.
+
+`gateway: true` seçilen ajan adımı izinli araçlarla devam eder. Kabulde eksik olan adlar adımın `unavailableTools` alanında görünür. Sonraki değişiklikler bu listeyi etkilemez. Yeniden denemeler ve iç çağrılar ilk teklifi paylaşır ve yetkiyi genişletemez. Tanımı değişmiş doğrudan adım `tool_contract_changed` ile durur. Ajanlar değişmeyen araçları korur, yeni araç edinmez.
+
+`gatewayOwnsWrites` açıkken kayıtlı gateway yazma yetkisini varsayılan olarak denetler. `approvals: "forward"` adımın onay istemesini sağlar. `"decline"` yazmayı engeller. İletilen özel onayı isteyen run üzerinden okuyup yanıtlayın. Sonucu belirsiz bir yazma işlemi otomatik olarak yinelenmez.
 
 ### Run'ın gateway yetkisini yenileme
 

@@ -21997,7 +21997,6 @@
           "gateway_catalog_mismatch",
           "gateway_catalog_listing_failed",
           "gateway_catalog_limit_exceeded",
-          "gateway_catalog_unsupported",
           "gateway_tools_unavailable",
           "catalog_archived",
           "catalog_version_conflict",
@@ -22581,7 +22580,7 @@
       },
       "GatewayTarget": {
         "type": "object",
-        "required": ["source", "name"],
+        "required": ["source", "sourceId", "name", "effect", "inputSchema"],
         "properties": {
           "effect": {
             "$ref": "#/components/schemas/GatewayEffect"
@@ -22601,6 +22600,9 @@
           },
           "source": {
             "$ref": "#/components/schemas/GatewaySource"
+          },
+          "sourceId": {
+            "type": "string"
           }
         },
         "additionalProperties": false

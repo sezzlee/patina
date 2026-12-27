@@ -101,7 +101,6 @@ pub(crate) fn catalog_error(error: patina_tools::mcp::user_catalog::Refusal) -> 
         Refusal::Mismatch => ErrorCode::GatewayCatalogMismatch,
         Refusal::ListingFailed => ErrorCode::GatewayCatalogListingFailed,
         Refusal::LimitExceeded => ErrorCode::GatewayCatalogLimitExceeded,
-        Refusal::Unsupported => ErrorCode::GatewayCatalogUnsupported,
     };
     let status = match error {
         Refusal::ListingFailed => StatusCode::SERVICE_UNAVAILABLE,

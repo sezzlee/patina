@@ -40,6 +40,10 @@ impl Scenario {
         Self::with_parallelism(root, attempts, 1).await
     }
     async fn with_parallelism(root: Value, attempts: i32, parallel: i32) -> TestResult<Self> {
+        Self::start(root, attempts, parallel, false).await
+    }
+
+    async fn start(root: Value, attempts: i32, parallel: i32, grant: bool) -> TestResult<Self> {
         let (fixture, _) = setup().await?;
         let mut wire = submission(&fixture);
         wire["input"] = json!(["one", "two", "three"]);
@@ -54,11 +58,15 @@ impl Scenario {
             &mut wire["definition"]["definition"]["root"]
         };
         agent["agent"] = json!({"type":"inline","definition":{"formatVersion":1,"profile":{"id":fixture.profile.0,"revision":1}}});
-        query("UPDATE application SET tool_gateway_name = 'fixture', tool_gateway_url = 'http://10.42.0.9/mcp',
-                max_active_workflow_runs = 3, max_active_runs=$2, max_active_runs_per_tenant=$2 WHERE id = $1")
+        query("UPDATE application SET max_active_workflow_runs=3,max_active_runs=$2,max_active_runs_per_tenant=$2 WHERE id=$1")
             .bind(fixture.id.0).bind(parallel).execute(&fixture.pool).await?;
-        crate::gateway::discover(&fixture, &[]).await?;
-        wire["toolGateway"] = json!({"mode":"fenced-v1","token":"workflow-test-only-bearer","productFence":7,"grantGeneration":2});
+        let server;
+        if grant || agent["gateway"] == true {
+            server = super::super::workflow_gateway::Gateway::start().await?;
+            super::super::register_gateway(&fixture, &server.url).await?;
+            wire["gatewayScopeId"] = json!(uuid::Uuid::now_v7());
+            wire["toolGateway"] = json!({"mode":"fenced-v1","token":"workflow-test-only-bearer","productFence":7,"grantGeneration":2,"catalogDigest":server.digest});
+        }
         let request: SubmitWorkflowRequest = serde_json::from_value(wire)?;
         let id = accept(&fixture, &request).await?;
         Ok(Self {
@@ -393,7 +401,7 @@ async fn deadline_waits_for_claimed_child() -> TestResult {
 
 #[tokio::test]
 async fn rotation_drains_non_gateway_child_before_failure() -> TestResult {
-    let mut scenario = Scenario::new(agent()).await?;
+    let mut scenario = Scenario::start(agent(), 2, 1, true).await?;
     scenario.tick().await?;
     let run = scenario.claim().await?;
     let fixture = &scenario.fixture;
@@ -927,7 +935,7 @@ async fn cancellation_waits_for_the_run_and_preserves_attention() -> TestResult 
 
 #[tokio::test]
 async fn gateway_invalidation_fails_the_workflow_once() -> TestResult {
-    let mut scenario = Scenario::configured(agent(), 2).await?;
+    let mut scenario = Scenario::start(agent(), 2, 1, true).await?;
     for name in ["rotated", "rotated-again"] {
         query("UPDATE application SET tool_gateway_name = $2 WHERE id = $1")
             .bind(scenario.fixture.id.0)
@@ -1025,6 +1033,19 @@ async fn gateway_node_inherits_workflow_grant_and_authority() -> TestResult {
         ),
         (7, 2)
     );
+    assert!(matches!(
+        gateway.catalog.map(|k| k.scope),
+        Some(patina_tools::mcp::user_catalog::CatalogScope::Workflow(_))
+    ));
+    scenario.finish(&run, answer("{}".into())).await?;
+    scenario.tick().await?;
+    scenario.terminal(1).await?;
+    patina_store::ledger::drain(
+        &scenario.fixture.pool,
+        scenario.fixture.scope("tenant"),
+        scenario.id.0,
+    )
+    .await?;
     Ok(())
 }
 

@@ -1,3 +1,4 @@
+use patina_tools::mcp::user_catalog::CatalogScope;
 use std::num::TryFromIntError;
 
 use chrono::{DateTime, Utc};
@@ -12,7 +13,11 @@ use uuid::Uuid;
 
 use crate::{
     StoreError,
-    gateway::{catalog::discovery_required, permits_gateway, prepare_grant},
+    gateway::{
+        prepare_grant,
+        user_catalog::{self, Listed, Registration},
+    },
+    ledger::workflow::Resolution,
     sessions::{ActorScope, AdmissionLock, lock_application_for_admission},
 };
 
@@ -76,8 +81,9 @@ pub enum SubmitWorkflowOutcome {
     PlanLimitExceeded(patina_contracts::v1::PlanLimitExceeded),
     Invalid(InvalidWorkflow),
     GatewayUnavailable,
-    GatewayDiscoveryRequired,
-    UserCatalogUnsupported,
+    CatalogRequired(Box<user_catalog::Pending>),
+    CatalogRefused(patina_tools::mcp::user_catalog::Refusal),
+    ContractMismatch(String),
     BudgetUnavailable,
     PolicyRefused(crate::PolicyRefusal),
     LedgerUnavailable,
@@ -136,22 +142,6 @@ async fn replay(
     Ok(SubmitWorkflowOutcome::Replayed(workflow))
 }
 
-async fn needs_discovery(
-    tx: &mut PgConnection,
-    app: ApplicationId,
-    request: &SubmitWorkflowRequest,
-) -> Result<bool, WorkflowStoreError> {
-    let policy = request
-        .policy
-        .as_ref()
-        .map(serde_json::to_value)
-        .transpose()?;
-    let session = policy.as_ref().and_then(|p| p.pointer("/tools/gateway"));
-    Ok(request.tool_gateway.is_some()
-        && permits_gateway(None, None, session)
-        && discovery_required(tx, app).await?)
-}
-
 pub async fn submit_workflow(
     pool: &PgPool,
     scope: ActorScope<'_>,
@@ -159,15 +149,28 @@ pub async fn submit_workflow(
     request: &SubmitWorkflowRequest,
     now: DateTime<Utc>,
 ) -> Result<SubmitWorkflowOutcome, WorkflowStoreError> {
-    if let Err(error) = request.validate() {
-        return Ok(SubmitWorkflowOutcome::Invalid(error));
-    }
+    submit_listed(pool, scope, key, request, now, None).await
+}
+
+pub async fn submit_listed(
+    pool: &PgPool,
+    scope: ActorScope<'_>,
+    key: &str,
+    request: &SubmitWorkflowRequest,
+    now: DateTime<Utc>,
+    listed: Option<&Listed<'_>>,
+) -> Result<SubmitWorkflowOutcome, WorkflowStoreError> {
     if request
         .tool_gateway
         .as_ref()
-        .is_some_and(|grant| grant.catalog_digest().is_some())
+        .is_some_and(|g| g.catalog_digest().is_none())
     {
-        return Ok(SubmitWorkflowOutcome::UserCatalogUnsupported);
+        return Ok(SubmitWorkflowOutcome::CatalogRefused(
+            patina_tools::mcp::user_catalog::Refusal::MissingDigest,
+        ));
+    }
+    if let Err(error) = request.validate() {
+        return Ok(SubmitWorkflowOutcome::Invalid(error));
     }
     let digest = workflow_digest(request)?;
     let app = scope.application_id;
@@ -177,11 +180,6 @@ pub async fn submit_workflow(
         .map_err(WorkflowStoreError::Admission)?;
     if let Some(found) = submission(&mut tx, scope, key).await? {
         return replay(&mut tx, scope, found, &digest).await;
-    }
-    if request.tool_gateway.is_some()
-        && crate::gateway::user_catalog::per_user(&mut tx, app).await?
-    {
-        return Ok(SubmitWorkflowOutcome::UserCatalogUnsupported);
     }
     let gateway_owns_writes: bool =
         query_scalar("SELECT gateway_owns_writes FROM application WHERE id=$1")
@@ -213,15 +211,8 @@ pub async fn submit_workflow(
     }
     let resolved = match crate::catalog::resolve_workflow(&mut tx, app, &request.definition).await {
         Ok(r) => r,
-        // An undiscovered tool cannot be told apart from an unknown one yet.
-        Err(crate::catalog::CatalogError::Refused(crate::catalog::Refusal::NotFound))
-            if request
-                .definition
-                .inline()
-                .is_none_or(|body| body.root.uses_gateway())
-                && needs_discovery(&mut tx, app, request).await? =>
-        {
-            return Ok(SubmitWorkflowOutcome::GatewayDiscoveryRequired);
+        Err(crate::catalog::CatalogError::Refused(crate::catalog::Refusal::AuthorityExceeded)) => {
+            return Ok(SubmitWorkflowOutcome::AuthorityExceeded);
         }
         Err(crate::catalog::CatalogError::Refused(r)) => {
             return Ok(SubmitWorkflowOutcome::Catalog(r));
@@ -234,7 +225,7 @@ pub async fn submit_workflow(
             crate::catalog::Refusal::WorkersUpdating,
         ));
     }
-    let result = admit_resolved(&mut tx, scope, key, request, resolved, now).await?;
+    let result = admit_resolved(&mut tx, scope, key, request, resolved, now, listed).await?;
     if let SubmitWorkflowOutcome::Accepted(workflow) = &result {
         if nested
             && !matches!(
@@ -262,6 +253,7 @@ async fn admit_resolved(
     request: &SubmitWorkflowRequest,
     mut resolved: crate::catalog::Resolved<patina_contracts::v1::WorkflowDefinition>,
     now: DateTime<Utc>,
+    listed: Option<&Listed<'_>>,
 ) -> Result<SubmitWorkflowOutcome, WorkflowStoreError> {
     let app = scope.application_id;
     let deadline = request
@@ -310,17 +302,49 @@ async fn admit_resolved(
     // table requires a positive evaluator limit even when no step can run.
     limits.max_invocations = limits.max_invocations.max(1);
     stored["limits"] = serde_json::to_value(&limits)?;
+    let mut pending = None;
+    let mut offer = None;
     let grant = if let Some(grant) = &request.tool_gateway {
         let Some(prepared) = prepare_grant(tx, app, grant).await? else {
             return Ok(SubmitWorkflowOutcome::GatewayUnavailable);
         };
+        let id = request
+            .gateway_scope_id
+            .ok_or(WorkflowStoreError::InvalidState)?;
+        let current = match user_catalog::registration(
+            tx,
+            scope,
+            CatalogScope::Workflow(id),
+            &format!("{key}:{}", hex::encode(digest)),
+            prepared.registration,
+            grant.catalog_digest(),
+        )
+        .await?
+        {
+            Registration::Refused(error) => {
+                return Ok(SubmitWorkflowOutcome::CatalogRefused(error));
+            }
+            Registration::Static => return Ok(SubmitWorkflowOutcome::AuthorityExceeded),
+            Registration::Dynamic(p) => p,
+        };
+        if let Some(listed) = listed {
+            match listed
+                .matches(&current, grant)
+                .and_then(|()| listed.workflow())
+            {
+                Ok(verified) => offer = Some(verified),
+                Err(error) => return Ok(SubmitWorkflowOutcome::CatalogRefused(error)),
+            }
+        } else {
+            pending = Some(current);
+        }
         Some(prepared)
+    } else if listed.is_some() {
+        return Ok(SubmitWorkflowOutcome::AuthorityExceeded);
     } else {
         None
     };
-    if resolved.body.root.uses_gateway() && needs_discovery(tx, app, request).await? {
-        return Ok(SubmitWorkflowOutcome::GatewayDiscoveryRequired);
-    }
+    let agents;
     let root = {
         use crate::ledger::{self, Outcome};
         let binding = match ledger::workflow::resolve(
@@ -328,17 +352,26 @@ async fn admit_resolved(
             app.0,
             &mut resolved,
             stored.get("policy"),
-            grant.as_ref(),
+            offer.as_ref(),
         )
         .await
         {
-            Ok(Some(binding)) => binding,
-            Ok(None) => return Ok(SubmitWorkflowOutcome::AuthorityExceeded),
+            Ok(Resolution::Bound(binding, rights)) => {
+                agents = rights;
+                binding
+            }
+            Ok(Resolution::Mismatch(path)) => {
+                return Ok(SubmitWorkflowOutcome::ContractMismatch(path));
+            }
+            Ok(Resolution::Exceeded) => return Ok(SubmitWorkflowOutcome::AuthorityExceeded),
             Err(StoreError::Policy(_) | StoreError::InvalidPolicy) => {
                 return Ok(SubmitWorkflowOutcome::LedgerUnavailable);
             }
             Err(e) => return Err(e.into()),
         };
+        if let Some(pending) = pending {
+            return Ok(SubmitWorkflowOutcome::CatalogRequired(pending));
+        }
         match ledger::admit_workflow(
             tx,
             scope,
@@ -358,10 +391,20 @@ async fn admit_resolved(
             _ => return Ok(SubmitWorkflowOutcome::LedgerUnavailable),
         }
     };
+    if grant.is_some()
+        && !matches!(
+            crate::ledger::mark_workflow_user_catalog_root(tx, scope, root).await?,
+            crate::ledger::Outcome::Applied(())
+        )
+    {
+        return Ok(SubmitWorkflowOutcome::Catalog(
+            crate::catalog::Refusal::WorkersUpdating,
+        ));
+    }
     let inserted: Option<Uuid> = query_scalar(
         "INSERT INTO workflow (id,execution_node_id,application_id, tenant_id, actor_id, accepted_key, digest, request,
-            max_invocations, max_parallel, max_attempts, deadline_at, due_at, created_at, updated_at, rust_owned,snapshot_id,definition_identity,targets,execution_digest,execution_parent_run_id,experiment_variant_id,execution_policy_version)
-         VALUES ($18,$18,$1, $2, $3, $4, $5, $6, $7, $8, $9, least($10,(SELECT wall_deadline_at FROM execution_root WHERE application_id=$1 AND id=$18)), $11, $11, $11, true,$12,$13,$14,sha256('patina/workflow-execution/v1'::bytea || uuid_send($12) || $5::bytea),$15,$16,$17)
+            max_invocations, max_parallel, max_attempts, deadline_at, due_at, created_at, updated_at, rust_owned,snapshot_id,definition_identity,targets,execution_digest,execution_parent_run_id,experiment_variant_id,execution_policy_version,user_catalog_digest,user_catalog_agent_rights)
+         VALUES ($18,$18,$1, $2, $3, $4, $5, $6, $7, $8, $9, least($10,(SELECT wall_deadline_at FROM execution_root WHERE application_id=$1 AND id=$18)), $11, $11, $11, true,$12,$13,$14,sha256('patina/workflow-execution/v1'::bytea || uuid_send($12) || $5::bytea),$15,$16,$17,$19,$20)
          ON CONFLICT (application_id, tenant_id, actor_id, accepted_key) DO NOTHING RETURNING id",
     )
     .bind(app.0)
@@ -376,6 +419,7 @@ async fn admit_resolved(
     .bind(deadline)
     .bind(now).bind(resolved.id).bind(Json(&resolved.identity)).bind(resolved.targets)
     .bind(None::<Uuid>).bind(request.experiment_variant_id.as_deref()).bind(crate::execution::AUTHORITY).bind(root)
+    .bind(grant.as_ref().and_then(|g|g.catalog_digest.as_deref())).bind(grant.as_ref().map(|_|agents))
     .fetch_optional(&mut **tx)
     .await?;
     let Some(id) = inserted.map(WorkflowId) else {
@@ -400,6 +444,9 @@ async fn admit_resolved(
         .bind(grant.registration)
         .execute(&mut **tx)
         .await?;
+    }
+    if let Some(listed) = listed {
+        listed.pin_root(tx, root).await?;
     }
     let snapshot_digest =
         query_scalar("SELECT digest FROM execution_snapshot WHERE application_id=$1 AND id=$2")

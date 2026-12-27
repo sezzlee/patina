@@ -338,6 +338,7 @@ pub struct WorkflowToolNode {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GatewayTarget {
     pub source: GatewaySource,
+    pub source_id: String,
     pub name: String,
     #[serde(
         default,
@@ -346,20 +347,8 @@ pub struct GatewayTarget {
     )]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub schema_digest: Option<String>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "super::present"
-    )]
-    #[cfg_attr(feature = "openapi", schema(nullable = false))]
-    pub effect: Option<GatewayEffect>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "super::present"
-    )]
-    #[cfg_attr(feature = "openapi", schema(nullable = false))]
-    pub input_schema: Option<Map<String, Value>>,
+    pub effect: GatewayEffect,
+    pub input_schema: Map<String, Value>,
 }
 
 #[derive(Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]

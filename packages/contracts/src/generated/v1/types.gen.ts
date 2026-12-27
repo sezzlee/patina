@@ -276,7 +276,7 @@ export type DigestVersion = 'limit-aware-v1';
 
 export type Enforcement = 'provider_enforced' | 'worker_enforced_bounded' | 'unsupported';
 
-export type ErrorCode = 'gateway_catalog_disabled' | 'gateway_catalog_drain_required' | 'gateway_catalog_digest_missing' | 'gateway_catalog_digest_invalid' | 'gateway_catalog_mismatch' | 'gateway_catalog_listing_failed' | 'gateway_catalog_limit_exceeded' | 'gateway_catalog_unsupported' | 'gateway_tools_unavailable' | 'catalog_archived' | 'catalog_version_conflict' | 'invalid_request' | 'unauthenticated' | 'forbidden' | 'authority_exceeded' | 'call_cycle' | 'call_depth_exceeded' | 'allocation_exceeded' | 'plan_limit_exceeded' | 'execution_stopped' | 'not_found' | 'conflict' | 'owned_by_plugin' | 'cursor_expired' | 'idempotency_conflict' | 'session_busy' | 'unsupported_capability' | 'capacity_exceeded' | 'quota_exceeded' | 'application_budget_exhausted' | 'internal' | 'unavailable';
+export type ErrorCode = 'gateway_catalog_disabled' | 'gateway_catalog_drain_required' | 'gateway_catalog_digest_missing' | 'gateway_catalog_digest_invalid' | 'gateway_catalog_mismatch' | 'gateway_catalog_listing_failed' | 'gateway_catalog_limit_exceeded' | 'gateway_tools_unavailable' | 'catalog_archived' | 'catalog_version_conflict' | 'invalid_request' | 'unauthenticated' | 'forbidden' | 'authority_exceeded' | 'call_cycle' | 'call_depth_exceeded' | 'allocation_exceeded' | 'plan_limit_exceeded' | 'execution_stopped' | 'not_found' | 'conflict' | 'owned_by_plugin' | 'cursor_expired' | 'idempotency_conflict' | 'session_busy' | 'unsupported_capability' | 'capacity_exceeded' | 'quota_exceeded' | 'application_budget_exhausted' | 'internal' | 'unavailable';
 
 export type ErrorDetails = PlanLimitExceeded | {
     unavailableTools: Array<UnavailableTool>;
@@ -641,7 +641,7 @@ export type FailureReason = 'usd' | 'model_attempts' | 'model_turns' | 'wall' | 
 export type FencedGrant = {
     /**
      * Lowercase SHA-256 of the gateway-catalog-v1 projection. Required for per-user
-     * registrations, omitted for static gateways. Workflows reject this mode.
+     * registrations, omitted for static gateways.
      */
     catalogDigest?: string | undefined;
     grantGeneration: number;
@@ -712,13 +712,14 @@ export type GatewayGrantVersion = {
 export type GatewaySource = 'gateway';
 
 export type GatewayTarget = {
-    effect?: GatewayEffect | undefined;
-    inputSchema?: {
+    effect: GatewayEffect;
+    inputSchema: {
         [key: string]: unknown;
-    } | undefined;
+    };
     name: string;
     schemaDigest?: string | undefined;
     source: GatewaySource;
+    sourceId: string;
 };
 
 export type Image = InlineImage | UrlImage;
@@ -2347,6 +2348,7 @@ export type SubmitWorkflowRequest = {
      * Attribution only. Never selects execution behaviour.
      */
     experimentVariantId?: string | undefined;
+    gatewayScopeId?: string | undefined;
     input?: unknown | undefined;
     limits: WorkflowLimits;
     policy?: ExecutionPolicy | undefined;
@@ -2354,7 +2356,7 @@ export type SubmitWorkflowRequest = {
      * Optional narrowing of the shared workflow root on root-ledger-v2.
      */
     resourceLimits?: ResourceLimits | undefined;
-    toolGateway?: FencedGrant | undefined;
+    toolGateway?: WorkflowGatewayGrant | undefined;
 };
 
 export type SyncSkillRequest = {
@@ -2950,6 +2952,18 @@ export type WorkflowFailure = {
 
 export type WorkflowFailureCode = 'invocation_failed' | 'invalid_workflow_output' | 'invalid_tool_output' | 'tool_contract_changed' | 'call_depth_exceeded' | 'budget_exhausted' | 'limit_wait_expired' | 'tool_gateway_unavailable' | 'evaluation_error' | 'invocation_limit' | 'item_limit' | 'deadline_exceeded' | 'internal';
 
+export type WorkflowGatewayGrant = {
+    /**
+     * Lowercase SHA-256 of the gateway-catalog-v1 projection. Required for per-user
+     * registrations, omitted for static gateways.
+     */
+    catalogDigest: string;
+    grantGeneration: number;
+    mode: FencedMode;
+    productFence: number;
+    token: string;
+};
+
 export type WorkflowId = string;
 
 export type WorkflowInvocation = {
@@ -2966,6 +2980,10 @@ export type WorkflowInvocation = {
     runId: RunId | null;
     status: WorkflowInvocationStatus;
     target?: WorkflowTarget | null | undefined;
+    /**
+     * Named gateway tools unavailable to this agent at admission.
+     */
+    unavailableTools?: Array<UnavailableTool> | undefined;
     waitReason?: WaitReason | undefined;
     /**
      * Active workflow call for this wait generation.
@@ -3111,6 +3129,7 @@ export type WorkflowTarget = {
     kind: 'tool';
     name: string;
     schemaDigest: string;
+    sourceId: string;
 };
 
 export type WorkflowTemplatePart = string | WorkflowExpression;
@@ -6313,7 +6332,7 @@ export type SubmitWorkflowErrors = {
      */
     404: ErrorResponse;
     /**
-     * Idempotency key conflict.
+     * Idempotency key conflict or gateway catalog mismatch.
      */
     409: ErrorResponse;
     /**
@@ -6321,7 +6340,7 @@ export type SubmitWorkflowErrors = {
      */
     413: ErrorResponse;
     /**
-     * Plan limit exceeded, unsupported definition or no registered gateway. Per-user gateways return gateway_catalog_unsupported.
+     * Plan limit exceeded, unsupported definition or no registered gateway.
      */
     422: ErrorResponse;
     /**

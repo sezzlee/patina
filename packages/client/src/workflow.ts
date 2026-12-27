@@ -59,14 +59,14 @@ export function tool<T = unknown>(
   return { ...options, kind: 'tool' };
 }
 export function gatewayTool<T = unknown>(
-  name: string,
+  target: Omit<Fields<'tool'>['target'], 'source'>,
   args: Expr,
   options: Omit<Fields<'tool'>, 'target' | 'arguments'>,
 ): NodeOf<'tool'> & StepHandle<T> {
   return tool<T>({
     ...options,
     arguments: args,
-    target: { source: 'gateway', name },
+    target: { ...target, source: 'gateway' },
   });
 }
 export function value<T = unknown>(

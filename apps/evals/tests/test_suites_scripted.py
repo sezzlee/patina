@@ -159,7 +159,6 @@ def controls(case, output):
 def gateway(request):
     class Service:
         token = secrets.token_hex(32)
-        static_workflow = False
         catalog_writes = ()
 
         def __init__(self, mode):

@@ -75,6 +75,13 @@ pub struct SubmitWorkflowRequest {
     )]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub policy: Option<ExecutionPolicy>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub gateway_scope_id: Option<uuid::Uuid>,
     #[serde(default, deserialize_with = "present", skip_serializing)]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub tool_gateway: Option<FencedGrant>,
@@ -431,7 +438,7 @@ pub fn serialize_workflow_digest(
     let mut content = serde_json::to_value(request)?;
     content["toolGateway"] = request.tool_gateway.as_ref().map_or(Value::Null, |grant| {
         json!({
-            "productFence": grant.product_fence(), "grantGeneration": grant.grant_generation()
+            "catalogDigest": grant.catalog_digest(), "productFence": grant.product_fence(), "grantGeneration": grant.grant_generation()
         })
     });
     content.sort_all_objects();

@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use super::{GrantRow, LiveGateway, catalog, writes};
 use crate::execution::RunFence;
 use patina_contracts::{
-    ApplicationId, RunId,
+    RunId,
     v1::{
         FencedGrant, GatewayCatalogTool, GatewayEffect, UnavailableTool, UnavailableToolReason,
         gateway_catalog_digest,
@@ -11,7 +11,7 @@ use patina_contracts::{
 };
 use patina_runtime::authority::{Names, Permissions, Right};
 use patina_tools::mcp::user_catalog::{
-    CatalogCache, CatalogKey, CatalogScope, CatalogTools, Refusal, VerifiedCatalog,
+    CatalogCache, CatalogKey, CatalogScope, CatalogTools, Definition, Refusal, VerifiedCatalog,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -24,7 +24,7 @@ use crate::{StoreError, sessions::ActorScope};
 mod settings;
 pub use settings::*;
 
-#[derive(Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Deserialize, Serialize, PartialEq)]
 #[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub enum CatalogMatcher {
@@ -41,7 +41,7 @@ impl CatalogMatcher {
     }
 }
 
-#[derive(Default, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Default, Deserialize, Serialize, PartialEq)]
 #[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct CatalogRules {
@@ -54,7 +54,7 @@ pub struct CatalogRules {
 }
 
 impl CatalogRules {
-    fn parse(value: Value) -> Option<Self> {
+    pub(crate) fn parse(value: Value) -> Option<Self> {
         let rules: Self = serde_json::from_value(value).ok()?;
         if rules
             .deny
@@ -79,7 +79,7 @@ impl CatalogRules {
                 .is_none_or(|max| catalog.encoded().len() <= max)
     }
 
-    fn allows(&self, name: &str, write: bool) -> bool {
+    pub(crate) fn allows(&self, name: &str, write: bool) -> bool {
         let allow = if write { &self.write } else { &self.read };
         !self.deny.iter().any(|m| m.matches(name)) && allow.iter().any(|m| m.matches(name))
     }
@@ -166,30 +166,24 @@ impl Listed<'_> {
         requested: Names,
         allows_gateway: impl Fn(&str, &Value) -> bool,
     ) -> Vec<UnavailableTool> {
-        let mut missing: BTreeMap<_, _> = requested
-            .into_iter()
-            .map(|name| (name, UnavailableToolReason::NotOffered))
-            .collect();
-        let writes = permissions.gateway_write_right().is_some();
-        for tool in self.catalog.definitions() {
-            if self.pending.rules.allows(&tool.name, tool.write)
-                && allows_gateway(&tool.name, &self.pending.ceiling)
-                && (!tool.write || writes)
-            {
-                permissions.rights.insert(Right::UserGateway {
-                    registration: self.pending.key.registration,
-                    write: tool.write,
-                    definition: tool.digest.clone(),
-                });
-                missing.remove(&tool.name);
-            } else if let Some(reason) = missing.get_mut(&tool.name) {
-                *reason = UnavailableToolReason::NotPermitted;
-            }
-        }
-        missing
-            .into_iter()
-            .map(|(name, reason)| UnavailableTool { name, reason })
-            .collect()
+        grant_tools(
+            permissions,
+            requested,
+            self.pending.key.registration,
+            &self.pending.rules,
+            self.catalog.definitions(),
+            |name, _, _| allows_gateway(name, &self.pending.ceiling),
+        )
+    }
+
+    pub(crate) fn workflow(&self) -> Result<WorkflowOffer, Refusal> {
+        Ok(WorkflowOffer {
+            tools: self.tools()?,
+            definitions: self.catalog.definitions().to_vec(),
+            registration: self.pending.key.registration,
+            ceiling: self.pending.ceiling.clone(),
+            rules: self.pending.rules.clone(),
+        })
     }
 
     pub(crate) async fn pin_root(
@@ -244,18 +238,114 @@ pub async fn pinned(
     .await?)
 }
 
-pub(crate) async fn per_user(
-    conn: &mut PgConnection,
-    app: ApplicationId,
-) -> Result<bool, StoreError> {
-    Ok(query_scalar(
-        "SELECT user_catalog_rules IS NOT NULL FROM mcp_server_policy
-         WHERE application_id=$1 FOR SHARE",
-    )
-    .bind(app.0)
-    .fetch_optional(conn)
-    .await?
-    .unwrap_or(false))
+fn grant_tools(
+    permissions: &mut Permissions,
+    requested: Names,
+    registration: i64,
+    rules: &CatalogRules,
+    definitions: &[Definition],
+    allows_gateway: impl Fn(&str, &str, bool) -> bool,
+) -> Vec<UnavailableTool> {
+    let mut missing: BTreeMap<_, _> = requested
+        .into_iter()
+        .map(|name| (name, UnavailableToolReason::NotOffered))
+        .collect();
+    let writes = permissions.gateway_write_right().is_some();
+    for tool in definitions {
+        if rules.allows(&tool.name, tool.write)
+            && allows_gateway(&tool.name, &tool.digest, tool.write)
+            && (!tool.write || writes)
+        {
+            permissions.rights.insert(Right::UserGateway {
+                registration,
+                write: tool.write,
+                definition: tool.digest.clone(),
+            });
+            missing.remove(&tool.name);
+        } else if let Some(reason) = missing.get_mut(&tool.name) {
+            *reason = UnavailableToolReason::NotPermitted;
+        }
+    }
+    missing
+        .into_iter()
+        .map(|(name, reason)| UnavailableTool { name, reason })
+        .collect()
+}
+
+pub(crate) struct WorkflowOffer {
+    pub tools: CatalogTools,
+    pub registration: i64,
+    pub ceiling: Value,
+    pub rules: CatalogRules,
+    pub definitions: Vec<Definition>,
+}
+
+impl WorkflowOffer {
+    pub(crate) async fn inherited(
+        tx: &mut PgConnection,
+        run: RunFence,
+    ) -> Result<Option<Self>, StoreError> {
+        let Some((registration,text,digest,ceiling,rules)) = query_as::<_,(i64,String,String,Value,Value)>(
+            "SELECT c.registration_generation,c.catalog,c.digest,p.tool_ceiling,p.user_catalog_rules
+             FROM run_gateway_catalog_pin c JOIN mcp_server_policy p
+             ON (p.application_id,p.registration_generation)=(c.application_id,c.registration_generation)
+             WHERE (c.application_id,c.run_id)=($1,$2) AND p.enabled AND p.user_catalog_rules IS NOT NULL FOR SHARE OF p")
+            .bind(run.application_id.0).bind(run.run_id.0).fetch_optional(tx).await? else {return Ok(None)};
+        let Some(rules) = CatalogRules::parse(rules) else {
+            return Ok(None);
+        };
+        let Ok(tools) = CatalogTools::decode(&text, &digest) else {
+            return Ok(None);
+        };
+        if rules.max_tools.is_some_and(|n| tools.as_slice().len() > n)
+            || rules.max_bytes.is_some_and(|n| text.len() > n)
+        {
+            return Ok(None);
+        }
+        let mut definitions = Vec::new();
+        for tool in tools.as_slice() {
+            definitions.push(Definition {
+                name: tool.name.clone(),
+                write: tool.effect == GatewayEffect::Write,
+                digest: gateway_catalog_digest(std::slice::from_ref(tool))?,
+            });
+        }
+        Ok(Some(Self {
+            tools,
+            registration,
+            ceiling,
+            rules,
+            definitions,
+        }))
+    }
+
+    pub(crate) fn grant(
+        &self,
+        permissions: &mut Permissions,
+        requested: Names,
+        parent: Option<&Permissions>,
+        allows: impl Fn(&str, &Value) -> bool,
+    ) -> Vec<UnavailableTool> {
+        let write_right = permissions.gateway_write_right();
+        grant_tools(
+            permissions,
+            requested,
+            self.registration,
+            &self.rules,
+            &self.definitions,
+            |name, digest, write| {
+                allows(name, &self.ceiling)
+                    && parent.is_none_or(|p| {
+                        (!write || write_right.as_ref().is_some_and(|r| p.rights.contains(r)))
+                            && p.rights.contains(&Right::UserGateway {
+                                registration: self.registration,
+                                write,
+                                definition: digest.into(),
+                            })
+                    })
+            },
+        )
+    }
 }
 
 pub(crate) enum Registration {
@@ -478,6 +568,7 @@ pub(super) async fn allowed(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use patina_contracts::ApplicationId;
     use serde_json::json;
 
     #[test]

@@ -20,6 +20,19 @@ use crate::common::{Fixture, TestResult};
 #[path = "workflow_runs.rs"]
 mod runs;
 
+#[path = "../common/workflow_gateway.rs"]
+mod workflow_gateway;
+
+async fn register_gateway(f: &Fixture, url: &str) -> TestResult {
+    crate::ledger::nested_workflow::worker()
+        .heartbeat(&f.pool, 120_000)
+        .await?;
+    query("WITH app AS (UPDATE application SET tool_gateway_name='fixture',tool_gateway_url=$2 WHERE id=$1 RETURNING id,gateway_registration_generation)
+        INSERT INTO mcp_server_policy(application_id,registration_generation,user_catalog_rules)
+        SELECT id,gateway_registration_generation,'{}' FROM app").bind(f.id.0).bind(url).execute(&f.pool).await?;
+    Ok(())
+}
+
 fn submission(fixture: &Fixture) -> Value {
     json!({
         "definition":{"type":"inline","definition":{"formatVersion":1,"inputSchema":{},"outputSchema":{},"root":{"kind":"parallel","id":"review","branches":[
@@ -55,15 +68,26 @@ async fn accept_for(
     tenant: &str,
     key: &str,
 ) -> TestResult<WorkflowId> {
-    let Submit::Accepted(workflow) = submit_workflow(
-        &fixture.pool,
-        fixture.scope(tenant),
-        key,
-        request,
-        Utc::now(),
-    )
-    .await?
-    else {
+    let scope = fixture.scope(tenant);
+    let mut accepted = submit_workflow(&fixture.pool, scope, key, request, Utc::now()).await?;
+    if let Submit::CatalogRequired(pending) = accepted {
+        let listed = pending
+            .list(
+                &patina_tools::mcp::user_catalog::CatalogCache::default(),
+                request.tool_gateway.as_ref().ok_or("grant")?,
+            )
+            .await?;
+        accepted = patina_store::workflows::submit_listed(
+            &fixture.pool,
+            scope,
+            key,
+            request,
+            Utc::now(),
+            Some(&listed),
+        )
+        .await?;
+    }
+    let Submit::Accepted(workflow) = accepted else {
         return Err("expected workflow acceptance".into());
     };
     Ok(workflow.id)
@@ -159,10 +183,11 @@ async fn invalid_workflow_or_elapsed_deadline_does_not_consume_the_key() -> Test
 #[tokio::test]
 async fn workflow_grant_is_sealed_without_a_plaintext_copy() -> TestResult {
     let fixture = Fixture::new(1, None).await?;
+    let server = workflow_gateway::Gateway::start().await?;
     let token = "workflow-test-only-bearer";
     let mut wire = submission(&fixture);
-    wire["toolGateway"] =
-        json!({"mode":"fenced-v1","token":token,"productFence":7,"grantGeneration":2});
+    wire["gatewayScopeId"] = json!(uuid::Uuid::now_v7());
+    wire["toolGateway"] = json!({"catalogDigest":server.digest,"mode":"fenced-v1","token":token,"productFence":7,"grantGeneration":2});
     wire["definition"]["definition"]["root"]["branches"][0]["gateway"] = json!(true);
     let request = serde_json::from_value(wire)?;
     assert!(matches!(
@@ -176,9 +201,7 @@ async fn workflow_grant_is_sealed_without_a_plaintext_copy() -> TestResult {
         .await?,
         Submit::GatewayUnavailable
     ));
-    query("UPDATE application SET tool_gateway_name = 'fixture', tool_gateway_url = 'http://10.42.0.9/mcp' WHERE id = $1")
-        .bind(fixture.id.0).execute(&fixture.pool).await?;
-    crate::gateway::discover(&fixture, &[]).await?;
+    register_gateway(&fixture, &server.url).await?;
     let id = accept(&fixture, &request).await?;
     assert!(query_scalar::<_, bool>(
         "SELECT gateway_fenced_token LIKE 'v1.%'
@@ -189,6 +212,17 @@ async fn workflow_grant_is_sealed_without_a_plaintext_copy() -> TestResult {
                     AND strpos(to_jsonb(e)::text, $3) > 0)
          FROM workflow w WHERE application_id = $1 AND id = $2",
     ).bind(fixture.id.0).bind(id.0).bind(token).fetch_one(&fixture.pool).await?);
+    let scope = fixture.scope("tenant");
+    patina_store::workflows::cancel_workflow(&fixture.pool, scope, id).await?;
+    patina_store::workflows::advance_due_workflows(
+        &fixture.pool,
+        Some(fixture.id),
+        Utc::now(),
+        1,
+        std::time::Duration::ZERO,
+    )
+    .await?;
+    patina_store::ledger::drain(&fixture.pool, scope, id.0).await?;
     Ok(())
 }
 
@@ -197,11 +231,11 @@ async fn gateway_rotation_fails_only_workflows_with_a_stale_sealed_grant() -> Te
     let fixture = Fixture::new(1, None).await?;
     let pool = &fixture.pool;
     let scope = fixture.scope("tenant");
-    query("UPDATE application SET tool_gateway_name = 'fixture', tool_gateway_url = 'http://10.42.0.9/mcp' WHERE id = $1")
-        .bind(fixture.id.0).execute(pool).await?;
-    crate::gateway::discover(&fixture, &[]).await?;
+    let server = workflow_gateway::Gateway::start().await?;
+    register_gateway(&fixture, &server.url).await?;
     let mut wire = submission(&fixture);
-    wire["toolGateway"] = json!({"mode":"fenced-v1","token":"workflow-test-only-bearer","productFence":7,"grantGeneration":2});
+    wire["gatewayScopeId"] = json!(uuid::Uuid::now_v7());
+    wire["toolGateway"] = json!({"catalogDigest":server.digest,"mode":"fenced-v1","token":"workflow-test-only-bearer","productFence":7,"grantGeneration":2});
     wire["definition"]["definition"]["root"]["branches"][0]["gateway"] = json!(true);
     let id = accept(&fixture, &serde_json::from_value(wire)?).await?;
     let Submit::Accepted(plain) = submit_workflow(
@@ -273,6 +307,7 @@ async fn gateway_rotation_fails_only_workflows_with_a_stale_sealed_grant() -> Te
         .ok_or("missing plain workflow")?;
     assert!(matches!(unchanged.status, WorkflowStatus::Running {}));
     assert_eq!(unchanged.last_event_seq, plain.last_event_seq);
+    patina_store::ledger::drain(pool, scope, id.0).await?;
     Ok(())
 }
 

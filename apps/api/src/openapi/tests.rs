@@ -192,7 +192,20 @@ fn openapi_workflow_agent_accepts_its_tag_and_uses_wire_field_names()
     let schemas = &spec["components"]["schemas"];
     assert_eq!(
         schemas["SubmitWorkflowRequest"]["properties"]["toolGateway"]["$ref"],
-        "#/components/schemas/FencedGrant"
+        "#/components/schemas/WorkflowGatewayGrant"
+    );
+    for (name, required) in [("WorkflowGatewayGrant", true), ("FencedGrant", false)] {
+        assert_eq!(
+            schemas[name]["required"]
+                .as_array()
+                .expect("grant fields")
+                .contains(&json!("catalogDigest")),
+            required
+        );
+    }
+    assert_eq!(
+        schemas["SubmitWorkflowRequest"]["properties"]["gatewayScopeId"]["format"],
+        "uuid"
     );
     let nodes = schemas["WorkflowNode"]["oneOf"]
         .as_array()

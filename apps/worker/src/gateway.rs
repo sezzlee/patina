@@ -520,29 +520,19 @@ async fn close(session: Session) {
 }
 
 impl GatewayTools<'_> {
-    pub(crate) async fn direct_name(&self, contract: &Value) -> Result<Option<&str>, RunError> {
-        // Writes have their own approval and operation checks, including
-        // resuming a decision already bound to a specific invocation.
-        if contract["effect"] == "read" {
-            let eligible = catalog::eligible(self.pool, self.run, self.registration).await?;
-            if !contract["name"]
-                .as_str()
-                .is_some_and(|name| eligible.contains(name))
-            {
-                return Ok(None);
-            }
-        }
-        Ok(self.tools.iter().find_map(|(name, t)| {
+    pub(crate) fn direct_name(&self, contract: &Value) -> Option<&str> {
+        self.tools.iter().find_map(|(name, t)| {
             let effect = if t.effect == Effect::Write {
                 "write"
             } else {
                 "read"
             };
-            (contract["name"] == t.original_name
+            (contract["sourceId"] == t.user.as_ref()?.source
+                && contract["name"] == t.original_name
                 && contract["effect"] == effect
                 && contract["inputSchema"].as_object() == Some(&t.definition.input_schema))
             .then_some(name.as_str())
-        }))
+        })
     }
     fn permits(&self, name: &str) -> bool {
         self.tools.contains_key(name)
@@ -595,6 +585,15 @@ fn dispatch_failure(
     context: &DispatchContext<'_>,
     tool: &RemoteTool,
 ) -> DispatchOutcome {
+    if context.workflow_schema().is_some()
+        && !context.was_sent()
+        && matches!(
+            error,
+            GatewayError::Policy | GatewayError::Identity | GatewayError::CatalogChanged
+        )
+    {
+        return DispatchOutcome::Rejected;
+    }
     if tool.user.is_some() && !context.was_sent() && matches!(error, GatewayError::Policy) {
         return DispatchOutcome::RejectedWithMessage(crate::agent::UNAVAILABLE.into());
     }

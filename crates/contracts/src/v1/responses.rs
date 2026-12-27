@@ -21,8 +21,6 @@ pub enum ErrorCode {
     GatewayCatalogListingFailed,
     /// Discovery exceeded a page, tool, byte or time budget.
     GatewayCatalogLimitExceeded,
-    /// Workflows cannot use per-user gateway catalogs.
-    GatewayCatalogUnsupported,
     /// A named tool was unavailable and requireGatewayTools was true.
     GatewayToolsUnavailable,
     CatalogArchived,

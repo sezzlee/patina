@@ -33,7 +33,6 @@ const record = {
   description: "Read one record.",
   inputSchema: { type: "object", additionalProperties: false },
 };
-const staticWorkflow = !discovery && process.env.PATINA_STATIC_WORKFLOW === "1";
 const previous = { ...record, name: "records.previous", description: "Read the previous record." };
 const recent = { ...record, name: "records.recent", description: "Read the latest record." };
 const direct = discovery === "direct" || discovery === "changing";
@@ -207,9 +206,12 @@ let binding;
 function authorized(scope, registration, listing = false) {
   if (scope?.tenantId !== "synthetic" || scope.actorId !== "tester" ||
       typeof scope.applicationId !== "string" || !scope.applicationId ||
-      typeof scope.sessionId !== "string" || !scope.sessionId ||
       !Number.isSafeInteger(registration) || registration < 1) return false;
-  const current = { applicationId: scope.applicationId, sessionId: scope.sessionId, registration };
+  const keys = ["sessionId", "gatewayScopeId"].filter(key => Object.hasOwn(scope, key));
+  const [key] = keys;
+  if (keys.length !== 1 || typeof scope[key] !== "string" ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(scope[key])) return false;
+  const current = { applicationId: scope.applicationId, [key]: scope[key], registration };
   if (listing) binding ??= current;
   return isDeepStrictEqual(binding, current);
 }
@@ -222,13 +224,11 @@ async function call(params, signature, jws, raw) {
   if (!meta?.applicationId || !meta.runId || !meta.tenantId || !meta.actorId || !meta.operationId) {
     return { status: 403, reason: "metadata" };
   }
-  if (!staticWorkflow) {
-    const tool = catalog.find((entry) => entry.name === params.name);
-    if (!authorized(meta, meta.registrationGeneration) || !tool ||
-        meta.catalogDigest !== digest(catalog) || meta.definitionDigest !== digest([tool]) ||
-        !Object.entries(identity(tool)).every(([key, value]) => meta[key] === value)) return { status: 403 };
-    if (direct && !isDeepStrictEqual(params.arguments, {})) return { status: 400 };
-  }
+  const tool = catalog.find((entry) => entry.name === params.name);
+  if (!authorized(meta, meta.registrationGeneration) || !tool ||
+      meta.catalogDigest !== digest(catalog) || meta.definitionDigest !== digest([tool]) ||
+      !Object.entries(identity(tool)).every(([key, value]) => meta[key] === value)) return { status: 403 };
+  if (direct && !isDeepStrictEqual(params.arguments, {})) return { status: 400 };
   const grant = await liveGrant(meta);
   if (!grant.ok) return { status: 403, reason: grant.reason };
   if (discovery) {
@@ -311,7 +311,6 @@ const server = http.createServer(async (req, res) => {
     case "ping":
       return ok({});
     case "tools/list": {
-      if (staticWorkflow) return ok({ tools });
       const request = params?._meta?.["patina/gateway"];
       if (request?.format !== format || typeof request.confirmOnly !== "boolean" ||
           !authorized(request.scope, request.scope?.registration, !request.confirmOnly)) return reply(res, 403);
@@ -346,5 +345,5 @@ const server = http.createServer(async (req, res) => {
 
 server.listen(PORT, () => log({
   listening: server.address().port,
-  catalogDigest: staticWorkflow ? undefined : digest(catalog),
+  catalogDigest: digest(catalog),
 }));

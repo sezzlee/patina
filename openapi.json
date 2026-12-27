@@ -10550,7 +10550,7 @@
             }
           },
           "409": {
-            "description": "Idempotency key conflict.",
+            "description": "Idempotency key conflict or gateway catalog mismatch.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -10586,7 +10586,7 @@
             }
           },
           "422": {
-            "description": "Plan limit exceeded, unsupported definition or no registered gateway. Per-user gateways return gateway_catalog_unsupported.",
+            "description": "Plan limit exceeded, unsupported definition or no registered gateway.",
             "headers": {
               "X-Request-Id": {
                 "schema": {
@@ -12291,7 +12291,6 @@
           "gateway_catalog_mismatch",
           "gateway_catalog_listing_failed",
           "gateway_catalog_limit_exceeded",
-          "gateway_catalog_unsupported",
           "gateway_tools_unavailable",
           "catalog_archived",
           "catalog_version_conflict",
@@ -13621,7 +13620,7 @@
         "properties": {
           "catalogDigest": {
             "type": "string",
-            "description": "Lowercase SHA-256 of the gateway-catalog-v1 projection. Required for per-user\nregistrations, omitted for static gateways. Workflows reject this mode.",
+            "description": "Lowercase SHA-256 of the gateway-catalog-v1 projection. Required for per-user\nregistrations, omitted for static gateways.",
             "pattern": "^[a-f0-9]{64}$"
           },
           "grantGeneration": {
@@ -13826,7 +13825,7 @@
       },
       "GatewayTarget": {
         "type": "object",
-        "required": ["source", "name"],
+        "required": ["source", "sourceId", "name", "effect", "inputSchema"],
         "properties": {
           "effect": {
             "$ref": "#/components/schemas/GatewayEffect"
@@ -13846,6 +13845,9 @@
           },
           "source": {
             "$ref": "#/components/schemas/GatewaySource"
+          },
+          "sourceId": {
+            "type": "string"
           }
         },
         "additionalProperties": false
@@ -19114,6 +19116,10 @@
             "description": "Attribution only. Never selects execution behaviour.",
             "pattern": "^[a-z0-9._-]{1,64}$"
           },
+          "gatewayScopeId": {
+            "type": "string",
+            "format": "uuid"
+          },
           "input": {},
           "limits": {
             "$ref": "#/components/schemas/WorkflowLimits"
@@ -19126,7 +19132,7 @@
             "description": "Optional narrowing of the shared workflow root on root-ledger-v2."
           },
           "toolGateway": {
-            "$ref": "#/components/schemas/FencedGrant"
+            "$ref": "#/components/schemas/WorkflowGatewayGrant"
           }
         },
         "additionalProperties": false
@@ -21361,6 +21367,41 @@
           "internal"
         ]
       },
+      "WorkflowGatewayGrant": {
+        "type": "object",
+        "required": [
+          "mode",
+          "token",
+          "productFence",
+          "grantGeneration",
+          "catalogDigest"
+        ],
+        "properties": {
+          "catalogDigest": {
+            "type": "string",
+            "description": "Lowercase SHA-256 of the gateway-catalog-v1 projection. Required for per-user\nregistrations, omitted for static gateways.",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "grantGeneration": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1
+          },
+          "mode": {
+            "$ref": "#/components/schemas/FencedMode"
+          },
+          "productFence": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 1
+          },
+          "token": {
+            "type": "string",
+            "pattern": "^[!-~]{16,512}$"
+          }
+        },
+        "additionalProperties": false
+      },
       "WorkflowId": {
         "type": "string",
         "format": "uuid"
@@ -21451,6 +21492,13 @@
                 "type": "null"
               }
             ]
+          },
+          "unavailableTools": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UnavailableTool"
+            },
+            "description": "Named gateway tools unavailable to this agent at admission."
           },
           "waitReason": {
             "$ref": "#/components/schemas/WaitReason"
@@ -21990,6 +22038,7 @@
           {
             "type": "object",
             "required": [
+              "sourceId",
               "name",
               "effect",
               "schemaDigest",
@@ -22012,6 +22061,9 @@
                 "type": "string"
               },
               "schemaDigest": {
+                "type": "string"
+              },
+              "sourceId": {
                 "type": "string"
               }
             }

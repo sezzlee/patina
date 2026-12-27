@@ -50,6 +50,7 @@ pub enum Refusal {
     ApprovalConflict,
     IdempotencyConflict,
     Forbidden,
+    AuthorityExceeded,
 }
 
 #[derive(Debug, thiserror::Error)]

@@ -38,31 +38,17 @@ fn resolved_model(target: &Target) -> Option<Authority> {
 }
 
 #[derive(sqlx::FromRow)]
-struct Tool {
-    name: String,
-    writes: bool,
+struct Registration {
     ceiling: Value,
     approvals: bool,
     gateway_owns_writes: bool,
-    registration: i64,
-    schema: Value,
-    definition: String,
-}
-
-impl Tool {
-    fn right(&self) -> Right {
-        Right::Gateway {
-            registration: self.registration,
-            tool: self.name.clone(),
-            write: self.writes,
-            definition: self.definition.clone(),
-        }
-    }
+    generation: i64,
+    rules: Value,
 }
 
 struct Graph<'a> {
     profiles: &'a Profiles,
-    tools: &'a [Tool],
+    registration: Option<&'a Registration>,
     steps: &'a Value,
     policy: Option<&'a Value>,
     pinned: bool,
@@ -80,11 +66,6 @@ impl Graph<'_> {
             }
             if !self.pinned && target.gateway_owns_writes {
                 candidate.permissions.rights.insert(Right::GatewayWrites);
-            }
-            for tool in self.tools {
-                if target.allows_gateway(&tool.name, &tool.ceiling) {
-                    candidate.permissions.rights.insert(tool.right());
-                }
             }
         }
         let Some(parent) = parent else {
@@ -104,25 +85,38 @@ impl Graph<'_> {
             .ok()
     }
 
-    fn allows_tool(&self, caller: Option<&Authority>, tool: &Tool) -> bool {
-        if !crate::gateway::policy_allows(Some(&tool.ceiling), &tool.name)
-            || (tool.writes && !tool.approvals && !tool.gateway_owns_writes)
+    fn allows_tool(
+        &self,
+        caller: Option<&Authority>,
+        agents: &[&Value],
+        name: &str,
+        write: bool,
+        generation: &Value,
+    ) -> bool {
+        let Some(reg) = self.registration else {
+            return false;
+        };
+        if generation != reg.generation
+            || !crate::gateway::policy_allows(Some(&reg.ceiling), name)
+            || !crate::gateway::user_catalog::CatalogRules::parse(reg.rules.clone())
+                .is_some_and(|rules| rules.allows(name, write))
+            || agents.iter().any(|a| {
+                !for_agent(self.profiles, a, self.policy.cloned())
+                    .is_some_and(|t| t.allows_gateway(name, &reg.ceiling))
+            })
         {
             return false;
         }
         if let Some(a) = caller {
-            return a.permissions.rights.contains(&tool.right())
-                && (!tool.writes || a.permissions.gateway_write_right().is_some());
+            return !write || a.permissions.gateway_write_right().is_some();
         }
         if !self.pinned {
-            return true;
+            return !write || reg.approvals || reg.gateway_owns_writes;
         }
-        crate::gateway::policy_allows(
-            self.policy.and_then(|p| p.pointer("/tools/gateway")),
-            &tool.name,
-        ) && (!tool.writes
-            || super::gateway_write_right(self.policy, tool.approvals, tool.gateway_owns_writes)
-                .is_some())
+        crate::gateway::policy_allows(self.policy.and_then(|p| p.pointer("/tools/gateway")), name)
+            && (!write
+                || super::gateway_write_right(self.policy, reg.approvals, reg.gateway_owns_writes)
+                    .is_some())
     }
 
     fn workflows(
@@ -130,6 +124,7 @@ impl Graph<'_> {
         caller: Option<&Authority>,
         plans: &Value,
         gateway_available: bool,
+        agents: &[&Value],
     ) -> Result<(), String> {
         let plans = plans.as_array().ok_or("missing workflow pins")?;
         for plan in plans {
@@ -145,20 +140,22 @@ impl Graph<'_> {
             }
             let mut body: WorkflowDefinition = serde_json::from_value(plan["body"].clone())
                 .map_err(|_| "invalid workflow body")?;
+            if body.root.uses_gateway() && self.registration.is_none() {
+                return Err(format!("workflow {digest} needs a per-user gateway"));
+            }
             if !gateway_available && body.root.uses_gateway() {
                 return Err(format!("workflow {digest} needs a grant from its caller"));
             }
             for (_, leaf) in catalog::leaves(&mut body.root, "") {
                 match leaf {
                     Leaf::Tool(node, step, _) => {
-                        let write = step.effect == Some(GatewayEffect::Write);
-                        let allowed = self.tools.iter().any(|tool| {
-                            tool.name == step.name
-                                && tool.writes == write
-                                && tool.schema.as_object() == step.input_schema.as_ref()
-                                && plan["targets"][node]["generation"] == tool.registration
-                                && self.allows_tool(caller, tool)
-                        });
+                        let allowed = self.allows_tool(
+                            caller,
+                            agents,
+                            &step.name,
+                            step.effect == GatewayEffect::Write,
+                            &plan["targets"][node]["generation"],
+                        );
                         if !allowed {
                             return Err(format!("gateway step {node} is unavailable"));
                         }
@@ -190,8 +187,15 @@ impl Graph<'_> {
                             .as_array()
                             .is_some_and(|v| !v.is_empty())
                         {
-                            self.workflows(Some(&child), &self.steps[digest][node], gateway)
-                                .map_err(|reason| format!("step {node} -> {reason}"))?;
+                            let mut ancestors = agents.to_vec();
+                            ancestors.push(&agent);
+                            self.workflows(
+                                Some(&child),
+                                &self.steps[digest][node],
+                                gateway,
+                                &ancestors,
+                            )
+                            .map_err(|reason| format!("step {node} -> {reason}"))?;
                         }
                     }
                     Leaf::Agent(..) => return Err("unresolved agent".into()),
@@ -283,7 +287,7 @@ async fn team_targets(
                     steps: &x["stepWorkflows"],
                     ..*graph
                 })
-                .workflows(Some(&member), &x["targets"], false)
+                .workflows(Some(&member), &x["targets"], false, &[])
             {
                 problems.push(format!(
                     "Team {name} has a disallowed workflow target ({reason})"
@@ -300,17 +304,16 @@ pub(crate) async fn targets(
     problems: &mut Vec<String>,
 ) -> Result<(), StoreError> {
     let profiles = granted_profiles(conn, app, problems).await?;
-    let tools: Vec<Tool> = query_as(
-        "SELECT t.original_name AS name,coalesce(t.effect_override,CASE WHEN t.definition->'readOnly'='true' THEN 'read' ELSE 'write' END)='write' AS writes,
-           s.tool_ceiling AS ceiling,a.allow_approval_forwarding AS approvals,(a.tool_gateway_url IS NOT NULL AND coalesce((to_jsonb(a)->>'gateway_owns_writes')::boolean,false)) AS gateway_owns_writes,s.registration_generation AS registration,
-           coalesce(t.definition->'inputSchema','null'::jsonb) AS schema,encode(sha256(convert_to(t.definition::text,'UTF8')),'hex') AS definition
-         FROM mcp_tool_policy t JOIN mcp_server_policy s USING(application_id)
-         JOIN application a ON a.id=t.application_id AND a.gateway_registration_generation=s.registration_generation
-         WHERE t.application_id=$1 AND s.enabled AND t.enabled AND t.present")
-        .bind(app.0).fetch_all(&mut *conn).await?;
+    let registration: Option<Registration> = query_as(
+        "SELECT s.tool_ceiling AS ceiling,a.allow_approval_forwarding AS approvals,
+           coalesce((to_jsonb(a)->>'gateway_owns_writes')::boolean,false) AS gateway_owns_writes,
+           s.registration_generation AS generation,to_jsonb(s)->'user_catalog_rules' AS rules
+         FROM mcp_server_policy s JOIN application a ON a.id=s.application_id AND a.gateway_registration_generation=s.registration_generation
+         WHERE s.application_id=$1 AND s.enabled AND a.tool_gateway_url IS NOT NULL AND to_jsonb(s)->>'user_catalog_rules' IS NOT NULL")
+        .bind(app.0).fetch_optional(&mut *conn).await?;
     let graph = Graph {
         profiles: &profiles,
-        tools: &tools,
+        registration: registration.as_ref(),
         steps: &Value::Null,
         policy: None,
         pinned: true,
@@ -339,7 +342,7 @@ pub(crate) async fn targets(
         let result = graph
             .agent(None, &agent, true)
             .ok_or_else(|| "unavailable caller".to_owned())
-            .and_then(|a| graph.workflows(Some(&a), &x["targets"], true));
+            .and_then(|a| graph.workflows(Some(&a), &x["targets"], true, &[&agent]));
         if let Err(reason) = result {
             problems.push(format!(
                 "Session {id} has a disallowed workflow target ({reason})"
@@ -363,7 +366,7 @@ pub(crate) async fn targets(
             policy: policy.as_ref(),
             ..graph
         };
-        if let Err(reason) = graph.workflows(None, &plans, true) {
+        if let Err(reason) = graph.workflows(None, &plans, true, &[]) {
             problems.push(format!("Workflow {id} has a disallowed target ({reason})"));
         }
     }
@@ -400,12 +403,14 @@ async fn catalog_targets(
                     ..*graph
                 };
                 if kind == "workflow" {
-                    graph.workflows(None, &plan["targets"], true)
+                    graph.workflows(None, &plan["targets"], true, &[])
                 } else {
                     graph
                         .agent(None, &plan["caller"], true)
                         .ok_or_else(|| "unavailable caller".to_owned())
-                        .and_then(|a| graph.workflows(Some(&a), &plan["targets"], true))
+                        .and_then(|a| {
+                            graph.workflows(Some(&a), &plan["targets"], true, &[&plan["caller"]])
+                        })
                 }
             }
             Err(CatalogError::Refused(_) | CatalogError::Store(StoreError::Policy(_))) => {

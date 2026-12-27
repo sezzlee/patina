@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   zAgentSelector,
   zWorkflowSelector,
+  zWorkflowGatewayGrant,
   zWorkflowNode,
   zWorkflowTemplatePart,
   zWorkflowExpression,
@@ -30,10 +31,40 @@ const options = {
   timeoutMs: 5000,
   maxOutputBytes: 4096,
 };
+const contract = {
+  sourceId: 'records',
+  name: 'Lookup',
+  effect: 'read',
+  inputSchema: { type: 'object' },
+} as const;
 const echo = { kind: 'value', id: 'echo', value: one };
 const child = b.value('echo', b.literal(1));
 
 describe('workflow builders', () => {
+  it('requires a complete workflow target and a digest on the grant', () => {
+    const grant = {
+      mode: 'fenced-v1',
+      productFence: 1,
+      grantGeneration: 1,
+      token: 'fixture-token-1234',
+    };
+    expect(zWorkflowGatewayGrant.safeParse(grant).success).toBe(false);
+    expect(
+      zWorkflowGatewayGrant.safeParse({
+        ...grant,
+        catalogDigest: 'a'.repeat(64),
+      }).success,
+    ).toBe(true);
+    const step = b.gatewayTool(contract, b.input(), options);
+    for (const field of ['sourceId', 'name', 'effect', 'inputSchema']) {
+      expect(
+        zWorkflowNode.safeParse({
+          ...step,
+          target: { ...step.target, [field]: undefined },
+        }).success,
+      ).toBe(false);
+    }
+  });
   const expressions: [WorkflowExpression, unknown][] = [
     [b.literal(1), one],
     [b.input('values', 0), { kind: 'input', path: ['values', 0] }],
@@ -68,7 +99,7 @@ describe('workflow builders', () => {
 
   it('checks paths against the declared result and serializes plain steps', () => {
     const lookup = b.gatewayTool<{ rows?: { score: number }[] }>(
-      'Lookup',
+      contract,
       b.input(),
       {
         ...options,
@@ -124,7 +155,7 @@ describe('workflow builders', () => {
     expect(actual).toStrictEqual(expected);
     expect(zWorkflowExpression.parse(actual)).toStrictEqual(expected);
   });
-  const target = { source: 'gateway', name: 'Lookup' } satisfies ToolTarget;
+  const target = { source: 'gateway', ...contract } satisfies ToolTarget;
   type ToolTarget = Extract<WorkflowNode, { kind: 'tool' }>['target'];
   const nodes: [WorkflowNode, unknown][] = [
     [child, echo],
@@ -186,7 +217,7 @@ describe('workflow builders', () => {
       },
     ],
     [
-      b.gatewayTool('Lookup', b.input(), options),
+      b.gatewayTool(contract, b.input(), options),
       {
         kind: 'tool',
         ...options,
@@ -228,7 +259,7 @@ describe('workflow builders', () => {
     const body = b.workflow({
       inputSchema: {},
       outputSchema: {},
-      root: b.gatewayTool('Lookup', b.input(), options),
+      root: b.gatewayTool(contract, b.input(), options),
     });
     const expected = {
       kind: 'workflow',
@@ -254,8 +285,6 @@ describe('workflow builders', () => {
           ...expected.definition.root,
           target: {
             ...target,
-            inputSchema: {},
-            effect: 'read',
             schemaDigest: 'sha256:fixture',
           },
         },

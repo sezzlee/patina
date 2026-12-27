@@ -286,20 +286,21 @@ impl Item<'_> {
                 candidate.choice = Choice::Profile;
             }
         }
+        let mut missing = Vec::new();
         let grant = if let Some(id) = workflow.filter(|_| r.input["gateway"] == true) {
             let Some(grant) =
                 crate::gateway::workflow_grant(tx, scope.application_id, WorkflowId(id)).await?
             else {
                 return Ok(Outcome::AuthorityExceeded);
             };
-            target
-                .gateway(
-                    tx,
-                    scope.application_id.0,
-                    &grant,
-                    &mut candidate.permissions,
-                )
-                .await?;
+            let Some(node) = r.input["nodeId"].as_str() else {
+                return Ok(Outcome::InvalidLimits);
+            };
+            let Some(sqlx::types::Json(pin)) = query_scalar::<_,Option<sqlx::types::Json<crate::ledger::workflow::AgentGrant>>>(
+                "SELECT user_catalog_agent_rights->$3::text FROM workflow WHERE (application_id,id)=($1,$2)")
+                .bind(scope.application_id.0).bind(id).bind(node).fetch_one(&mut **tx).await? else {return Ok(Outcome::AuthorityExceeded)};
+            candidate.permissions.rights.extend(pin.rights);
+            missing = pin.missing;
             Some(grant)
         } else {
             None
@@ -463,8 +464,15 @@ impl Item<'_> {
                 ..RunOptions::default()
             },
         };
-        self.queue(tx, &admission, &child, &local, attempt, grant.as_ref())
-            .await
+        self.queue(
+            tx,
+            &admission,
+            &child,
+            &local,
+            attempt,
+            grant.as_ref().map(|g| (g, missing.as_slice())),
+        )
+        .await
     }
 
     pub(super) async fn queue(
@@ -474,7 +482,7 @@ impl Item<'_> {
         child: &patina_runtime::authority::Authority,
         limits: &NodeLimits,
         attempt: Option<&Attempt>,
-        grant: Option<&PreparedGrant>,
+        grant: Option<(&PreparedGrant, &[patina_contracts::v1::UnavailableTool])>,
     ) -> ResultOf<Uuid> {
         let workflow_path: Vec<_> = if attempt.is_some() {
             self.batch.guard.path.iter().map(|n| n.id).collect()
@@ -498,11 +506,11 @@ impl Item<'_> {
             crate::runs::insert_run(
                 tx,
                 admission,
-                grant,
+                grant.map(|(g, _)| g),
                 attempt.map(|_| WorkflowId(parent)),
                 id,
                 attempt.is_none().then_some(parent),
-                &[],
+                grant.map_or(&[], |(_, missing)| missing),
             )
             .await?;
         }

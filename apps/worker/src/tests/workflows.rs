@@ -13,6 +13,24 @@ use patina_store::workflows::{
 
 use super::{tool_calls::ProviderScript, *};
 
+fn policy() -> Value {
+    json!({"version":1,"tools":{"native":"none","gateway":{"mode":"all"}},"approvals":"forward","gatewayApprovalKind":"gateway_tool"})
+}
+
+async fn configure(f: &Fixture, url: &str) -> TestResult<Value> {
+    f.registration(true).await?;
+    query("WITH app AS (UPDATE application SET tool_gateway_name='fixture',tool_gateway_url=$2,allow_approval_forwarding=true WHERE id=$1 RETURNING id,gateway_registration_generation)
+        INSERT INTO mcp_server_policy(application_id,registration_generation,user_catalog_rules)
+        SELECT id,gateway_registration_generation,$3 FROM app")
+        .bind(f.app.0).bind(url).bind(json!({"read":[{"exact":"Read-Record"}],"write":[{"exact":"Write-Record"}]})).execute(&f.pool).await?;
+    query("UPDATE profile_revision SET settings=settings||$2 WHERE profile_id=$1")
+        .bind(&f.profile.0)
+        .bind(json!({"toolPolicy":{"gateway":{"mode":"all"}}}))
+        .execute(&f.pool)
+        .await?;
+    Ok(policy())
+}
+
 pub(crate) async fn submit(fixture: &Fixture, mut request: Value) -> TestResult<WorkflowId> {
     let now = Utc::now();
     request["limits"] = json!({"maxInvocations":3,"maxAttempts":2,"maxParallel":3});
@@ -20,10 +38,31 @@ pub(crate) async fn submit(fixture: &Fixture, mut request: Value) -> TestResult<
         request["deadlineAt"] =
             json!((now + TimeDelta::hours(1)).to_rfc3339_opts(SecondsFormat::Millis, true));
     }
-    let request = serde_json::from_value(request)?;
-    let SubmitWorkflowOutcome::Accepted(workflow) =
-        submit_workflow(&fixture.pool, fixture.scope(), "documents", &request, now).await?
-    else {
+    if request.get("toolGateway").is_some() {
+        request["gatewayScopeId"] = json!(Uuid::now_v7());
+        request["toolGateway"]["catalogDigest"] = json!(tool_calls::workflow_offer(false)?.0);
+    }
+    let request: patina_contracts::v1::SubmitWorkflowRequest = serde_json::from_value(request)?;
+    let mut outcome =
+        submit_workflow(&fixture.pool, fixture.scope(), "documents", &request, now).await?;
+    if let SubmitWorkflowOutcome::CatalogRequired(pending) = outcome {
+        let listed = pending
+            .list(
+                &patina_tools::mcp::user_catalog::CatalogCache::default(),
+                request.tool_gateway.as_ref().ok_or("grant")?,
+            )
+            .await?;
+        outcome = patina_store::workflows::submit_listed(
+            &fixture.pool,
+            fixture.scope(),
+            "documents",
+            &request,
+            Utc::now(),
+            Some(&listed),
+        )
+        .await?;
+    }
+    let SubmitWorkflowOutcome::Accepted(workflow) = outcome else {
         return Err("workflow not accepted".into());
     };
     Ok(workflow.id)
@@ -125,12 +164,12 @@ async fn gateway_workflow(
 ) -> TestResult<(WorkflowId, ClaimedRun)> {
     let calls = Arc::new(AtomicUsize::new(0));
     let server = tool_calls::echoing_gateway(Arc::clone(&calls)).await?;
-    let policy = tool_calls::configure_gateway(fixture, &format!("{}/mcp", server.base)).await?;
+    let policy = configure(fixture, &format!("{}/mcp", server.base)).await?;
     let id = submit(fixture, json!({
         "policy":policy,
         "toolGateway":{"mode":"fenced-v1","token":tool_calls::ECHO_TOKEN,"productFence":1,"grantGeneration":1},
         "definition":{"type":"inline","definition":{"formatVersion":1,"inputSchema":{},"outputSchema":{},"root":{"kind":"agent","id":"record","gateway":true,
-            "agent":{"type":"inline","definition":{"formatVersion":1,"profile":{"id":fixture.profile.0,"revision":1}}},"prompt":["Process the record"]}}}
+            "agent":{"type":"inline","definition":{"formatVersion":1,"profile":{"id":fixture.profile.0,"revision":1},"tools":{"gateway":[if effect==Effect::Write {"Write-Record"} else {"Read-Record"}]}}},"prompt":["Process the record"]}}}
     })).await?;
     assert_eq!(tick(fixture, 1).await?, 1);
     let claim = fixture.claim().await?;
@@ -199,15 +238,13 @@ async fn workflow_retries_a_failed_run_whose_write_was_declined() -> TestResult 
     let fixture = Fixture::new(None).await?;
     let calls = Arc::new(AtomicUsize::new(0));
     let server = tool_calls::echoing_gateway(Arc::clone(&calls)).await?;
-    let policy = tool_calls::configure_gateway(&fixture, &format!("{}/mcp", server.base)).await?;
-    // Discovery during the first attempt returns just this write.
-    // Pin that same catalog at admission so the retry still has its grant.
-    query("UPDATE mcp_tool_policy SET present=false WHERE application_id=$1 AND original_name='Read-Record'").bind(fixture.app.0).execute(&fixture.pool).await?;
+    let policy = configure(&fixture, &format!("{}/mcp", server.base)).await?;
+    let effect = Effect::Write;
     let id = submit(&fixture, json!({
         "policy":policy,
         "toolGateway":{"mode":"fenced-v1","token":tool_calls::ECHO_TOKEN,"productFence":1,"grantGeneration":1},
         "definition":{"type":"inline","definition":{"formatVersion":1,"inputSchema":{},"outputSchema":{},"root":{"kind":"agent","id":"record","gateway":true,
-            "agent":{"type":"inline","definition":{"formatVersion":1,"profile":{"id":fixture.profile.0,"revision":1}}},"prompt":["Process the record"]}}}
+            "agent":{"type":"inline","definition":{"formatVersion":1,"profile":{"id":fixture.profile.0,"revision":1},"tools":{"gateway":[if effect==Effect::Write {"Write-Record"} else {"Read-Record"}]}}},"prompt":["Process the record"]}}}
     })).await?;
     assert_eq!(tick(&fixture, 1).await?, 1);
     let claim = fixture.claim().await?;
@@ -248,6 +285,40 @@ async fn direct_step_executes_gateway_read_without_a_model() -> TestResult {
 }
 
 #[tokio::test]
+async fn direct_write_requires_permission_and_gateway_owned_dispatches_once() -> TestResult {
+    let (f, calls, _server, definition) = direct_fixture(Effect::Write, "saved").await?;
+    query("UPDATE application SET gateway_owns_writes=true WHERE id=$1")
+        .bind(f.app.0)
+        .execute(&f.pool)
+        .await?;
+    let mut body = json!({"definition":definition,"deadlineAt":(Utc::now()+TimeDelta::minutes(5)).to_rfc3339_opts(SecondsFormat::Millis,true),
+        "limits":{"maxInvocations":1,"maxParallel":1},"gatewayScopeId":Uuid::now_v7(),
+        "policy":{"version":1,"tools":{"gateway":{"mode":"all"}},"approvals":"decline"},
+        "toolGateway":{"mode":"fenced-v1","token":tool_calls::ECHO_TOKEN,"productFence":1,"grantGeneration":1,"catalogDigest":tool_calls::workflow_offer(false)?.0}});
+    let declined = serde_json::from_value(body.clone())?;
+    assert!(matches!(
+        submit_workflow(&f.pool, f.scope(), "documents", &declined, Utc::now()).await?,
+        SubmitWorkflowOutcome::AuthorityExceeded
+    ));
+    body["policy"]["approvals"] = json!("gateway");
+    let id = submit(&f, body).await?;
+    tick(&f, 1).await?;
+    let claim = f.claim().await?;
+    dispatch_direct(&f, &claim).await?;
+    tick(&f, 2).await?;
+    assert!(matches!(
+        get_workflow(&f.pool, f.scope(), id)
+            .await?
+            .ok_or("workflow")?
+            .status,
+        WorkflowStatus::Succeeded { .. }
+    ));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(query_scalar::<_,bool>("SELECT gateway_owned AND input_id IS NULL AND state='succeeded' FROM gateway_operation WHERE (application_id,run_id)=($1,$2)").bind(f.app.0).bind(claim.fence.run_id.0).fetch_one(&f.pool).await?);
+    Ok(())
+}
+
+#[tokio::test]
 async fn direct_step_waits_for_approval_and_never_repeats_an_uncertain_write() -> TestResult {
     direct_step(Effect::Write, false).await
 }
@@ -277,11 +348,19 @@ async fn prepared_dispatch(
             .execute(&fixture.pool)
             .await?;
     }
+    execute_prepared(fixture, claim, &gateway).await
+}
+
+async fn execute_prepared(
+    fixture: &Fixture,
+    claim: &ClaimedRun,
+    gateway: &crate::gateway::GatewayTools<'_>,
+) -> TestResult {
     Box::pin(
         fixture
             .worker()
             .supervise(claim, &CancellationToken::new(), |agent| async move {
-                agent.execute_gateway(Some(&gateway)).await
+                agent.execute_gateway(Some(gateway)).await
             }),
     )
     .await;
@@ -294,22 +373,24 @@ async fn direct_step_fails_closed_on_changed_effect() -> TestResult {
 }
 
 async fn direct_step(effect: Effect, change_effect: bool) -> TestResult {
+    let gate = Arc::new(tool_calls::WorkflowGate::default());
     let (fixture, calls, _server, workflow) =
-        direct_fixture(effect, tool_calls::ECHO_TOKEN).await?;
+        scripted_fixture(effect, tool_calls::ECHO_TOKEN, Some(gate.clone()), None).await?;
     let id = submit(&fixture,json!({
         "policy":{"version":1,"tools":{"native":"none","gateway":{"mode":"all"}},"approvals":"forward","gatewayApprovalKind":"gateway_tool"},
         "toolGateway":{"mode":"fenced-v1","token":tool_calls::ECHO_TOKEN,"productFence":1,"grantGeneration":1},
         "definition":workflow
     })).await?;
     if change_effect {
-        query("UPDATE mcp_tool_policy SET effect_override='write' WHERE application_id=$1 AND original_name='Read-Record'")
-            .bind(fixture.app.0).execute(&fixture.pool).await?;
+        gate.drift.store(true, Ordering::SeqCst);
         tick(&fixture, 1).await?;
+        dispatch_direct(&fixture, &fixture.claim().await?).await?;
+        tick(&fixture, 2).await?;
         let snapshot = get_workflow(&fixture.pool, fixture.scope(), id)
             .await?
             .ok_or("missing workflow")?;
         assert!(
-            matches!(&snapshot.status,WorkflowStatus::Failed{failure} if failure.code==patina_contracts::v1::WorkflowFailureCode::InvocationFailed),
+            matches!(&snapshot.status,WorkflowStatus::Failed{failure} if failure.code==patina_contracts::v1::WorkflowFailureCode::ToolContractChanged),
             "{}",
             serde_json::to_value(&snapshot.status)?
         );
@@ -371,7 +452,7 @@ async fn direct_fixture(
 async fn scripted_fixture(
     effect: Effect,
     write_reply: &'static str,
-    gate: Option<Arc<(Notify, Notify)>>,
+    gate: Option<Arc<tool_calls::WorkflowGate>>,
     reply: Option<Value>,
 ) -> TestResult<(
     Fixture,
@@ -382,16 +463,14 @@ async fn scripted_fixture(
     let f = Fixture::new(None).await?;
     let calls = Arc::new(AtomicUsize::new(0));
     let server = tool_calls::gateway_script(Arc::clone(&calls), write_reply, gate, reply).await?;
-    let setup = tool_calls::enqueue_gateway_write(&f, &format!("{}/mcp", server.base)).await?;
-    tool_calls::pin_gateway_tool(&f, &setup, effect).await?;
-    finish_run(&f.pool, setup.fence, Finished::Cancelled).await?;
+    configure(&f, &format!("{}/mcp", server.base)).await?;
     let name = if effect == Effect::Write {
         "Write-Record"
     } else {
         "Read-Record"
     };
     let workflow = json!({"type":"inline","definition":{"formatVersion":1,"inputSchema":{},"outputSchema":{},"root":{
-        "kind":"tool","id":"record","target":{"source":"gateway","name":name},
+        "kind":"tool","id":"record","target":{"source":"gateway","sourceId":"fixture","name":name,"effect":effect,"inputSchema":{"type":"object","additionalProperties":false}},
         "arguments":{"kind":"literal","value":{}},"outputSchema":{"type":"array"},"timeoutMs":60000,"maxOutputBytes":8192
     }}});
     Ok((f, calls, server, workflow))
@@ -400,7 +479,7 @@ async fn scripted_fixture(
 #[tokio::test]
 async fn direct_reads_stay_visible_and_check_live_permissions_after_preparation() -> TestResult {
     for revoke in [
-        "UPDATE mcp_tool_policy SET enabled=false WHERE application_id=$1",
+        "UPDATE mcp_server_policy SET user_catalog_rules='{}' WHERE application_id=$1",
         "UPDATE mcp_server_policy SET enabled=false WHERE application_id=$1",
     ] {
         let (f, calls, _server, workflow) =
@@ -423,6 +502,10 @@ async fn direct_reads_stay_visible_and_check_live_permissions_after_preparation(
         assert_eq!(queued.len(), 1);
         assert!(queued[0].profile_id.is_none());
         let claim = f.claim().await?;
+        let detail = patina_store::admin::runs::find_run_detail(&f.pool, claim.fence.run_id)
+            .await?
+            .ok_or("missing run")?;
+        assert!(detail.input.is_null());
         assert_eq!(
             live().await?.longest_running_runs[0].run_id,
             claim.fence.run_id
@@ -442,12 +525,59 @@ async fn direct_reads_stay_visible_and_check_live_permissions_after_preparation(
             patina_store::run_messages::EnqueueOutcome::Closed
         ));
         Box::pin(prepared_dispatch(&f, &claim, Some(revoke))).await?;
+        let attempt = f.snapshot(claim.fence.run_id).await?;
+        assert_eq!(attempt.status, "failed");
+        assert_eq!(
+            attempt.failure_code.as_deref(),
+            Some("tool_contract_changed")
+        );
         tick(&f, 2).await?;
+        assert!(live().await?.oldest_queued_runs.is_empty());
         assert!(
             matches!(get_workflow(&f.pool,f.scope(),id).await?.ok_or("missing workflow")?.status,
             WorkflowStatus::Failed{failure} if failure.code==patina_contracts::v1::WorkflowFailureCode::ToolContractChanged)
         );
         assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn workflow_refuses_direct_and_agent_attempts_without_a_live_user_catalog_policy()
+-> TestResult {
+    for agent in [false, true] {
+        for revoke in [
+            "UPDATE mcp_server_policy SET enabled=false WHERE application_id=$1",
+            "WITH removed AS (DELETE FROM mcp_server_policy WHERE application_id=$1
+                 RETURNING application_id,registration_generation)
+             INSERT INTO mcp_server_policy(application_id,registration_generation)
+             SELECT application_id,registration_generation FROM removed",
+        ] {
+            let (f, _, _server, mut workflow) =
+                direct_fixture(Effect::Read, tool_calls::ECHO_TOKEN).await?;
+            if agent {
+                workflow["definition"]["root"] = json!({
+                    "kind":"agent","id":"record","gateway":true,"prompt":["Process the record"],
+                    "agent":{"type":"inline","definition":{"formatVersion":1,
+                        "profile":{"id":f.profile.0,"revision":1},"tools":{"gateway":["Read-Record"]}}}
+                });
+            }
+            let id = submit_direct(&f, workflow).await?;
+            query(revoke).bind(f.app.0).execute(&f.pool).await?;
+            assert_eq!(tick(&f, 1).await?, 1);
+            let workflow = get_workflow(&f.pool, f.scope(), id)
+                .await?
+                .ok_or("missing workflow")?;
+            assert!(matches!(workflow.status, WorkflowStatus::Failed { failure }
+                if failure.code == patina_contracts::v1::WorkflowFailureCode::InvocationFailed));
+            let runs: i64 =
+                query_scalar("SELECT count(*) FROM run WHERE application_id=$1 AND workflow_id=$2")
+                    .bind(f.app.0)
+                    .bind(id.0)
+                    .fetch_one(&f.pool)
+                    .await?;
+            assert_eq!(runs, 0);
+        }
     }
     Ok(())
 }
@@ -587,7 +717,7 @@ async fn workflow_approval_pauses_the_step_child_and_chat_budget() -> TestResult
 }
 
 #[tokio::test]
-async fn published_gateway_step_keeps_its_contract_across_registration_changes() -> TestResult {
+async fn published_gateway_step_keeps_its_contract_across_policy_changes() -> TestResult {
     use patina_store::catalog::{Publication, Publisher, publish};
     let (f, calls, _server, workflow) =
         direct_fixture(Effect::Read, tool_calls::ECHO_TOKEN).await?;
@@ -606,8 +736,10 @@ async fn published_gateway_step_keeps_its_contract_across_registration_changes()
     .await?;
     for changed in [false, true] {
         if changed {
-            query("UPDATE mcp_tool_policy SET effect_override='write' WHERE application_id=$1 AND original_name='Read-Record'")
-                .bind(f.app.0).execute(&f.pool).await?;
+            query("UPDATE mcp_server_policy SET user_catalog_rules='{}' WHERE application_id=$1")
+                .bind(f.app.0)
+                .execute(&f.pool)
+                .await?;
         }
         let entry = patina_store::admin::readiness::check(&f.pool)
             .await?
@@ -637,17 +769,29 @@ async fn published_gateway_step_keeps_its_contract_across_registration_changes()
         serde_json::to_value(&version)?,
         serde_json::to_value(replay)?
     );
-    let id=submit(&f,json!({
-        "policy":{"version":1,"tools":{"native":"none","gateway":{"mode":"all"}}},
-        "toolGateway":{"mode":"fenced-v1","token":tool_calls::ECHO_TOKEN,"productFence":1,"grantGeneration":1},
-        "definition":{"type":"catalog","id":version.entry_id,"version":version.version}
-    })).await?;
+    query("UPDATE mcp_server_policy SET user_catalog_rules=$2 WHERE application_id=$1")
+        .bind(f.app.0)
+        .bind(json!({"read":[{"exact":"Read-Record"}]}))
+        .execute(&f.pool)
+        .await?;
+    let id = submit_direct(
+        &f,
+        json!({"type":"catalog","id":version.entry_id,"version":version.version}),
+    )
+    .await?;
     tick(&f, 1).await?;
-    assert!(
-        matches!(get_workflow(&f.pool,f.scope(),id).await?.ok_or("missing workflow")?.status,
-        WorkflowStatus::Failed{failure} if failure.code==patina_contracts::v1::WorkflowFailureCode::InvocationFailed)
-    );
-    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    let step = f.claim().await?;
+    assert_eq!(step.workflow_id, Some(id));
+    dispatch_direct(&f, &step).await?;
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    tick(&f, 2).await?;
+    assert!(matches!(
+        get_workflow(&f.pool, f.scope(), id)
+            .await?
+            .ok_or("missing workflow")?
+            .status,
+        WorkflowStatus::Succeeded { .. }
+    ));
     Ok(())
 }
 
@@ -820,7 +964,7 @@ async fn parent_cancel_races_final_child_answer_and_expiry_without_deadlock() ->
 }
 async fn park_gateway_workflow(
     f: &Fixture,
-    server: &super::subscription::Server,
+    _server: &super::subscription::Server,
     workflow: Value,
     seconds: i32,
 ) -> TestResult<(ClaimedRun, Uuid)> {
@@ -829,7 +973,7 @@ async fn park_gateway_workflow(
         sessions::create_agent_session,
         workflows::workflow_targets,
     };
-    let policy = tool_calls::configure_gateway(f, &format!("{}/mcp", server.base)).await?;
+    let policy = policy();
     query("UPDATE profile_revision SET capabilities=capabilities || '{\"tools\":true}' WHERE profile_id=$1 AND revision=1")
         .bind(&f.profile.0).execute(&f.pool).await?;
     let selector = serde_json::from_value(json!({"type":"inline","definition":{
@@ -840,7 +984,7 @@ async fn park_gateway_workflow(
         return Err("session refused".into());
     };
     allow_workflow_calls(f, session.id.0).await?;
-    let parent = tool_calls::claim_gateway_session(f, session.id).await?;
+    let parent = tool_calls::claim_session(f, session.id, true).await?;
     let (snapshot, targets) = workflow_targets(&f.pool, parent.fence)
         .await?
         .ok_or("missing snapshot")?;
@@ -867,10 +1011,42 @@ async fn park_gateway_workflow(
 }
 
 #[tokio::test]
+async fn direct_gateway_step_stops_when_caller_loses_profile_or_approval_forwarding() -> TestResult
+{
+    for revoke in [
+        "DELETE FROM application_profile WHERE application_id=$1",
+        "UPDATE application SET allow_approval_forwarding=false WHERE id=$1",
+    ] {
+        let (f, calls, server, workflow) = direct_fixture(Effect::Write, "saved").await?;
+        let (parent, _) = park_gateway_workflow(&f, &server, workflow, 60).await?;
+        tick(&f, 1).await?;
+        let child = f.claim().await?;
+        let deadline = async || {
+            let mut tx = f.pool.begin().await?;
+            patina_store::ledger::deadline(
+                &mut tx,
+                f.scope(),
+                parent.fence.run_id.0,
+                child.fence.run_id.0,
+            )
+            .await
+        };
+        assert!(matches!(
+            deadline().await?,
+            patina_store::ledger::Outcome::Applied(_)
+        ));
+        query(revoke).bind(f.app.0).execute(&f.pool).await?;
+        assert_eq!(deadline().await?, patina_store::ledger::Outcome::Stopped);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn cancel_during_gateway_initialization_prevents_approved_write() -> TestResult {
     let mut sent = vec![];
     for mode in ["intent", "transferred", "sdk", "run"] {
-        let gate = Arc::new((Notify::new(), Notify::new()));
+        let gate = Arc::new(tool_calls::WorkflowGate::default());
         let (f, calls, server, workflow) =
             scripted_fixture(Effect::Write, "saved", Some(gate.clone()), None).await?;
         let (parent, _) = park_gateway_workflow(&f, &server, workflow, 60).await?;
@@ -884,8 +1060,19 @@ async fn cancel_during_gateway_initialization_prevents_approved_write() -> TestR
         )
         .await?;
         let approved = f.claim().await?;
+        let gateways = crate::gateway::Gateways::default();
+        let gateway = gateways
+            .prepare(
+                &f.pool,
+                approved.fence,
+                tokio::time::Instant::now() + Duration::from_secs(30),
+            )
+            .await
+            .map_err(|_| "gateway preparation failed")?
+            .ok_or("gateway not prepared")?;
+        gate.armed.store(true, Ordering::SeqCst);
         let cancel = async {
-            gate.0.notified().await;
+            gate.entered.notified().await;
             match mode {
                 "sdk" => {
                     patina_store::workflows::cancel_workflow(
@@ -917,11 +1104,11 @@ async fn cancel_during_gateway_initialization_prevents_approved_write() -> TestR
                     }
                 }
             }
-            gate.1.notify_one();
+            gate.release.notify_one();
             Ok::<_, Box<dyn Error>>(())
         };
         timeout(Duration::from_secs(8), async {
-            tokio::try_join!(cancel, dispatch_direct(&f, &approved))
+            tokio::try_join!(cancel, execute_prepared(&f, &approved, &gateway))
         })
         .await??;
         sent.push(calls.load(Ordering::SeqCst));
