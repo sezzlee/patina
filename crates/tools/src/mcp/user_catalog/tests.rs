@@ -36,6 +36,16 @@ fn mcp_round_trip_keeps_gateway_identity_and_never_promotes_a_read_hint() {
     let catalog = verify(listing.tools, &digest).unwrap();
     assert!(catalog.definitions()[0].write);
     assert_eq!(catalog.definitions()[0].digest, digest);
+    let projected = CatalogTools::decode(catalog.encoded(), &digest).unwrap();
+    let tool = projected.find("s", "records.get").unwrap();
+    assert_eq!(tool.input_schema["type"], "object");
+    assert_eq!(tool.connection_id, "c");
+    assert!(projected.find("other", "records.get").is_none());
+    assert!(projected.find("s", "other").is_none());
+    assert!(matches!(
+        CatalogTools::decode(catalog.encoded(), &"0".repeat(64)),
+        Err(Refusal::Mismatch)
+    ));
 }
 
 #[test]

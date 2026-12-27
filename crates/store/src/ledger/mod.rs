@@ -46,7 +46,9 @@ use uuid::Uuid;
 use crate::{StoreError, sessions::ActorScope};
 
 pub(crate) use admission::admit_root;
-pub use admission::{Limits, RootAdmission, mark_nested_workflow_root};
+pub use admission::{
+    Limits, RootAdmission, mark_nested_workflow_root, mark_workflow_user_catalog_root,
+};
 pub use allocation::Call;
 pub use release::{Release, close_root, release_child};
 

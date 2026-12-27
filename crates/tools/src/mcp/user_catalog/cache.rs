@@ -132,7 +132,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use uuid::Uuid;
 
-    use super::super::{tests::offer, verify};
+    use super::super::{CatalogScope, tests::offer, verify};
     use super::*;
 
     fn key() -> CatalogKey {
@@ -141,9 +141,30 @@ mod tests {
             tenant_id: "tenant".into(),
             actor_id: "actor".into(),
             registration: 1,
-            session_id: SessionId(Uuid::nil()),
+            scope: CatalogScope::Session(SessionId(Uuid::nil())),
             digest: offer("private").0,
         }
+    }
+
+    #[test]
+    fn listing_sends_exactly_one_scope_and_no_expected_digest() {
+        use serde_json::json;
+        let mut key = key();
+        let mut expected = json!({"applicationId":Uuid::nil(),"registration":1,
+            "tenantId":"tenant","actorId":"actor","sessionId":Uuid::nil()});
+        for confirm in [false, true] {
+            assert_eq!(
+                super::super::params(&key, confirm)["_meta"]["patina/gateway"]["scope"],
+                expected
+            );
+        }
+        key.scope = CatalogScope::Workflow(Uuid::nil());
+        expected.as_object_mut().unwrap().remove("sessionId");
+        expected["gatewayScopeId"] = json!(Uuid::nil());
+        assert_eq!(
+            super::super::params(&key, true)["_meta"]["patina/gateway"]["scope"],
+            expected
+        );
     }
 
     #[tokio::test]
@@ -227,7 +248,11 @@ mod tests {
                 ..key()
             },
             CatalogKey {
-                session_id: SessionId(Uuid::now_v7()),
+                scope: CatalogScope::Session(SessionId(Uuid::now_v7())),
+                ..key()
+            },
+            CatalogKey {
+                scope: CatalogScope::Workflow(Uuid::nil()),
                 ..key()
             },
             CatalogKey {

@@ -31,6 +31,22 @@ pub async fn split_fleet_ready(pool: &PgPool) -> Result<bool, StoreError> {
         .await?)
 }
 
+pub(crate) async fn catalog_fleet_ready(
+    conn: &mut PgConnection,
+    scope: patina_tools::mcp::user_catalog::CatalogScope,
+) -> Result<bool, sqlx::Error> {
+    use patina_tools::mcp::user_catalog::CatalogScope;
+    query("SELECT pg_advisory_xact_lock_shared(hashtextextended('patina.user_catalog',0))")
+        .execute(&mut *conn)
+        .await?;
+    query_scalar(match scope {
+        CatalogScope::Session(_) => "SELECT user_catalog_fleet_ready()",
+        CatalogScope::Workflow(_) => "SELECT workflow_user_catalog_fleet_ready()",
+    })
+    .fetch_one(conn)
+    .await
+}
+
 pub(crate) async fn ledger_fleet_ready(conn: &mut PgConnection) -> Result<bool, sqlx::Error> {
     query_scalar(
         "SELECT coordination_fleet_ready()

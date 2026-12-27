@@ -35,6 +35,14 @@ pub enum Refusal {
 mod cache;
 pub use cache::CatalogCache;
 
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum CatalogScope {
+    #[serde(rename = "sessionId")]
+    Session(SessionId),
+    #[serde(rename = "gatewayScopeId")]
+    Workflow(uuid::Uuid),
+}
+
 #[derive(Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CatalogKey {
@@ -42,7 +50,8 @@ pub struct CatalogKey {
     pub registration: i64,
     pub tenant_id: String,
     pub actor_id: String,
-    pub session_id: SessionId,
+    #[serde(flatten)]
+    pub scope: CatalogScope,
     // The gateway computes this independently for the supplied subject and bearer.
     #[serde(skip)]
     pub digest: String,
@@ -52,6 +61,42 @@ pub struct Definition {
     pub name: String,
     pub write: bool,
     pub digest: String,
+}
+
+#[derive(Deserialize)]
+struct Projection {
+    format: String,
+    tools: Vec<GatewayCatalogTool>,
+}
+
+pub struct CatalogTools(Vec<GatewayCatalogTool>);
+
+impl CatalogTools {
+    pub fn decode(encoded: &str, digest: &str) -> Result<Self, Refusal> {
+        if encoded.len() > DISCOVERY_BYTES {
+            return Err(Refusal::LimitExceeded);
+        }
+        if hex::encode(Sha256::digest(encoded)) != digest {
+            return Err(Refusal::Mismatch);
+        }
+        let pin: Projection = serde_json::from_str(encoded).map_err(|_| Refusal::ListingFailed)?;
+        if pin.format != "gateway-catalog-v1" {
+            return Err(Refusal::ListingFailed);
+        }
+        Ok(Self(pin.tools))
+    }
+
+    #[must_use]
+    pub fn find(&self, source: &str, name: &str) -> Option<&GatewayCatalogTool> {
+        self.0
+            .iter()
+            .find(|t| t.source_id == source && t.name == name)
+    }
+
+    #[must_use]
+    pub fn into_tools(self) -> Vec<GatewayCatalogTool> {
+        self.0
+    }
 }
 
 pub struct VerifiedCatalog {

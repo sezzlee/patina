@@ -452,7 +452,16 @@ pub(crate) async fn resolve_root(
     if let Some(grant) = gateway {
         let submitted = requested.gateway.ok_or(StoreError::LedgerInvariant)?;
         let digest = submitted.catalog_digest();
-        match user_catalog::registration(conn, scope, run, grant.registration, digest).await? {
+        match user_catalog::registration(
+            conn,
+            scope,
+            patina_tools::mcp::user_catalog::CatalogScope::Session(run.session_id),
+            run.idempotency_key,
+            grant.registration,
+            digest,
+        )
+        .await?
+        {
             Registration::Refused(reason) => return Ok(RootAuthority::CatalogRefused(reason)),
             Registration::Dynamic(pending) => {
                 if !target.permits_gateway() {

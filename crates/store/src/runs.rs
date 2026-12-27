@@ -368,7 +368,7 @@ async fn check_and_accept_run(
     )
     .await?;
     if let Some(listed) = requested.listed {
-        listed.pin(tx, run_id).await?;
+        listed.pin_root(tx, run_id.0).await?;
     }
     if let Some(member) = member {
         crate::teams::attach(tx, scope, admission, run_id, &member).await?;

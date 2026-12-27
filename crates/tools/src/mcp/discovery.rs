@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 use uuid::Uuid;
 
-use super::{DiscoveredTool, MODEL_BYTES};
+use super::{DiscoveredTool, MODEL_BYTES, user_catalog::CatalogScope};
 use crate::{Catalog, CatalogError, Definition, ResultBudget};
 
 pub const SEARCH: &str = "search_tools";
@@ -27,7 +27,7 @@ pub enum Source {
         output: Value,
     },
     UserGateway {
-        session: uuid::Uuid,
+        scope: CatalogScope,
         reference: String,
     },
     Gateway {
@@ -348,14 +348,20 @@ fn no_matches(mut page: Value, candidates: &[Candidate<'_>], budget: usize) -> S
 
 fn cursor_digest(eligible: &[Candidate<'_>]) -> Sha256 {
     let mut digest = Sha256::new();
-    if let Some(session) = eligible.iter().find_map(|(_, t)| match t.source {
-        Source::UserGateway { session, .. } => Some(session),
+    if let Some(scope) = eligible.iter().find_map(|(_, t)| match t.source {
+        Source::UserGateway { scope, .. } => Some(scope),
         _ => None,
     }) {
         // Bind even filtered queries to the whole visible set, never to denied tools.
         let mut refs: Vec<_> = eligible.iter().map(|(_, t)| &t.reference).collect();
         refs.sort_unstable();
-        digest.update(session.as_bytes());
+        match scope {
+            CatalogScope::Session(session) => digest.update(session.0.as_bytes()),
+            CatalogScope::Workflow(id) => {
+                digest.update(b"workflow");
+                digest.update(id.as_bytes());
+            }
+        }
         for reference in refs {
             digest.update(reference);
         }
@@ -503,7 +509,7 @@ mod tests {
 
     #[test]
     fn user_catalog_cursor_rejects_another_session_or_a_nonmatching_revocation() {
-        let page = |session: Uuid, extra: bool, input: Value| {
+        let page = |scope: CatalogScope, extra: bool, input: Value| {
             let mut tools = vec![];
             for (index, name) in ["get_a", "get_b", "remove"]
                 .iter()
@@ -522,7 +528,7 @@ mod tests {
                         format!("mcp_user_{index}"),
                         false,
                         ApplicationId(Uuid::nil()),
-                        Source::UserGateway { session, reference },
+                        Source::UserGateway { scope, reference },
                         "records",
                         name,
                     )
@@ -532,22 +538,26 @@ mod tests {
             let registry = Catalog::new(tools).unwrap();
             search(registry.deferred(), &input, 4096, &BTreeMap::new())
         };
-        let first = page(Uuid::nil(), true, json!({"query":"get","limit":1})).unwrap();
+        let session = CatalogScope::Session(patina_contracts::SessionId(Uuid::nil()));
+        let first = page(session, true, json!({"query":"get","limit":1})).unwrap();
         let receipt: Value = serde_json::from_str(&first).unwrap();
         let cursor = receipt["next_cursor"].as_str().unwrap();
         assert_eq!(cursor.len(), 66);
         assert!(cursor.ends_with(":1") && !cursor.contains("sentinel"));
         let next = json!({"query":"get","cursor":cursor});
+        assert!(page(session, true, next.clone()).unwrap().contains("get_b"));
+        assert!(page(CatalogScope::Workflow(Uuid::nil()), true, next.clone()).is_err());
+        assert!(page(session, false, next.clone()).is_err());
         assert!(
-            page(Uuid::nil(), true, next.clone())
-                .unwrap()
-                .contains("get_b")
+            page(
+                CatalogScope::Session(patina_contracts::SessionId(Uuid::now_v7())),
+                true,
+                next
+            )
+            .is_err()
         );
-        assert!(page(Uuid::nil(), false, next.clone()).is_err());
-        assert!(page(Uuid::now_v7(), true, next).is_err());
         let miss: Value =
-            serde_json::from_str(&page(Uuid::nil(), true, json!({"query":"absent"})).unwrap())
-                .unwrap();
+            serde_json::from_str(&page(session, true, json!({"query":"absent"})).unwrap()).unwrap();
         assert_eq!(
             miss,
             json!({"tools":[],"next_cursor":null,"note":"No matches. An empty query browses."})

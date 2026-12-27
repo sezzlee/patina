@@ -37,7 +37,7 @@ pub async fn run_with_workers(
     let closed = query(
         "UPDATE execution_root SET state='closed',closed_at=clock_timestamp(),
                 running_since=NULL,human_since=NULL
-         WHERE application_id=$1 AND ($2::uuid IS NULL OR id=$2) AND (requires_nested_workflow OR requires_planning) AND state<>'closed'",
+         WHERE application_id=$1 AND ($2::uuid IS NULL OR id=$2) AND (requires_nested_workflow OR requires_planning OR requires_workflow_user_catalog) AND state<>'closed'",
     )
     .bind(app)
     .bind(root.into())

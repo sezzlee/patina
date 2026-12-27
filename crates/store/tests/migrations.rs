@@ -50,6 +50,7 @@ async fn applies_migrations_to_postgres() -> Result<(), Box<dyn Error>> {
         "provider_limit_scope",
         "provider_credential_limit",
         "provider_run_permit",
+        "workflow_user_gateway_catalog",
     ] {
         let table_exists: bool = query_scalar(
             "SELECT EXISTS (
@@ -491,7 +492,26 @@ async fn verify_activation(
         "{blocked}"
     );
     query("UPDATE workflow SET status='cancelled',finished_at=now(),due_at=NULL WHERE status='running'").execute(&mut *connection).await?;
+    sqlx::migrate!()
+        .run_direct(Some(193), connection, false)
+        .await?;
+    let before: (Uuid, Vec<u8>, serde_json::Value) = query_as(
+        "SELECT id,digest,request FROM workflow WHERE accepted_key='key' AND status='cancelled'",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
     patina_store::migrate_connection(connection).await?;
+    let retained: (Uuid, Vec<u8>, serde_json::Value) = query_as(
+        "SELECT id,digest,request FROM workflow WHERE accepted_key='key' AND status='cancelled'
+         AND user_catalog_digest IS NULL AND user_catalog_agent_rights IS NULL",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    assert_eq!(retained, before);
+    assert!(query_scalar::<_,bool>(
+        "SELECT worker_supports_user_catalog(adapters) AND NOT worker_supports_workflow_user_catalog(adapters)
+         FROM worker_registration WHERE worker_id<>'old'"
+    ).fetch_one(&mut *connection).await?);
     patina_store::migrate_connection(connection).await?;
     assert_eq!(
         query_scalar::<_, i64>(

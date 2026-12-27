@@ -57,7 +57,7 @@ threads-required = 'num-test-threads'
 
 # Mixed-fleet admission changes a live worker's advertised capabilities.
 [[profile.default.overrides]]
-filter = 'test(user_catalog_requires_execution_and_recovery_support)'
+filter = 'test(user_catalog_requires_execution_and_recovery_support) | test(workflow_user_catalog_is_immutable_scoped_and_retained_until_closure)'
 threads-required = 'num-test-threads'
 
 # Reads the global, capped live board while the approval is pending.
