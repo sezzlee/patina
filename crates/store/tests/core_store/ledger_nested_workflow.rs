@@ -236,6 +236,13 @@ pub(crate) const WORKFLOW_CATALOG: &str = "UPDATE worker_registration
 async fn workflow_user_catalog_serializes_first_chat_call_and_worker_registration() -> TestResult {
     use ledger::mark_workflow_user_catalog_root as mark;
     let f = Fixture::new(1, None).await?;
+    // Earlier tests leave marked roots in the shared database, which would refuse the old worker.
+    query(
+        "UPDATE execution_root SET state='closed',closed_at=clock_timestamp(),running_since=NULL,human_since=NULL
+         WHERE requires_workflow_user_catalog AND state<>'closed'",
+    )
+    .execute(&f.pool)
+    .await?;
     let (capable, old) = (worker(), worker());
     let (mut tx, root) = admission(&f, &capable, &old).await?;
     let scope = f.scope("tenant");
