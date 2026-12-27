@@ -24,10 +24,10 @@ from . import discovery
 from .base import GRADER, SUITES_B, Output, revision
 from .coordination import create_team, reviewed, team_result, workflow
 from .interaction import Interaction, exposed
-from .mcp import Archive
+from .mcp import Archive, grant
 
 
-def fixture_observed(case, fault, tree):
+def fixture_observed(case, fault, tree, *, archive_calls=None):
     """Match the worker's run-scoped result digest, including the sanitized MCP error."""
     tool = case.calls[0][0]
     reply = Archive(fault).call(tool, {})
@@ -47,11 +47,15 @@ def fixture_observed(case, fault, tree):
             continue
         a = span["attributes"]
         name = a["gen_ai.tool.name"]
-        if (
-            a.get("patina.run.id") == root
-            and name.startswith("mcp_")
-            and name.endswith("_" + tool)
-        ):
+        if archive_calls is None:
+            selected = name.startswith("mcp_") and name.endswith("_" + tool)
+        else:
+            selected = (
+                archive_calls == [(root, tool)]
+                and name.startswith("mcp_user_")
+                and a.get("patina.operation") == "gateway_read"
+            )
+        if a.get("patina.run.id") == root and selected:
             matches.append(
                 a.get("patina.tool.status") == status
                 and a.get("patina.tool.outcome.sha256") == digest
@@ -208,6 +212,7 @@ async def drive(
 
     options = dict(run_options or {})
     orders = options.pop("orders", None)
+    archive_calls = options.pop("archive_calls", None)
     if case.suite == "discovery" and not scripted:
         session_options = {
             "policy": {
@@ -226,12 +231,7 @@ async def drive(
     if case.order or case.flow == "lookup":
         if orders is None or orders.case.id != case.id:
             raise ValueError("missing isolated order fixture")
-        options["toolGateway"] = {
-            "mode": "fenced-v1",
-            "token": orders.token,
-            "productFence": 1,
-            "grantGeneration": 1,
-        }
+        options["toolGateway"] = grant(orders.token, orders.catalog_digest)
         session_options = {
             "policy": {
                 "version": 1,
@@ -337,7 +337,9 @@ async def drive(
             return record
         if case.flow in ("delegate", "private_review") and reviewed(tree):
             proof.add("review")
-        if case.flow == "archive" and fixture_observed(case, "pilot", tree):
+        if case.flow == "archive" and fixture_observed(
+            case, "pilot", tree, archive_calls=archive_calls
+        ):
             proof.add(case.calls[0][0])
         if turn["status"] != "succeeded" and i != len(case.turns) - 1:
             stop(record, "fail", "empty_generation")

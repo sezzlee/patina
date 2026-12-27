@@ -1,5 +1,6 @@
 """Offline controls, paired routing and masked execution evidence."""
 
+import hmac
 import json
 from hashlib import sha256
 from uuid import UUID, uuid4
@@ -14,9 +15,93 @@ from patina_eval.contract import HOME, Manifest
 from patina_eval.report import compare
 from patina_eval.suites import discovery
 from patina_eval.suites.base import Output
-from patina_eval.suites.mcp import Discovery
+from patina_eval.suites.mcp import TOOLS, Discovery, ReadCatalog, catalog_digest
 
 TEMPLATE = HOME / "manifests/ab-tool-search.toml"
+
+
+def test_published_gateway_catalog_vectors():
+    vectors = HOME.parents[1] / "crates/contracts/tests/fixtures/gateway-catalog.json"
+    for vector in json.loads(vectors.read_text()):
+        assert catalog_digest(vector["tools"]) == vector["digest"]
+
+
+@pytest.mark.parametrize(
+    "source,tools",
+    [("archive", TOOLS), ("discovery", Discovery().tools)],
+    ids=["archive", "discovery"],
+)
+def test_gateway_confirms_only_listed_scopes_and_accepts_only_bound_reads(
+    source, tools
+):
+    catalog = ReadCatalog(tools, source)
+    scope = {
+        "applicationId": "app",
+        "tenantId": "synthetic",
+        "actorId": "tester",
+        "sessionId": "session",
+    }
+    request = {
+        "format": "gateway-catalog-v1",
+        "scope": dict(scope, registration=2),
+        "confirmOnly": True,
+    }
+    with pytest.raises(PermissionError):
+        catalog.listing(request)
+    page = catalog.listing(dict(request, confirmOnly=False))
+    digest = page["_meta"]["patina/gateway"]["catalogDigest"]
+    assert catalog.listing(request) == {
+        "tools": [],
+        "_meta": {"patina/gateway": {"confirmed": True, "catalogDigest": digest}},
+    }
+    identity = {
+        "sourceId": source,
+        "connectionId": "one",
+        "authorizationRevision": "v1",
+        "effect": "read",
+    }
+    assert page["tools"] == [dict(t, _meta={"patina/gateway": identity}) for t in tools]
+    token = uuid4().hex
+    tool = tools[0]
+    definition = {k: tool[k] for k in ("name", "description", "inputSchema")}
+    meta = dict(
+        scope,
+        **identity,
+        registrationGeneration=2,
+        runId="r",
+        operationId="op",
+        catalogDigest=digest,
+        definitionDigest=catalog_digest([{**definition, **identity}]),
+    )
+
+    def call(key=token, **changes):
+        params = {
+            "name": tool["name"],
+            "_meta": {"patina/gateway": dict(meta, **changes)},
+        }
+        raw = json.dumps({"method": "tools/call", "params": params}).encode()
+        signature = hmac.digest(
+            key.encode(), b"patina/gateway/fenced-v1\n" + raw, "sha256"
+        ).hex()
+        catalog.check_call(params, raw, token, signature)
+
+    for change in (
+        {"key": "wrong"},
+        {"sessionId": "other"},
+        {"actorId": "other"},
+        {"registrationGeneration": 3},
+        {"effect": "write"},
+        {"connectionId": "two"},
+        {"authorizationRevision": "v2"},
+        {"sourceId": "other"},
+        {"catalogDigest": "0" * 64},
+        {"definitionDigest": digest},
+    ):
+        with pytest.raises(PermissionError):
+            call(**change)
+    call()
+    if source == "archive":
+        assert catalog.calls == [("r", tool["name"])]
 
 
 def test_discovery_reference_calculations_from_public_fixture_responses():
@@ -148,6 +233,10 @@ def test_discovery_pair_routes_each_session_and_counts_only_empty_successes(
             body = json.loads(req.content)
             assert body["experimentVariantId"] == label
             assert body["tools"]["webSearch"]["mode"] == "off" and body["toolGateway"]
+            assert (
+                body["toolGateway"]["catalogDigest"]
+                == "1600dd0a715a4b302997447d6e25772014807cebeb4a6d62d629cb1382262db4"
+            )
             root = str(uuid4())
             roots[root] = prompts[body["input"]["text"]]
             return httpx.Response(200, json={"runId": root})

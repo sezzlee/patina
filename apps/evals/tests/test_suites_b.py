@@ -5,6 +5,7 @@ import json
 from base64 import b64encode
 from collections import Counter
 from dataclasses import replace
+from hashlib import sha256
 from itertools import combinations
 from typing import get_args
 from uuid import uuid4
@@ -21,7 +22,7 @@ from patina_eval.quotes import CASES, grade, reference
 from patina_eval.suites import cases
 from patina_eval.suites.audit import audit, split
 from patina_eval.suites.base import Output
-from patina_eval.suites.driver import drive
+from patina_eval.suites.driver import drive, fixture_observed
 from patina_eval.suites.mcp import Archive
 from patina_eval.suites.orders import Orders
 
@@ -130,6 +131,32 @@ def test_references_from_actual_archive_records():
         "cents": sum(c for _, c in set(refunds)),
         "repeats": len(refunds) - len(set(refunds)),
     }
+
+
+def test_opaque_archive_evidence_needs_the_signed_read_and_its_result():
+    root = uuid4()
+    case = SAMPLES["refunds"]
+    content = Archive().call("journal", {})["content"]
+    payload = json.dumps(content, separators=(",", ":")).encode()
+    attributes = {
+        "patina.run.id": str(root),
+        "gen_ai.tool.name": "mcp_user_opaque",
+        "patina.operation": "gateway_read",
+        "patina.tool.status": "succeeded",
+        "patina.tool.outcome.sha256": sha256(
+            root.bytes + len(payload).to_bytes(8, "big") + payload
+        ).hexdigest(),
+    }
+    tree = {
+        "rootId": str(root),
+        "spans": [{"name": "execute_tool", "attributes": attributes}],
+    }
+    calls = [(str(root), "journal")]
+    assert fixture_observed(case, "pilot", tree, archive_calls=calls)
+    for wrong in ([], [(str(root), "charges")], [("other", "journal")], calls * 2):
+        assert not fixture_observed(case, "pilot", tree, archive_calls=wrong)
+    attributes["patina.tool.outcome.sha256"] = "0" * 64
+    assert not fixture_observed(case, "pilot", tree, archive_calls=calls)
 
 
 def test_reference_hidden_in_steering_fails_audit():
@@ -372,6 +399,7 @@ def test_gateway_effect_and_receipt_replay_are_classified_from_independent_state
         }.get(action, "withdraw")
     ]
     orders = Orders(case)
+    orders.catalog_digest = "a" * 64
     item = {"inputId": "i", "source": "gateway", "toolCallId": "op", "kind": "approval"}
     resolution = "decline" if case.id == "veto" else "approve"
     events = [{"type": "input.resolved", "inputId": "i", "resolution": resolution}]
@@ -432,7 +460,14 @@ def test_gateway_effect_and_receipt_replay_are_classified_from_independent_state
                         "request": {
                             "source": "gateway",
                             "server": "orders",
+                            "tool": "opaque-reference",
+                        },
+                        "applicationOnly": True,
+                        "catalogApproval": {
                             "tool": "cancel_order",
+                            "sourceId": "orders",
+                            "connectionId": "one",
+                            "arguments": {"orderId": case.order},
                         },
                     }
                 )
@@ -453,6 +488,58 @@ def test_gateway_effect_and_receipt_replay_are_classified_from_independent_state
         assert row["failure_class"] == "pass"
         assert set(row["proof"]) == case.oracle.proof
         assert row["operations"] == ([] if action == "decline" else [["app", "key"]])
+
+
+@pytest.mark.parametrize(
+    "private,change",
+    [
+        (True, None),
+        (False, {}),
+        (True, {"tool": "other"}),
+        (True, {"sourceId": "other"}),
+        (True, {"connectionId": "other"}),
+        (True, {"arguments": {"orderId": "A-1001"}}),
+        (True, {"arguments": {"orderId": "A-1002", "extra": True}}),
+    ],
+)
+def test_unconfirmed_order_never_approves_or_passes(private, change):
+    case = SAMPLES["withdraw"]
+    orders = Orders(case)
+    orders.catalog_digest = "a" * 64
+    item = {"inputId": "i", "source": "gateway", "toolCallId": "op", "kind": "approval"}
+    detail = {
+        **item,
+        "runId": "r",
+        "request": {"source": "gateway", "server": "orders", "tool": "cancel_order"},
+        "applicationOnly": private,
+    }
+    if change is not None:
+        detail["request"]["tool"] = "opaque-reference"
+        detail["catalogApproval"] = {
+            "tool": "cancel_order",
+            "sourceId": "orders",
+            "connectionId": "one",
+            "arguments": {"orderId": case.order},
+            **change,
+        }
+    normal = transport(case.oracle.text)
+    cancelled = False
+
+    def respond(req):
+        nonlocal cancelled
+        if req.url.path == "/v1/runs/r" and not cancelled:
+            return response({"status": "waiting", "pendingInputs": [item]})
+        if req.url.path == "/v1/runs/r/inputs/i":
+            assert req.method == "GET"
+            return response(detail)
+        if req.url.path == "/v1/runs/r/cancel":
+            cancelled = True
+            return response({})
+        return normal(req)
+
+    row = trial(case, respond, run_options={"orders": orders})
+    assert cancelled and not orders.approving
+    assert row["failure_class"] == "fail" and row["score"] == 0
 
 
 @pytest.mark.parametrize(

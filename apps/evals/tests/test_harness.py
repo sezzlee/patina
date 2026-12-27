@@ -5,6 +5,8 @@ from uuid import uuid4
 
 from test_scripted import ASK, assert_extends, pending, usage
 
+from patina_eval.suites.interaction import confirmed_cancellation
+
 
 def check_tree(api, root, kinds):
     tree = api.execution(root)
@@ -211,10 +213,12 @@ def test_report_only_never_reuses_a_mutation_approval(scenario):
     )
     run = case.run("Cancel order A-1001")
     first = pending(case.api, run)
+    assert confirmed_cancellation(case.api.input(run, first), "A-1001")
     case.api.answer(run, first, action="approve")
     second = pending(case.api, run)
     assert first != second
     assert case.gateway.writes() == ["ok"]
+    assert confirmed_cancellation(case.api.input(run, second), "A-1001")
     case.api.answer(run, second, action="decline")
     assert case.api.wait(run)["status"] == "succeeded"
     assert case.gateway.writes() == ["ok"]

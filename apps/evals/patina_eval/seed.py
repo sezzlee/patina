@@ -94,10 +94,12 @@ def seed(
                     "gatewayOwnsWrites": gateway_owns_writes,
                 }
             admin.patch(path, json=registration).raise_for_status()
-            admin.patch(
-                f"{path}/gateway", json={"enabled": True, "enableNewTools": True}
-            ).raise_for_status()
-            if getattr(service, "catalog_digest", None):
+            policy = {"enabled": True}
+            if service.static_workflow:
+                if not nested:
+                    raise ValueError("only gateway workflows use static discovery")
+                policy["enableNewTools"] = True
+            else:
                 route = f"{path}/gateway/catalog"
                 revision = admin.get(route).raise_for_status().json()["revision"]
                 admin.put(
@@ -109,11 +111,15 @@ def seed(
                             "rules": {
                                 "read": [
                                     {"exact": name} for name in service.catalog_reads
-                                ]
+                                ],
+                                "write": [
+                                    {"exact": name} for name in service.catalog_writes
+                                ],
                             },
                         },
                     },
                 ).raise_for_status()
+            admin.patch(f"{path}/gateway", json=policy).raise_for_status()
             if gateway_owns_writes is None:
                 del tools["gateway"]
             else:

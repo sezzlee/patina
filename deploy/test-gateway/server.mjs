@@ -25,20 +25,34 @@ const orders = Object.assign(Object.create(null), {
 });
 
 const discovery = process.env.PATINA_DISCOVERY_FIXTURE;
+if (discovery && !["direct", "changing", "wrapper"].includes(discovery)) {
+  throw new Error("Unknown discovery fixture");
+}
 const record = {
   name: "records.get",
   description: "Read one record.",
   inputSchema: { type: "object", additionalProperties: false },
 };
-const identity = { sourceId: "records", connectionId: "one", authorizationRevision: "v1", effect: "read" };
+const staticWorkflow = !discovery && process.env.PATINA_STATIC_WORKFLOW === "1";
 const previous = { ...record, name: "records.previous", description: "Read the previous record." };
 const recent = { ...record, name: "records.recent", description: "Read the latest record." };
 const direct = discovery === "direct" || discovery === "changing";
-let catalog = discovery === "changing" ? [record, previous] : [record];
+const format = "gateway-catalog-v1";
+
+function identity(tool) {
+  return {
+    sourceId: discovery ? "records" : "orders",
+    connectionId: "one",
+    authorizationRevision: "v1",
+    effect: tool.name === "cancel_order" ? "write" : "read",
+  };
+}
 
 function digest(records) {
-  const tools = records.map((tool) => ({ ...tool, ...identity }));
-  const encoded = JSON.stringify({ format: "gateway-catalog-v1", tools }, (_, value) => {
+  const tools = records.map((tool) => ({
+    name: tool.name, description: tool.description, inputSchema: tool.inputSchema, ...identity(tool),
+  })).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+  const encoded = JSON.stringify({ format, tools }, (_, value) => {
     if (!value || typeof value !== "object" || Array.isArray(value)) return value;
     return Object.fromEntries(Object.keys(value).sort().map((key) => [key, value[key]]));
   });
@@ -80,6 +94,9 @@ const tools = [
     annotations: { readOnlyHint: false, destructiveHint: true },
   },
 ];
+
+let catalog = discovery === "changing" ? [record, previous]
+  : direct ? [record] : discovery === "wrapper" ? wrappers : tools;
 
 function required(name) {
   const value = process.env[name];
@@ -185,7 +202,7 @@ function cancelOrder(meta, arguments_, bodyHash) {
   return outcome;
 }
 
-// Each direct fixture has one bearer. Bind it on the first authenticated listing.
+// Each per-user fixture has one bearer. Bind it on the first authenticated listing.
 let binding;
 function authorized(scope, registration, listing = false) {
   if (scope?.tenantId !== "synthetic" || scope.actorId !== "tester" ||
@@ -205,17 +222,20 @@ async function call(params, signature, jws, raw) {
   if (!meta?.applicationId || !meta.runId || !meta.tenantId || !meta.actorId || !meta.operationId) {
     return { status: 403, reason: "metadata" };
   }
-  if (direct) {
+  if (!staticWorkflow) {
     const tool = catalog.find((entry) => entry.name === params.name);
     if (!authorized(meta, meta.registrationGeneration) || !tool ||
         meta.catalogDigest !== digest(catalog) || meta.definitionDigest !== digest([tool]) ||
-        !Object.entries(identity).every(([key, value]) => meta[key] === value)) return { status: 403 };
-    if (!isDeepStrictEqual(params.arguments, {})) return { status: 400 };
+        !Object.entries(identity(tool)).every(([key, value]) => meta[key] === value)) return { status: 403 };
+    if (direct && !isDeepStrictEqual(params.arguments, {})) return { status: 400 };
   }
   const grant = await liveGrant(meta);
   if (!grant.ok) return { status: 403, reason: grant.reason };
   if (discovery) {
-    if (discovery === "changing" && catalog.includes(previous)) catalog = [record, recent];
+    if (discovery === "changing" && catalog.includes(previous)) {
+      catalog = [record, recent];
+      log({ catalogDigest: digest(catalog) });
+    }
     if (discovery === "wrapper") {
       if (params.arguments.name !== record.name) return { status: 403 };
       if (params.name === "find_records") return { result: { content: [{ type: "text", text: JSON.stringify(record) }] } };
@@ -290,20 +310,18 @@ const server = http.createServer(async (req, res) => {
     }
     case "ping":
       return ok({});
-    case "tools/list":
-      if (discovery === "wrapper") return ok({ tools: wrappers });
-      if (direct) {
-        const request = params?._meta?.["patina/gateway"];
-        if (!authorized(request?.scope, request?.scope?.registration, !request?.confirmOnly)) return reply(res, 403);
-        return ok({
-          tools: request.confirmOnly ? [] : catalog.map((tool) => ({
-            ...tool, _meta: { "patina/gateway": identity },
-          })),
-          _meta: { "patina/gateway": { catalogDigest: digest(catalog), confirmed: request.confirmOnly } },
-        });
-      }
-      log({ method, tools: tools.length });
-      return ok({ tools });
+    case "tools/list": {
+      if (staticWorkflow) return ok({ tools });
+      const request = params?._meta?.["patina/gateway"];
+      if (request?.format !== format || typeof request.confirmOnly !== "boolean" ||
+          !authorized(request.scope, request.scope?.registration, !request.confirmOnly)) return reply(res, 403);
+      return ok({
+        tools: request.confirmOnly ? [] : catalog.map((tool) => ({
+          ...tool, _meta: { "patina/gateway": identity(tool) },
+        })),
+        _meta: { "patina/gateway": { catalogDigest: digest(catalog), confirmed: request.confirmOnly } },
+      });
+    }
     case "tools/call": {
       const outcome = await call(params, req.headers["x-patina-signature"], req.headers["x-patina-call"], raw).catch(() => ({
         status: 502,
@@ -314,7 +332,11 @@ const server = http.createServer(async (req, res) => {
           ? [record, previous, recent].find((entry) => entry.name === params?.name)?.name
           : undefined;
         log({ method, tool, outcome: outcome.result ? "ok" : "failed" });
-      } else log({ method, tool: tools.find((tool) => tool.name === params?.name)?.name, outcome: outcome.reason ?? (outcome.result.isError ? "tool error" : "ok") });
+      } else {
+        const tool = tools.find((entry) => entry.name === params?.name)?.name;
+        const status = !outcome.result ? "failed" : outcome.result.isError ? "tool error" : "ok";
+        log({ method, tool, outcome: outcome.reason ?? status });
+      }
       return outcome.result ? ok(outcome.result) : reply(res, outcome.status);
     }
     default:
@@ -322,4 +344,7 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, () => log({ listening: server.address().port }));
+server.listen(PORT, () => log({
+  listening: server.address().port,
+  catalogDigest: staticWorkflow ? undefined : digest(catalog),
+}));
