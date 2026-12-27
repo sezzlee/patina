@@ -33,6 +33,8 @@ macro_rules! application_v1_routes {
             post "/workflows" => workflows::submit;
             get "/workflows/by-idempotency-key" => workflows::by_key;
             get "/workflows/{id}" => workflows::get;
+            get "/workflows/{id}/gateway-grant" => runs::gateway_grant::get_workflow;
+            post "/workflows/{id}/gateway-grant" => runs::gateway_grant::rotate_workflow;
             get "/workflows/{id}/events" => workflows::events;
             get "/workflows/{id}/invocations" => workflows::invocations;
             post "/workflows/{id}/cancel" => workflows::cancel;

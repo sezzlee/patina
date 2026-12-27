@@ -49,7 +49,7 @@ For another language, encode `{"format":"gateway-catalog-v1","tools":[...]}` as 
 
 For a [standalone workflow](/docs/guides/catalog#direct-gateway-steps), pass the same grant as `toolGateway` and include `gatewayScopeId` alongside it. Bind this UUID to the bearer at issuance. Check it on every listing, confirmation and call. A workflow called from chat keeps the original `sessionId`. Never switch to an attempt's private session. Calls carry the currently confirmed digest.
 
-Issue a bearer that covers the workflow deadline, including expected approval waits. Workflow grants cannot be renewed. If authentication fails, the step cannot dispatch. An open approval cannot authorize a write without fresh confirmation. Decline it or let the wait expire. Reconcile uncertain writes before starting another workflow.
+Waiting for a person does not extend the gateway bearer’s lifetime. [Renew at the root](#renew-at-the-root) before expiry. A step that fails authentication cannot dispatch. Reconcile uncertain writes before starting another workflow.
 
 ## Serve listing and confirmation
 
@@ -113,7 +113,22 @@ With [forwarded approval](/docs/guides/inputs#gateway-writes), read `actor.getRu
 
 With gateway-owned approval the gateway obtains consent itself. Your application owns any remembered permissions in either mode. A write with an unknown outcome can leave the run in `needs_attention`. Reconcile the operation before taking further action.
 
-For an ordinary run that is running or waiting for input, call `actor.getGatewayGrant(runId)`. Send `actor.rotateGatewayGrant(runId, { expected, productFence, token })` with the returned `attemptId`, `routerFence`, `productFence` and `grantGeneration` in `expected`. Use a different token and a nondecreasing product fence. On conflict, read the authority again. Rotation invalidates pending consent and cannot change the pin. Obtain a new decision for a fresh operation.
+## Renew at the root
+
+For a standalone workflow, use the submitting tenant and actor to call `GET /v1/workflows/{id}/gateway-grant`. POST to the same path with the returned `registration`, `productFence` and `grantGeneration` in `expected`. The SDK sends both requests as follows.
+
+```ts
+const expected = await actor.getWorkflowGatewayGrant(workflowId);
+const renewed = await actor.rotateWorkflowGatewayGrant(workflowId, {
+  expected,
+  productFence: expected.productFence,
+  token: freshToken,
+});
+```
+
+For workflows called from chat, use `actor.getGatewayGrant(runId)` and `actor.rotateGatewayGrant(runId, { expected, productFence, token })` on the running or waiting root run. Its `expected` contains `attemptId`, `routerFence`, `productFence` and `grantGeneration`. The run endpoint still verifies individual steps. Only the root can rotate.
+
+Supply a fresh bearer and keep or raise the product fence. On `404`, check the owner and actor. On `409`, read the current version again. Success increments the generation once across all inheriting workflows and queued, running or parked steps. The catalog pin and scope stay fixed. Questions remain open. Open gateway approvals close as revoked, and earlier consent cannot authorize an unsent write. Obtain fresh consent for a new operation. Never repeat a write that may have been sent. Upgrade every API instance before relying on renewal.
 
 Keep sessions separate across users and access scopes. Start a new session when earlier conversation content should become inaccessible. A model or tool may repeat private information in ordinary text, results or messages. Restrict event and history access accordingly. Avoid logging requests, approvals or responses.
 

@@ -2283,6 +2283,18 @@ export const zWorkflowGatewayGrant = z.strictObject({
     token: z.string().regex(/^[!-~]{16,512}$/)
 });
 
+export const zWorkflowGatewayGrantVersion = z.strictObject({
+    grantGeneration: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    productFence: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    registration: z.int().gte(1)
+});
+
+export const zRotateWorkflowGatewayGrant = z.strictObject({
+    expected: zWorkflowGatewayGrantVersion,
+    productFence: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    token: z.string().regex(/^[!-~]{16,512}$/)
+});
+
 export const zWorkflowId = z.uuid();
 
 export const zEventBody = z.union([
@@ -4137,6 +4149,36 @@ export const zListWorkflowEventsQuery = z.strictObject({
  * Events in sequence order.
  */
 export const zListWorkflowEventsResponse2 = zListWorkflowEventsResponse;
+
+export const zGetWorkflowGatewayGrantHeaders = z.strictObject({
+    'Patina-Tenant': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),
+    'Patina-Actor': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/)
+});
+
+export const zGetWorkflowGatewayGrantPath = z.strictObject({
+    id: zWorkflowId
+});
+
+/**
+ * Live standalone workflow grant version.
+ */
+export const zGetWorkflowGatewayGrantResponse = zWorkflowGatewayGrantVersion;
+
+export const zRotateWorkflowGatewayGrantBody = zRotateWorkflowGatewayGrant;
+
+export const zRotateWorkflowGatewayGrantHeaders = z.strictObject({
+    'Patina-Tenant': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),
+    'Patina-Actor': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/)
+});
+
+export const zRotateWorkflowGatewayGrantPath = z.strictObject({
+    id: zWorkflowId
+});
+
+/**
+ * Live standalone workflow grant version.
+ */
+export const zRotateWorkflowGatewayGrantResponse = zWorkflowGatewayGrantVersion;
 
 export const zListWorkflowInvocationsHeaders = z.strictObject({
     'Patina-Tenant': z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),

@@ -1,6 +1,7 @@
 import json
 import os
 import secrets
+import signal
 import socket
 import subprocess
 from dataclasses import dataclass
@@ -26,6 +27,20 @@ class Gateway:
     log: Path
     catalog_reads: tuple[str, ...]
     catalog_writes: tuple[str, ...]
+
+    process: subprocess.Popen | None = None
+    next_token: str = ""
+
+    def expire_bearer(self, deadline):
+        self.process.send_signal(signal.SIGUSR2)
+        while monotonic() < deadline:
+            if any(
+                json.loads(line).get("outcome") == "renewed"
+                for line in self.log.read_text().splitlines()
+            ):
+                return self.next_token
+            sleep(0.05)
+        raise TimeoutError("Gateway did not expire the original bearer")
 
     @property
     def catalog_digest(self):
@@ -85,6 +100,8 @@ def start_gateway(request, tmp_path, app_key, discovery=None):
         }[discovery],
         () if discovery else Orders.catalog_writes,
     )
+    if discovery == "direct":
+        service.next_token = secrets.token_hex(24)
     with service.log.open("w") as log:
         process = subprocess.Popen(
             ["node", ROOT / "deploy/test-gateway/server.mjs"],
@@ -95,10 +112,13 @@ def start_gateway(request, tmp_path, app_key, discovery=None):
                 "ROUTER_API_URL": API,
                 "ROUTER_APP_KEY": app_key,
                 "GATEWAY_TOKEN": service.token,
+                "PATINA_RENEWED_TOKEN": service.next_token,
                 "ROUTER_MCP_URL": service.url,
             },
             stdout=log,
         )
+
+    service.process = process
 
     def stop_gateway():
         process.terminate()

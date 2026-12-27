@@ -150,6 +150,47 @@ pub(crate) async fn pause(
     .rows_affected() == 1)
 }
 
+pub(crate) async fn gateway_waits(
+    tx: &mut PgConnection,
+    app: ApplicationId,
+    root: Uuid,
+) -> Result<Vec<(RunId, crate::ledger::Guard)>, StoreError> {
+    let runs=query_scalar::<_,Uuid>(
+        "SELECT r.id FROM run r WHERE (r.application_id,r.execution_root_id)=($1,$2)
+           AND r.status='waiting_mcp_task' AND r.cancel_requested_at IS NULL AND r.gateway_fenced_token IS NOT NULL
+           AND EXISTS(SELECT FROM run_input i WHERE (i.application_id,i.run_id,i.wait_generation)=
+              (r.application_id,r.id,r.wait_generation) AND i.source='gateway' AND i.state='open')
+         ORDER BY r.id")
+        .bind(app.0).bind(root).fetch_all(&mut *tx).await?;
+    let mut waits = Vec::with_capacity(runs.len());
+    for id in runs {
+        let run = RunId(id);
+        let guard = crate::ledger::Guard::lock(tx, app, run)
+            .await?
+            .ok_or(StoreError::LedgerInvariant)?;
+        waits.push((run, guard));
+    }
+    Ok(waits)
+}
+
+pub(crate) async fn revoke_gateway(
+    tx: &mut PgConnection,
+    app: ApplicationId,
+    run: RunId,
+    guard: &crate::ledger::Guard,
+) -> Result<bool, StoreError> {
+    query(
+        "UPDATE run_input SET state='closed',resolution='revoked'
+           WHERE (application_id,run_id)=($1,$2) AND source='gateway' AND state='open'",
+    )
+    .bind(app.0)
+    .bind(run.0)
+    .execute(&mut *tx)
+    .await?;
+    ready(tx, app, run).await?;
+    guard.sync_wait(tx, run, None).await
+}
+
 async fn ready(tx: &mut PgConnection, app: ApplicationId, run: RunId) -> Result<(), StoreError> {
     let agent: Option<bool> = query_scalar(
         "UPDATE run r
@@ -959,8 +1000,8 @@ pub(crate) async fn consume(
                 (None, InputResult::Questions { answers })
             }
             ContinuationV1::Write => {
-                let operation = query_scalar(
-                    "SELECT id FROM gateway_operation
+                let (operation, pending): (Uuid, bool) = query_as(
+                    "SELECT id, server_id IS NOT NULL OR state='pending' FROM gateway_operation
                      WHERE (application_id, run_id, input_id) = ($1, $2, $3)",
                 )
                 .bind(run.application_id.0)
@@ -973,7 +1014,8 @@ pub(crate) async fn consume(
                     InputResult::Write {
                         operation,
                         input: first.id,
-                        approved: matches!(first.resolution.as_str(), "approve" | "approve_always"),
+                        approved: pending
+                            && matches!(first.resolution.as_str(), "approve" | "approve_always"),
                     },
                 )
             }

@@ -737,6 +737,36 @@ describe('gateway grants', () => {
     ]);
   });
 
+  it('renews a standalone workflow by registration without a router attempt', async () => {
+    const version = { registration: 7, productFence: 2, grantGeneration: 3 };
+    const rotation = {
+      expected: version,
+      productFence: 2,
+      token: 'replacement-token',
+    };
+    const renewed = { ...version, grantGeneration: 4 };
+    const actor = gatewayActor(async (input, init) => {
+      const request = new Request(input, init);
+      expect(request.url).toBe(
+        `https://router.example/v1/workflows/${id}/gateway-grant`,
+      );
+      expect(request.headers.get('patina-tenant')).toBe('shop');
+      expect(request.headers.get('patina-actor')).toBe('buyer');
+      if (request.method === 'GET') return Response.json(version);
+      expect(request.method).toBe('POST');
+      expect(await request.json()).toEqual(rotation);
+      return Response.json(renewed);
+    });
+    await expect(actor.getWorkflowGatewayGrant(id)).resolves.toEqual(version);
+    await expect(
+      actor.rotateWorkflowGatewayGrant(id, rotation),
+    ).resolves.toEqual(renewed);
+    const invalid = gatewayActor(async () => Response.json(grant));
+    await expect(invalid.getWorkflowGatewayGrant(id)).rejects.toBeInstanceOf(
+      PatinaProtocolError,
+    );
+  });
+
   it('rejects malformed grant authorities on both operations', async () => {
     const actor = gatewayActor(async () =>
       Response.json({ ...grant, grantGeneration: 0 }),

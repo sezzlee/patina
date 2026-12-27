@@ -1443,6 +1443,12 @@ export type RotateGatewayGrant = {
     token: string;
 };
 
+export type RotateWorkflowGatewayGrant = {
+    expected: WorkflowGatewayGrantVersion;
+    productFence: number;
+    token: string;
+};
+
 export type RunAccepted = {
     effectiveResourceLimits?: ResourceLimits | undefined;
     executionNodeId?: string | undefined;
@@ -2962,6 +2968,12 @@ export type WorkflowGatewayGrant = {
     mode: FencedMode;
     productFence: number;
     token: string;
+};
+
+export type WorkflowGatewayGrantVersion = {
+    grantGeneration: number;
+    productFence: number;
+    registration: number;
 };
 
 export type WorkflowId = string;
@@ -6588,6 +6600,96 @@ export type ListWorkflowEventsResponses = {
 };
 
 export type ListWorkflowEventsResponse2 = ListWorkflowEventsResponses[keyof ListWorkflowEventsResponses];
+
+export type GetWorkflowGatewayGrantData = {
+    body?: never | undefined;
+    headers: {
+        'Patina-Tenant': string;
+        'Patina-Actor': string;
+    };
+    path: {
+        id: WorkflowId;
+    };
+    query?: never | undefined;
+    url: '/v1/workflows/{id}/gateway-grant';
+};
+
+export type GetWorkflowGatewayGrantErrors = {
+    /**
+     * Invalid route parameters, scope headers or request.
+     */
+    400: ErrorResponse;
+    /**
+     * The bearer credential is missing or invalid.
+     */
+    401: ErrorResponse;
+    /**
+     * The workflow was not found.
+     */
+    404: ErrorResponse;
+    /**
+     * Internal error.
+     */
+    500: ErrorResponse;
+};
+
+export type GetWorkflowGatewayGrantError = GetWorkflowGatewayGrantErrors[keyof GetWorkflowGatewayGrantErrors];
+
+export type GetWorkflowGatewayGrantResponses = {
+    /**
+     * Live standalone workflow grant version.
+     */
+    200: WorkflowGatewayGrantVersion;
+};
+
+export type GetWorkflowGatewayGrantResponse = GetWorkflowGatewayGrantResponses[keyof GetWorkflowGatewayGrantResponses];
+
+export type RotateWorkflowGatewayGrantData = {
+    body: RotateWorkflowGatewayGrant;
+    headers: {
+        'Patina-Tenant': string;
+        'Patina-Actor': string;
+    };
+    path: {
+        id: WorkflowId;
+    };
+    query?: never | undefined;
+    url: '/v1/workflows/{id}/gateway-grant';
+};
+
+export type RotateWorkflowGatewayGrantErrors = {
+    /**
+     * Invalid route parameters, scope headers or request.
+     */
+    400: ErrorResponse;
+    /**
+     * The bearer credential is missing or invalid.
+     */
+    401: ErrorResponse;
+    /**
+     * The workflow was not found.
+     */
+    404: ErrorResponse;
+    /**
+     * The expected grant does not match the live grant.
+     */
+    409: ErrorResponse;
+    /**
+     * Internal error.
+     */
+    500: ErrorResponse;
+};
+
+export type RotateWorkflowGatewayGrantError = RotateWorkflowGatewayGrantErrors[keyof RotateWorkflowGatewayGrantErrors];
+
+export type RotateWorkflowGatewayGrantResponses = {
+    /**
+     * Live standalone workflow grant version.
+     */
+    200: WorkflowGatewayGrantVersion;
+};
+
+export type RotateWorkflowGatewayGrantResponse = RotateWorkflowGatewayGrantResponses[keyof RotateWorkflowGatewayGrantResponses];
 
 export type ListWorkflowInvocationsData = {
     body?: never | undefined;

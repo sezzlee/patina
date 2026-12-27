@@ -6,7 +6,13 @@ import crypto from "node:crypto";
 import http from "node:http";
 import { isDeepStrictEqual } from "node:util";
 
-const TOKEN = required("GATEWAY_TOKEN");
+let token = required("GATEWAY_TOKEN");
+if (process.env.PATINA_RENEWED_TOKEN) {
+  process.once("SIGUSR2", () => {
+    token = required("PATINA_RENEWED_TOKEN");
+    log({ outcome: "renewed" });
+  });
+}
 const ROUTER = required("ROUTER_API_URL").replace(/\/$/, "");
 const ISSUER = process.env.ROUTER_SIGNING_ISSUER ?? ROUTER;
 const AUDIENCE = process.env.ROUTER_MCP_URL;
@@ -201,7 +207,6 @@ function cancelOrder(meta, arguments_, bodyHash) {
   return outcome;
 }
 
-// Each per-user fixture has one bearer. Bind it on the first authenticated listing.
 let binding;
 function authorized(scope, registration, listing = false) {
   if (scope?.tenantId !== "synthetic" || scope.actorId !== "tester" ||
@@ -217,7 +222,7 @@ function authorized(scope, registration, listing = false) {
 }
 
 async function call(params, signature, jws, raw) {
-  if (!signature || !same(signature, crypto.createHmac("sha256", TOKEN).update(DOMAIN).update(raw).digest("hex"))) {
+  if (!signature || !same(signature, crypto.createHmac("sha256", token).update(DOMAIN).update(raw).digest("hex"))) {
     return { status: 401, reason: "signature" };
   }
   const meta = params?._meta?.["patina/gateway"];
@@ -277,7 +282,7 @@ const server = http.createServer(async (req, res) => {
   if (req.method === "GET" && req.url === "/health") return reply(res, 200, { ok: true });
   if (req.url !== "/mcp") return reply(res, 404);
   if (req.method !== "POST") return reply(res, 405);
-  if (!same(req.headers.authorization ?? "", `Bearer ${TOKEN}`)) {
+  if (!same(req.headers.authorization ?? "", `Bearer ${token}`)) {
     log({ outcome: "unauthorized" });
     return reply(res, 401);
   }

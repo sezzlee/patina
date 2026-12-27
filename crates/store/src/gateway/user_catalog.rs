@@ -447,13 +447,14 @@ pub async fn eligible(
     confirmed: &LiveGateway,
 ) -> Result<Option<Vec<BoundTool>>, StoreError> {
     let mut tx = pool.begin().await?;
+    super::lock_registration(&mut tx, run.application_id).await?;
     let Some(guard) = crate::ledger::Guard::for_fence(&mut tx, run).await? else {
         return Ok(None);
     };
     if !guard.permits(&mut tx, run).await? {
         return Ok(None);
     }
-    let Some(row) = super::lock_live_grant(&mut tx, run).await? else {
+    let Some(row) = super::locked_registration_grant(&mut tx, run).await? else {
         return Ok(None);
     };
     allowed(&mut tx, run, &row, Some(confirmed)).await

@@ -109,6 +109,8 @@ const translations: Record<string, string> = {
   'The run events are no longer available.':
     "Run'ın olayları artık erişilebilir değil.",
   'Too many event streams are open.': 'Çok fazla olay akışı açık.',
+  'Live standalone workflow grant version.':
+    'Doğrudan başlatılan iş akışının geçerli yetki sürümü.',
   'Live fenced gateway authority.':
     'Geçerli fence değerine bağlı gateway yetkisi.',
   'The run or live grant was not found.': 'Run veya geçerli yetki bulunamadı.',
