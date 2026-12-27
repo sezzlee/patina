@@ -184,13 +184,16 @@ async fn delegate_searches_share_remaining_context_for_the_next_turn() -> TestRe
     )
     .await?;
     let session = fixture.session_with_policy(Some(&policy)).await?;
-    let claim = claim_gateway_session(&fixture, session).await?;
+    let mut claim = claim_gateway_session(&fixture, session).await?;
+    let caps = &mut claim.pinned.as_mut().unwrap().capabilities;
+    caps.context_window = Some(96_000);
+    caps.max_output_tokens = Some(96);
     let gateway = crate::gateway::Gateways::default()
         .prepare(&fixture.pool, claim.fence, None)
         .await
         .map_err(|_| "gateway preparation failed")?
         .ok_or("missing gateway")?;
-    let budget = context::Budget::new("openai", "scripted", claim.max_output_tokens);
+    let budget = context::Budget::from_limit(96_000, 96);
     let mut searches = Message::assistant().with_text("x".repeat(budget.input - 28_000));
     for index in 0..10 {
         searches = searches.with_tool_request(
@@ -210,6 +213,7 @@ async fn delegate_searches_share_remaining_context_for_the_next_turn() -> TestRe
     run_with_platform(&fixture.worker(), &claim, Some(&gateway), &provider, false).await;
     let requests = provider.recorded();
     assert_eq!(requests.len(), 4);
+    assert!(requests.iter().all(|r| r.config.max_tokens == Some(96)));
     let results: Vec<_> = requests[2]
         .messages
         .iter()

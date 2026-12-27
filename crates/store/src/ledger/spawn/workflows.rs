@@ -355,12 +355,13 @@ impl Item<'_> {
         if number < 1 {
             return Ok(Outcome::InvalidLimits);
         }
-        let Some((ordinal,max,logical,valid,gateway))=query_as::<_,(i32,i32,Option<Uuid>,bool,bool)>(
+        let Some((ordinal,max,logical,valid,gateway,credential,settings,allowed))=query_as::<_,(i32,i32,Option<Uuid>,bool,bool,Option<String>,Value,Vec<String>)>(
             "SELECT i.ordinal,least(w.max_attempts,(i.request#>>'{retry,maxAttempts}')::int),i.logical_work_id,
                 i.status='pending' AND i.attempts=$4::int-1 AND i.request=$5 AND (i.retry_at IS NULL OR i.retry_at<=clock_timestamp())
                 AND (i.attempts=0 OR NOT workflow_step_has_write(i.application_id,w.execution_root_id,i.workflow_id,i.ordinal,i.attempts)),
-                i.target_identity->>'kind'='tool'
+                i.target_identity->>'kind'='tool', pr.credential_ref, coalesce(pr.settings,'{}'), coalesce(pr.allowed_models,'{}')
              FROM workflow_invocation i JOIN workflow w ON (w.application_id,w.id,w.snapshot_id)=(i.application_id,i.workflow_id,i.snapshot_id)
+             LEFT JOIN profile_revision pr ON (pr.profile_id,pr.revision)=(i.profile_id,i.profile_revision)
              WHERE (i.application_id,i.workflow_id,i.path)=($1,$2,$3) AND i.target_identity=w.targets->i.node_id
                AND i.target_identity->>'kind'=i.request#>>'{target,kind}'
                AND i.request->>'path'=i.path AND i.request->>'nodeId'=i.node_id
@@ -398,15 +399,17 @@ impl Item<'_> {
             max,
             ordinal,
         };
+        let models =
+            crate::admin::models::snapshot(tx, credential.as_deref(), &settings, &allowed).await?;
         let session=SessionId(query_scalar(
             "INSERT INTO session(application_id,tenant_id,actor_id,workflow_id,profile_id,profile_revision,execution_policy,
-                snapshot_id,agent_identity,agent_body,gateway_target)
+                snapshot_id,agent_identity,agent_body,gateway_target,model_capabilities)
              SELECT w.application_id,w.tenant_id,w.actor_id,w.id,i.profile_id,i.profile_revision,w.request->'policy',
                 i.snapshot_id,i.target_identity->'agent',i.request#>'{target,definition}',
-                CASE WHEN i.target_identity->>'kind'='tool' THEN i.request->'target' END
+                CASE WHEN i.target_identity->>'kind'='tool' THEN i.request->'target' END, $4
              FROM workflow_invocation i JOIN workflow w ON (w.application_id,w.id)=(i.application_id,i.workflow_id)
              WHERE (i.application_id,i.workflow_id,i.ordinal)=($1,$2,$3) RETURNING id")
-            .bind(app.0).bind(workflow.0).bind(ordinal).fetch_one(&mut **tx).await?);
+            .bind(app.0).bind(workflow.0).bind(ordinal).bind(models).fetch_one(&mut **tx).await?);
         let outcome = if gateway {
             self.gateway(tx, workflow, session, &attempt).await?
         } else {

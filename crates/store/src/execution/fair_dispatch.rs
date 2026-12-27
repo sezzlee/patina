@@ -265,7 +265,7 @@ const LOCK_RUN_SQL: &str = concat!(
             r.deadline_ms, r.max_output_tokens, r.model,coalesce(p.settings,'{}') ||
  CASE WHEN s.agent_body#>>'{tools,questions}'='false' THEN jsonb_build_object('askUser',false) ELSE '{}'::jsonb END ||
  CASE WHEN s.agent_body#>>'{tools,delegation}'='false' THEN jsonb_build_object('delegate',false) ELSE '{}'::jsonb END AS settings,p.credential_ref,r.retry_provider,
-            r.reasoning_effort,
+            s.model_capabilities -> coalesce(r.model,p.settings->>'model') AS pinned, r.reasoning_effort,
             r.tool_overrides @> '{\"webSearch\":{\"mode\":\"off\"}}'::jsonb AS web_search_off,
             (p.capabilities -> 'imageInput') = 'true' AS image_input,
             s.profile_id, s.profile_revision,s.agent_identity,

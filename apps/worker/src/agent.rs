@@ -789,7 +789,13 @@ impl AgentRun<'_> {
             !provider_tools.is_empty(),
             codex_filters,
         )?;
-        if let ModelSource::Subscription(source) = &source {
+        if self
+            .run
+            .pinned
+            .as_ref()
+            .is_none_or(|model| model.variants.is_empty())
+            && let ModelSource::Subscription(source) = &source
+        {
             config.model_name = source
                 .resolve_model(&config.model_name, requested_effort(self.run))
                 .await?;
@@ -801,7 +807,7 @@ impl AgentRun<'_> {
         let instructions = provider_instructions(self.run);
 
         let model = &config.model_name;
-        let mut budget = context::Budget::new(provider, model, self.run.max_output_tokens);
+        let mut budget = context::Budget::for_run(self.run, provider, &config);
         #[cfg(test)]
         if let Some(limit) = self.test_context_limit {
             budget = context::Budget::from_limit(limit, self.run.max_output_tokens);
@@ -2084,18 +2090,61 @@ fn requested_effort(run: &ClaimedRun) -> Option<&str> {
         .or_else(|| run.settings.get("effort").and_then(Value::as_str))
 }
 
+fn base_model(run: &ClaimedRun, provider: &str, model: &str) -> Result<ModelConfig, RunError> {
+    use oi_kit_provider_types::{canonical::ThinkingMode, model::ThinkingOverride};
+    use patina_contracts::admin::ModelThinkingMode;
+
+    let mut config = ModelConfig::new(model).with_default_max_tokens(Some(run.max_output_tokens));
+    let Some(pinned) = &run.pinned else {
+        return Ok(config);
+    };
+    let caps = &pinned.capabilities;
+    if provider != "chatgpt_codex" {
+        config.max_tokens = Some(pinned.output_limit(run.max_output_tokens));
+    }
+    if provider == "antigravity" && !pinned.variants.is_empty() {
+        config.model_name = patina_providers::antigravity::resolve_variant(
+            model,
+            &pinned.variants,
+            requested_effort(run),
+        )
+        .map_err(|_| {
+            RunError::Failed(failure(
+                FailureCode::UnsupportedCapability,
+                "The model does not offer this reasoningEffort.",
+            ))
+        })?;
+    }
+    let thinking = if matches!(provider, "anthropic" | "claude") {
+        caps.thinking_supported.map(|supported| ThinkingOverride {
+            supported,
+            mode: match caps.thinking_mode {
+                Some(ModelThinkingMode::Adaptive) => Some(ThinkingMode::Adaptive),
+                Some(ModelThinkingMode::AlwaysOnAdaptive) => Some(ThinkingMode::AlwaysOnAdaptive),
+                Some(ModelThinkingMode::Budget) => Some(ThinkingMode::Enabled),
+                _ => None,
+            },
+        })
+    } else if is_gemini_provider(provider) {
+        pinned.google_thinking.map(|supported| ThinkingOverride {
+            supported,
+            mode: None,
+        })
+    } else {
+        None
+    };
+    if let Some(thinking) = thinking {
+        config = config.with_thinking_override(thinking);
+    }
+    Ok(config)
+}
+
 fn model_config(
     run: &ClaimedRun,
     provider: &str,
     has_function_tools: bool,
     codex_filters: bool,
 ) -> Result<(ModelConfig, Option<jsonschema::Validator>), RunError> {
-    if run.max_output_tokens < MIN_OUTPUT_TOKENS {
-        return Err(RunError::Failed(failure(
-            FailureCode::UnsupportedCapability,
-            "The profile cannot enforce maxOutputTokens.",
-        )));
-    }
     let model = patina_store::profiles::effective_model(&run.settings, run.model.as_deref())
         .filter(|model| !model.is_empty())
         .ok_or_else(|| {
@@ -2104,6 +2153,13 @@ fn model_config(
                 "The profile has no configured model.",
             ))
         })?;
+    let config = base_model(run, provider, model)?;
+    if config.max_output_tokens() < MIN_OUTPUT_TOKENS {
+        return Err(RunError::Failed(failure(
+            FailureCode::UnsupportedCapability,
+            "The profile cannot enforce maxOutputTokens.",
+        )));
+    }
     if !patina_store::profiles::allows_reasoning_effort(
         &run.settings,
         Some(model),
@@ -2159,9 +2215,7 @@ fn model_config(
     } else {
         None
     };
-    let mut config = ModelConfig::new(model)
-        .with_default_max_tokens(Some(run.max_output_tokens))
-        .with_merged_request_params(params);
+    let mut config = config.with_merged_request_params(params);
     if uses_native_thinking {
         let effort = match effort {
             Some("minimal") => Some(ThinkingEffort::Low),
@@ -2654,6 +2708,7 @@ mod provider_request_tests {
             deadline_ms: Some(60_000),
             resumed: false,
             access: patina_store::execution::ClaimAccess::Execute,
+            pinned: None,
             max_output_tokens: 4096,
             model: None,
             settings: json!({"model": model, "allowedReasoningEfforts": [effort]}),
@@ -2688,6 +2743,139 @@ mod provider_request_tests {
         assert_ne!(first, next);
         run.fence.application_id = uuid::Uuid::now_v7().into();
         assert_ne!(next, key(&run, "openai"));
+    }
+
+    #[test]
+    fn provider_request_bytes_match_for_bundled_models() {
+        use patina_contracts::admin::{ModelCapabilities, ModelThinkingMode};
+        use patina_store::admin::models::PinnedModel;
+        for (provider, model, catalog) in [
+            ("anthropic", "claude-sonnet-4-6", "anthropic"),
+            ("claude", "claude-sonnet-4-6", "anthropic"),
+            ("google", "gemini-2.5-flash", "google"),
+            ("antigravity", "gemini-4-neon", "google"),
+            ("openai", "gpt-5.2", "openai"),
+            ("chatgpt_codex", "gpt-5.2", "openai"),
+        ] {
+            let mut run = schema_run(model, "medium");
+            run.output_schema = None;
+            let messages = [Message::user().with_text("Classify")];
+            let bytes = |run: &ClaimedRun| {
+                let (config, _) = model_config(run, provider, false, true).ok().unwrap();
+                let body = match catalog {
+                    "anthropic" => anthropic::create_request(
+                        catalog,
+                        &config,
+                        "system",
+                        &messages,
+                        &[],
+                        anthropic::AnthropicFormatOptions::default(),
+                    ),
+                    "google" => google::create_request(&config, "system", &messages, &[]),
+                    _ => create_responses_request(&config, "system", &messages, &[]),
+                }
+                .unwrap();
+                serde_json::to_vec(&body).unwrap()
+            };
+            let original = bytes(&run);
+            let entry = oi_kit_provider_types::canonical::maybe_get_canonical_model(catalog, model)
+                .unwrap();
+            run.pinned = Some(PinnedModel {
+                capabilities: ModelCapabilities {
+                    context_window: Some(entry.limit.context),
+                    max_output_tokens: entry.limit.output,
+                    thinking_supported: entry.reasoning,
+                    thinking_mode: (catalog == "anthropic").then_some(ModelThinkingMode::Adaptive),
+                    ..Default::default()
+                },
+                google_thinking: (catalog == "google").then_some(true),
+                ..Default::default()
+            });
+            assert_eq!(original, bytes(&run), "{provider}");
+        }
+    }
+
+    #[test]
+    fn provider_request_uses_pinned_limits_and_thinking_without_a_catalog_entry() {
+        use patina_contracts::admin::{ModelCapabilities, ModelThinkingMode};
+        use patina_store::admin::models::PinnedModel;
+        let mut run = schema_run("claude-unlisted", "xhigh");
+        run.output_schema = None;
+        run.pinned = Some(PinnedModel {
+            capabilities: ModelCapabilities {
+                context_window: Some(512_000),
+                max_output_tokens: Some(3000),
+                thinking_supported: Some(true),
+                thinking_mode: Some(ModelThinkingMode::Adaptive),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let messages = [Message::user().with_text("Hi")];
+        let (config, _) = model_config(&run, "claude", false, true).ok().unwrap();
+        assert_eq!(
+            context::Budget::for_run(&run, "claude", &config).input,
+            506_952
+        );
+        let body = anthropic::create_request(
+            "anthropic",
+            &config,
+            "",
+            &messages,
+            &[],
+            anthropic::AnthropicFormatOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(body["thinking"]["type"], "adaptive");
+        assert_eq!(body["output_config"]["effort"], "max");
+        assert_eq!(body["max_tokens"], 3000);
+        assert!(!body.to_string().contains("thinking_override"));
+
+        run.settings["model"] = json!("gemini-9-unlisted");
+        run.reasoning_effort = Some("high".into());
+        run.settings["allowedReasoningEfforts"] = json!(["high"]);
+        run.pinned = Some(PinnedModel {
+            capabilities: ModelCapabilities {
+                input_token_limit: Some(512_000),
+                max_output_tokens: Some(3000),
+                ..Default::default()
+            },
+            google_thinking: Some(true),
+            ..Default::default()
+        });
+        let (config, _) = model_config(&run, "google", false, true).ok().unwrap();
+        assert_eq!(
+            context::Budget::for_run(&run, "google", &config).input,
+            509_952
+        );
+        let body = google::create_request(&config, "", &messages, &[]).unwrap();
+        assert_eq!(body["generationConfig"]["maxOutputTokens"], 3000);
+        assert_eq!(
+            body["generationConfig"]["thinkingConfig"]["thinkingLevel"],
+            "high"
+        );
+        run.pinned.as_mut().unwrap().google_thinking = Some(false);
+        let (config, _) = model_config(&run, "google", false, true).ok().unwrap();
+        let body = google::create_request(&config, "", &messages, &[]).unwrap();
+        assert!(body["generationConfig"].get("thinkingConfig").is_none());
+
+        run.settings["model"] = json!("gpt-5.4");
+        run.pinned = Some(PinnedModel {
+            capabilities: ModelCapabilities {
+                context_window: Some(272_000),
+                max_output_tokens: Some(3000),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let (config, _) = model_config(&run, "chatgpt_codex", false, true)
+            .ok()
+            .unwrap();
+        assert_eq!(config.max_tokens, Some(4096));
+        assert_eq!(
+            context::Budget::for_run(&run, "chatgpt_codex", &config).input,
+            265_856
+        );
     }
 
     #[test]
@@ -3528,10 +3716,13 @@ mod tests {
                 .await?,
             patina_store::runs::AcceptRunOutcome::Accepted(_)
         ));
-        let claim = fixture
+        let mut claim = fixture
             .claim()
             .await
             .map_err(|_| "could not claim summary test compaction run")?;
+        let caps = &mut claim.pinned.as_mut().unwrap().capabilities;
+        caps.context_window = Some(70_000);
+        caps.max_output_tokens = Some(96);
         let provider = RecordingProvider::new(
             "openai",
             [
@@ -3568,11 +3759,10 @@ mod tests {
         )?;
         let catalog = Catalog::new([definition])?;
         worker
-            .supervise(&claim, &CancellationToken::new(), |mut agent| {
+            .supervise(&claim, &CancellationToken::new(), |agent| {
                 let provider = &provider;
                 let catalog = &catalog;
                 async move {
-                    agent.test_context_limit = Some(70_000);
                     agent
                         .execute_with_tools(ModelSource::ApiKey(provider), catalog, &NoTools)
                         .await
@@ -3584,6 +3774,7 @@ mod tests {
         assert_eq!((row.input_tokens, row.output_tokens), (Some(24), Some(12)));
         let requests = provider.recorded();
         assert_eq!(requests.len(), 3);
+        assert!(requests.iter().all(|r| r.config.max_tokens == Some(96)));
         assert_eq!(requests[0].tools, ["test_tool"]);
         assert!(requests[1].wire.starts_with(&requests[0].wire));
         assert!(!requests[2].wire.starts_with(&requests[0].wire));
@@ -3647,10 +3838,11 @@ mod tests {
                 .await?,
             patina_store::runs::AcceptRunOutcome::Accepted(_)
         ));
-        let next = fixture
+        let mut next = fixture
             .claim()
             .await
             .map_err(|_| "could not claim summary test replay run")?;
+        next.pinned.clone_from(&claim.pinned);
         let follow_up = RecordingProvider::new(
             "openai",
             [(vec![Message::assistant().with_text("continued")], None)],

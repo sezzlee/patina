@@ -10,6 +10,11 @@
 through `[patch.crates-io]`. Upgrade both pins together and reapply the changes
 to the new `oi-kit-provider-types`.
 
+- `src/model.rs` carries optional thinking overrides through request recovery.
+  `src/formats/anthropic.rs` uses the pinned mode for replay, thinking and
+  explicit disable. `src/formats/google.rs` honors explicit provider support
+  while retaining the existing family rules for budgets and levels.
+
 - `oi-kit-provider-types/src/conversation/token_usage.rs` exposes a task-local
   observation of counters read from the Anthropic and Google streams before
   completion. Their formatters still yield only final usage. On interruption,

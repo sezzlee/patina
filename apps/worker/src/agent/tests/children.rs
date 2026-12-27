@@ -316,6 +316,7 @@ async fn join(
     );
     for _ in 0..2 {
         let child = f.claim().await?;
+        assert!(child.pinned.is_some());
         let text = if child.input["text"] == "private first task" {
             large
         } else {

@@ -62,6 +62,7 @@ struct Selection {
     adapter: Option<String>,
     credential_ref: Option<String>,
     settings: Option<Value>,
+    allowed_models: Option<Vec<String>>,
 }
 
 pub async fn create_session(
@@ -89,7 +90,7 @@ pub(crate) async fn create_session_in_transaction(
     workflow_id: Option<WorkflowId>,
 ) -> Result<CreateSessionOutcome, StoreError> {
     let selected = query_as::<_, Selection>(
-        "SELECT pr.revision, pr.adapter, pr.credential_ref, pr.settings
+        "SELECT pr.revision, pr.adapter, pr.credential_ref, pr.settings, pr.allowed_models
          FROM application_profile ap
          LEFT JOIN profile_revision pr ON pr.profile_id = ap.profile_id AND pr.revision = $3
          WHERE ap.application_id = $1::uuid AND ap.profile_id = $2::text",
@@ -126,9 +127,16 @@ pub(crate) async fn create_session_in_transaction(
     )? {
         return Ok(CreateSessionOutcome::PolicyRefused(refusal));
     }
+    let models = crate::admin::models::snapshot(
+        tx,
+        selected.credential_ref.as_deref(),
+        settings,
+        selected.allowed_models.as_deref().unwrap_or_default(),
+    )
+    .await?;
     let session = query_as(
-        "INSERT INTO session (application_id, tenant_id, actor_id, profile_id, profile_revision, execution_policy, workflow_id)
-         VALUES ($1::uuid, $2::text, $3::text, $4::text, $5::int, $6::jsonb, $7)
+        "INSERT INTO session (application_id, tenant_id, actor_id, profile_id, profile_revision, execution_policy, workflow_id, model_capabilities)
+         VALUES ($1::uuid, $2::text, $3::text, $4::text, $5::int, $6::jsonb, $7, $8)
          RETURNING *",
     )
     .bind(scope.application_id.0)
@@ -138,6 +146,7 @@ pub(crate) async fn create_session_in_transaction(
     .bind(revision)
     .bind(policy)
     .bind(workflow_id.map(|id| id.0))
+    .bind(models)
     .fetch_one(tx)
     .await?;
     Ok(CreateSessionOutcome::Created(session))

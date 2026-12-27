@@ -120,6 +120,7 @@ struct AdmissionState {
     agent_adapter: bool,
     adapter: String,
     settings: Value,
+    pinned: Option<sqlx::types::Json<crate::admin::models::PinnedModel>>,
     credential_ref: Option<String>,
     #[sqlx(flatten)]
     envelope: Envelope,
@@ -139,6 +140,24 @@ struct AdmissionState {
 }
 
 impl AdmissionState {
+    fn unsupported_effort(&self, admission: &RunAdmission<'_>) -> bool {
+        let Some(model) = &self.pinned else {
+            return false;
+        };
+        admission
+            .options
+            .reasoning_effort
+            .map(ReasoningEffort::as_str)
+            .or_else(|| self.settings.get("effort")?.as_str())
+            .is_some_and(|effort| {
+                crate::admin::models::unsupported_effort(
+                    model.capabilities.thinking_mode,
+                    model.capabilities.reasoning_efforts.as_deref(),
+                    effort,
+                )
+            })
+    }
+
     /// A sandbox that can reach named hosts could carry tool data out, so it gets no data tools.
     fn opens_box_network(&self) -> bool {
         self.execution_policy.as_ref().is_some_and(|policy| {
@@ -257,6 +276,11 @@ async fn check_and_accept_run(
     }
     if state.has_retained_receipt {
         return Ok(AcceptRunOutcome::IdempotencyConflict);
+    }
+    if state.unsupported_effort(admission) {
+        return Ok(AcceptRunOutcome::UnsupportedFeature(
+            UnsupportedFeature::ReasoningEffort,
+        ));
     }
     if let Some(field) = admission.unsupported_limit {
         return Ok(AcceptRunOutcome::UnsupportedLimit(field));
@@ -523,7 +547,7 @@ async fn admission_state(
     // still reads other tables as of before the wait, and would not count
     // the run that was accepted in the meantime.
     Ok(query_as(
-        "SELECT pr.max_model_calls,
+        "SELECT pr.max_model_calls, target.model_capabilities -> coalesce($6::text, pr.settings->>'model') AS pinned,
                 -- Any live member can be called later in this job, even if the lead has no pins.
                 coalesce(x.manifest ? 'stepWorkflows',false) OR peers.nested AS requires_nested_workflow,
                 coalesce(x.manifest ? 'requiresPlanning',false) OR peers.planning AS requires_planning, target.tenant_id, target.actor_id, target.workflow_id,
@@ -590,6 +614,7 @@ async fn admission_state(
     .bind(admission.idempotency_key)
     .bind(admission.include_receipt)
     .bind(workflow_path)
+    .bind(admission.model)
     .fetch_optional(tx)
     .await?)
 }
@@ -617,7 +642,8 @@ pub(crate) async fn check_child(
     {
         return Ok(Outcome::Busy);
     }
-    if (gateway && state.opens_box_network())
+    if state.unsupported_effort(admission)
+        || (gateway && state.opens_box_network())
         || !state.agent_adapter
         || refuse_policy(
             &state.envelope,

@@ -33,7 +33,7 @@ impl KeyFixture {
         let id = query_scalar(
             "INSERT INTO provider_key (name, provider, hint, key_id, sealed_secret, models,
                                        verified_at, checked_at, updated_at)
-             VALUES ($1, 'openai', 'test', $1, 'sealed', '[{\"id\":\"old\"}]',
+             VALUES ($1, 'openai', 'test', $1, 'sealed', '[{\"id\":\"old\",\"displayName\":null,\"efforts\":[]}]',
                      now(), now() - $2::interval, now()) RETURNING id",
         )
         .bind(&name)
@@ -87,6 +87,10 @@ fn row(models: serde_json::Value, flags: &[&str]) -> Row {
         models,
         flags: flags.iter().map(|flag| (*flag).to_owned()).collect(),
     }
+}
+
+fn old_models() -> serde_json::Value {
+    json!([{"id": "old", "displayName": null, "efforts": []}])
 }
 
 #[tokio::test]
@@ -153,24 +157,21 @@ async fn each_outcome_records_only_what_it_proves_and_releases_the_key() -> Test
             KeyCheckOutcome::Valid {
                 models: Some(&empty),
             },
-            row(json!([{"id":"old"}]), &["verified_now", "checked"]),
+            row(old_models(), &["verified_now", "checked"]),
         ),
         (
             KeyCheckOutcome::Valid {
                 models: Some(&malformed),
             },
-            row(json!([{"id":"old"}]), &["verified_now", "checked"]),
+            row(old_models(), &["verified_now", "checked"]),
         ),
         (
             KeyCheckOutcome::Rejected,
-            row(
-                json!([{"id": "old"}]),
-                &["verified_before", "rejected", "checked"],
-            ),
+            row(old_models(), &["verified_before", "rejected", "checked"]),
         ),
         (
             KeyCheckOutcome::Unavailable,
-            row(json!([{"id": "old"}]), &["verified_before", "checked"]),
+            row(old_models(), &["verified_before", "checked"]),
         ),
     ] {
         let key = KeyFixture::new(Some("7 hours")).await?;
@@ -206,7 +207,7 @@ async fn an_accepted_check_clears_an_earlier_rejection() -> TestResult {
     record_key_check(&key.pool, &claimed, KeyCheckOutcome::Valid { models: None }).await?;
     assert_eq!(
         key.row().await?,
-        row(json!([{"id": "old"}]), &["verified_now", "checked"])
+        row(old_models(), &["verified_now", "checked"])
     );
     Ok(())
 }

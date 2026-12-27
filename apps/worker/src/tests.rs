@@ -274,25 +274,36 @@ impl Fixture {
         options: patina_store::runs::RunOptions<'_>,
         tools: patina_store::runs::RequestedTools<'_>,
     ) -> TestResult<AcceptRunOutcome> {
+        let input = json!({"kind": "text", "text": text});
         let request = RunAdmission {
-            application_id: self.app,
-            session_id,
             idempotency_key,
-            request_digest: &[1; 32],
-            include_receipt: true,
-            input: &json!({"kind": "text", "text": text}),
             instructions: Some(
                 &json!({"system": "system instruction", "developer": "developer instruction"}),
             ),
-            output_schema: None,
             deadline_ms: deadline_ms.into(),
+            options,
+            ..self.admission(session_id, &input)
+        };
+        Ok(patina_store::runs::accept_run_with_tools(&self.pool, &request, tools).await?)
+    }
+
+    fn admission<'a>(&self, session_id: SessionId, input: &'a Value) -> RunAdmission<'a> {
+        RunAdmission {
+            application_id: self.app,
+            session_id,
+            idempotency_key: "run",
+            request_digest: &[1; 32],
+            include_receipt: true,
+            input,
+            instructions: None,
+            output_schema: None,
+            deadline_ms: Some(60_000),
             max_output_tokens: 128,
             model: None,
             weight: 1,
             unsupported_limit: None,
-            options,
-        };
-        Ok(patina_store::runs::accept_run_with_tools(&self.pool, &request, tools).await?)
+            options: patina_store::runs::RunOptions::default(),
+        }
     }
 
     pub(crate) async fn enqueue(&self, deadline_ms: impl Into<Option<i32>>) -> TestResult<RunId> {

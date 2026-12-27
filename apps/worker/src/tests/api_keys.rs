@@ -16,6 +16,96 @@ const KEY: &str = "fixture-key-123456789";
 mod long_box;
 
 #[tokio::test]
+async fn session_models_survive_refresh_and_reclaim_but_new_sessions_see_new_limits() -> TestResult
+{
+    use patina_contracts::v1::ReasoningEffort;
+    use patina_store::execution::{recover_expired_runs, release_for_recovery};
+
+    let f = Fixture::new(None).await?;
+    query("UPDATE profile_revision SET allowed_models=ARRAY['alternate'], settings=settings || $2 WHERE profile_id=$1")
+        .bind(&f.profile.0).bind(json!({"allowedReasoningEfforts":["high"],"callModels":["scripted","alternate"]}))
+        .execute(&f.pool).await?;
+    let models = |limit, efforts: Vec<&str>| {
+        json!([
+            {"id":"scripted", "displayName":null, "efforts":[], "capabilities":{"contextWindow":limit}},
+            {"id":"alternate", "displayName":null, "efforts":efforts, "capabilities":{"contextWindow":limit+1, "maxOutputTokens":64,"thinkingSupported":true,"thinkingMode":"adaptive"}}
+        ])
+    };
+    let refresh = "UPDATE provider_key SET provider='anthropic', models=$2 WHERE name=$1";
+    query(refresh)
+        .bind(&f.profile.0)
+        .bind(models(300_000, vec!["high"]))
+        .execute(&f.pool)
+        .await?;
+    let old = f.session().await?;
+    query(refresh)
+        .bind(&f.profile.0)
+        .bind(models(200_000, vec!["low"]))
+        .execute(&f.pool)
+        .await?;
+    let new = f.session().await?;
+    let input = json!({"kind":"text","text":"hi"});
+    let mut request = f.admission(new, &input);
+    request.model = Some("alternate");
+    request.options.reasoning_effort = Some(ReasoningEffort::High);
+    assert!(matches!(
+        accept_run(&f.pool, &request).await?,
+        AcceptRunOutcome::UnsupportedFeature(patina_store::UnsupportedFeature::ReasoningEffort)
+    ));
+    request.session_id = old;
+    assert!(matches!(
+        accept_run(&f.pool, &request).await?,
+        AcceptRunOutcome::Accepted(_)
+    ));
+    let claim = f.claim().await?;
+    let caps = claim.pinned.unwrap().capabilities;
+    assert_eq!(
+        (caps.context_window, caps.max_output_tokens),
+        (Some(300_001), Some(64))
+    );
+    release_for_recovery(&f.pool, claim.fence).await?;
+    assert_eq!(recover_expired_runs(&f.pool, Some(f.app)).await?, 1);
+    assert_eq!(f.claim().await?.pinned.unwrap().capabilities, caps);
+    let snapshot: Value =
+        query_scalar("SELECT model_capabilities FROM session WHERE application_id=$1 AND id=$2")
+            .bind(f.app.0)
+            .bind(new.0)
+            .fetch_one(&f.pool)
+            .await?;
+    assert_eq!(snapshot["scripted"]["contextWindow"], 200_000);
+    assert_eq!(snapshot["alternate"]["contextWindow"], 200_001);
+    Ok(())
+}
+
+#[tokio::test]
+async fn legacy_session_keeps_unpinned_model_behavior() -> TestResult {
+    let f = Fixture::new(None).await?;
+    f.neutral(json!({"effort":"high"})).await?;
+    query("UPDATE provider_key SET provider='anthropic',models=$2 WHERE name=$1")
+        .bind(&f.profile.0)
+        .bind(json!([{"id":"scripted","displayName":null,"efforts":[],
+            "capabilities":{"reasoningEfforts":["low"]}}]))
+        .execute(&f.pool)
+        .await?;
+    let session = f.session().await?;
+    assert!(matches!(
+        f.submit(session, 60_000).await?,
+        AcceptRunOutcome::UnsupportedFeature(patina_store::UnsupportedFeature::ReasoningEffort)
+    ));
+    query("UPDATE session SET model_capabilities=NULL WHERE application_id=$1 AND id=$2")
+        .bind(f.app.0)
+        .bind(session.0)
+        .execute(&f.pool)
+        .await?;
+    assert!(matches!(
+        f.submit(session, 60_000).await?,
+        AcceptRunOutcome::Accepted(_)
+    ));
+    assert!(f.claim().await?.pinned.is_none());
+    Ok(())
+}
+
+#[tokio::test]
 async fn api_key_worker_streams_anthropic_and_gemini_with_catalog_cost_and_key_cooldown()
 -> TestResult {
     let sealer = ProviderKeySealer::parse(

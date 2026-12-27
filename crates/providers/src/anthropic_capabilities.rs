@@ -18,8 +18,8 @@ pub(crate) fn anthropic(model: &Value) -> ModelCapabilities {
     let mode = match (supported, adaptive, disabled) {
         (Some(false), _, _) => Some(Disabled),
         (_, Some(true), Some(true)) => Some(Adaptive),
-        (_, Some(true), Some(false)) => Some(AlwaysOnAdaptive),
-        (_, Some(true), None) => None,
+        // Anthropic lists `disabled` for every model whose thinking can be turned off.
+        (_, Some(true), Some(false) | None) => Some(AlwaysOnAdaptive),
         _ if enabled == Some(true) => Some(Budget),
         _ => None,
     };

@@ -151,6 +151,9 @@ impl ApiError {
 
     pub(crate) fn unsupported_feature(feature: UnsupportedFeature) -> Self {
         match feature {
+            UnsupportedFeature::ReasoningEffort => Self::unsupported(
+                "The selected reasoningEffort is unavailable for this session's model.",
+            ),
             UnsupportedFeature::UnsupportedAdapter => {
                 Self::forbidden("The profile is not available to this application.")
             }
