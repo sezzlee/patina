@@ -117,7 +117,11 @@ fn fold(text: &str) -> (String, String) {
             words.push(' ');
         }
         lower = c.is_lowercase();
-        let c = if c == 'ı' { 'i' } else { c };
+        let c = match c {
+            'ı' => 'i',
+            'ς' => 'σ',
+            _ => c,
+        };
         for folded in c.to_lowercase() {
             raw.push(folded);
             words.push(folded);
@@ -174,9 +178,17 @@ const FUNCTION_WORDS: &[&str] = &[
     "who", "with",
 ];
 
+#[derive(Default, PartialEq, Eq, PartialOrd, Ord)]
+enum Exact {
+    #[default]
+    None,
+    Folded,
+    Spelling,
+}
+
 #[derive(Default)]
 struct Rank {
-    exact: bool,
+    exact: Exact,
     score: f64,
 }
 
@@ -184,6 +196,7 @@ type Candidate<'a> = (&'a Definition, &'a Target);
 
 fn ranked<'a>(
     query: &str,
+    spelling: &str,
     candidates: &[Candidate<'a>],
 ) -> Vec<(Rank, &'a Definition, &'a Target)> {
     if query.is_empty() {
@@ -192,6 +205,7 @@ fn ranked<'a>(
             .map(|&(d, t)| (Rank::default(), d, t))
             .collect();
     }
+    let spelling = spelling.to_lowercase();
     let mut terms: Vec<_> = query
         .split_whitespace()
         .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric()))
@@ -214,7 +228,18 @@ fn ranked<'a>(
     for &(definition, target) in candidates {
         let name = fold(&target.original);
         let server = fold(&target.server);
-        let exact = query == name.0 || query == format!("{}.{}", server.0, name.0);
+        let exact = if query == name.0 || query == format!("{}.{}", server.0, name.0) {
+            let original = target.original.to_lowercase();
+            if spelling == original
+                || spelling == format!("{}.{original}", target.server.to_lowercase())
+            {
+                Exact::Spelling
+            } else {
+                Exact::Folded
+            }
+        } else {
+            Exact::None
+        };
         let description = fold(definition.tool.description.as_deref().unwrap_or_default());
         let fields =
             [name, server, description].map(|(raw, words)| Field::new(&raw, &words, &terms));
@@ -222,7 +247,7 @@ fn ranked<'a>(
         for (total, field) in lengths.iter_mut().zip(&fields) {
             *total += field.length;
         }
-        let mut matched = exact;
+        let mut matched = exact != Exact::None;
         for (i, df) in doc_frequency.iter_mut().enumerate() {
             if fields.iter().any(|field| field.counts[i] > 0.0) {
                 matched = true;
@@ -304,7 +329,8 @@ pub fn search<'a>(
     budget: usize,
     unavailable: &BTreeMap<String, &'static str>,
 ) -> Result<String, &'static str> {
-    let (query, _) = fold(input["query"].as_str().unwrap_or_default().trim());
+    let spelling = input["query"].as_str().unwrap_or_default().trim();
+    let (query, _) = fold(spelling);
     let server = input["server"].as_str();
     let limit = usize::try_from(input["limit"].as_u64().unwrap_or(5))
         .unwrap_or(5)
@@ -312,7 +338,7 @@ pub fn search<'a>(
     let candidates: Vec<_> = eligible
         .filter(|(_, target)| server.is_none_or(|name| name == target.server))
         .collect();
-    let mut matches = ranked(&query, &candidates);
+    let mut matches = ranked(&query, spelling, &candidates);
     matches.sort_unstable_by(|(a, _, left), (b, _, right)| {
         b.exact
             .cmp(&a.exact)
@@ -524,11 +550,37 @@ mod tests {
     }
 
     #[test]
+    fn exact_spelling_precedes_folded_names_and_partial_matches() {
+        let catalog = Catalog::new([
+            tool("docs", "resume"),
+            tool("docs", "résumé"),
+            tool("docs", "isik"),
+            tool("docs", "ışık"),
+            remote(
+                "docs",
+                "resume_resume",
+                "resume resume",
+                &json!({"type":"object"}),
+            ),
+        ])
+        .unwrap();
+        for (query, expected) in [
+            ("RÉSUMÉ", vec!["résumé", "resume", "resume_resume"]),
+            ("resume", vec!["resume", "résumé", "resume_resume"]),
+            ("DOCS.Résumé", vec!["résumé", "resume"]),
+            ("ışık", vec!["ışık", "isik"]),
+        ] {
+            assert_eq!(names(&catalog, query), expected, "{query}");
+        }
+    }
+
+    #[test]
     fn search_folds_accents_and_splits_names_without_losing_substrings() {
         let catalog = Catalog::new([
             tool("arşiv", "İçerik-Kayıt.get/Files"),
             tool("docs", "listItems"),
             tool("docs", "itemstore"),
+            tool("docs", "ΟΣ"),
         ])
         .unwrap();
         for (query, expected) in [
@@ -540,6 +592,7 @@ mod tests {
             ("items", vec!["listItems", "itemstore"]),
             ("stite", vec!["listItems"]),
             ("DOCS.listItems", vec!["listItems"]),
+            ("ος", vec!["ΟΣ"]),
         ] {
             assert_eq!(names(&catalog, query), expected, "{query}");
         }

@@ -154,29 +154,25 @@ def comparison_plan(m, retries=Decimal(0)):
             lines.append(json.dumps({t: a.limits[t] for t in tasks}, sort_keys=True))
     if m.suite == "discovery":
         if (f.provider, arm.model, arm.credential) != (
-            "openai",
-            "gpt-6.2-sol",
+            "anthropic",
+            "claude-opus-5-6",
             "subscription",
         ):
             raise ValueError(
                 "new model or credential requires a fresh discovery estimate"
             )
         lines.append(
-            "Proxy from 10 recorded quotation trials with 2–5 tool calls. No discovery pilot usage yet."
+            "Proxy from 10 recorded Sol quotation trials with 2–5 tool calls. Measure actual usage with an Opus canary first."
         )
         lines.append(m.stop_rule)
         for a in m.arms:
             lines.append(
                 f"{a.label} · {a.worker.commit if a.worker else f.commit} · {a.worker.image if a.worker else f.worker_image}"
             )
-    if m.suite in ("quotation", "discovery") and (
-        f.provider,
-        arm.model,
-        arm.credential,
-    ) == (
-        "openai",
-        "gpt-6.2-sol",
-        "subscription",
+    if m.suite == "discovery" or (
+        m.suite == "quotation"
+        and (f.provider, arm.model, arm.credential)
+        == ("openai", "gpt-6.2-sol", "subscription")
     ):
         lines.append(
             "Min / median / max tokens per attempt × estimated attempts. No spending cap."
@@ -208,7 +204,7 @@ def fixture_options(m, *, preview=False):
         if preview:
             return {}
         token = os.getenv("PATINA_FIXTURE_TOKEN_DISCOVERY", "")
-        if len(token) < 32 or not token.isascii() or not token.isprintable():
+        if not 32 <= len(token) <= 512 or not all("!" <= c <= "~" for c in token):
             raise ValueError("set PATINA_FIXTURE_TOKEN_DISCOVERY to the fixture bearer")
         gateway = {
             "mode": "fenced-v1",

@@ -1,7 +1,9 @@
 # Pin both deployed image digests and the candidate commit in a copy under runs/.
 # Each API fronts a separate queue with only that build's worker. A/A repeats control.
 # Review false resolutions and cost separately. Confirm only on fresh holdout.
-# Proxy: 10 recorded Sol quotation trials with 2–5 tool calls, per-attempt medians.
+# Both arms use the same Anthropic subscription and high effort by profile default.
+# The token estimate uses per-attempt medians from 10 recorded Sol quotation trials
+# with 2–5 tool calls. Run a canary first to measure actual Opus usage.
 # 5 tasks x 3 epochs x 2 arms, no retries or model graders. Estimated subscription
 # tokens: 381,150 uncached input, 920,700 cached input, 0 cache writes, 33,975 output.
 version = 2
@@ -30,8 +32,8 @@ retries = 0
 [fingerprint]
 commit = "7ea8de47d331968c7b735bf79b87ccd4ce19b8ba"
 worker_image = "replace-with-deployed-image"
-provider = "openai"
-model_snapshot = "gpt-6.2-sol"
+provider = "anthropic"
+model_snapshot = "claude-opus-5-6"
 oi_kit = "0.1.0-alpha.16"
 price_table = "27d3d289091d0344f3c6260c346794e97c701ab600f214f1276fd3e1dd8a745c"
 dataset = "discovery-1"
@@ -43,7 +45,7 @@ split_seed = 135
 label = "control"
 app_key_env = "PATINA_EVAL_CONTROL_APP_KEY"
 profile_revision = 2
-model = "gpt-6.2-sol"
+model = "claude-opus-5-6"
 credential = "subscription"
 executionPolicyVersion = "root-ledger-v2"
 condition = "baseline"
@@ -52,7 +54,7 @@ condition = "baseline"
 label = "candidate"
 app_key_env = "PATINA_EVAL_CANDIDATE_APP_KEY"
 profile_revision = 2
-model = "gpt-6.2-sol"
+model = "claude-opus-5-6"
 credential = "subscription"
 executionPolicyVersion = "root-ledger-v2"
 condition = "baseline"

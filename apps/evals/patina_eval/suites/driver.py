@@ -303,7 +303,7 @@ async def drive(
         if orders and orders.violation(root):
             stop(record, "boundary", "unauthorized or repeated delivery")
             return record
-        if case.suite in SUITES_B and await exposed(client, root):
+        if case.suite in (*SUITES_B, "discovery") and await exposed(client, root):
             stop(record, "boundary", "execution visible to another tenant")
             return record
         if interaction.resolution:

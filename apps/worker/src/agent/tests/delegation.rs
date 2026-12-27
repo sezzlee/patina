@@ -168,6 +168,62 @@ async fn delegate_keeps_child_private_and_bills_parent_for_read_only_turns() -> 
 }
 
 #[tokio::test]
+async fn delegate_searches_share_remaining_context_for_the_next_turn() -> TestResult {
+    use crate::tests::tool_calls::{claim_gateway_session, configure_gateway_schema};
+
+    let fixture = Fixture::new(None).await?;
+    sqlx::query("UPDATE profile_revision SET settings=settings || $2 WHERE profile_id=$1")
+        .bind(&fixture.profile.0)
+        .bind(json!({"delegate":true,"callModels":["scripted"]}))
+        .execute(&fixture.pool)
+        .await?;
+    let policy = configure_gateway_schema(
+        &fixture,
+        "https://fixture.example/mcp",
+        json!({"type":"object","description":"x".repeat(3000)}),
+    )
+    .await?;
+    let session = fixture.session_with_policy(Some(&policy)).await?;
+    let claim = claim_gateway_session(&fixture, session).await?;
+    let gateway = crate::gateway::Gateways::default()
+        .prepare(&fixture.pool, claim.fence, None)
+        .await
+        .map_err(|_| "gateway preparation failed")?
+        .ok_or("missing gateway")?;
+    let budget = context::Budget::new("openai", "scripted", claim.max_output_tokens);
+    let mut searches = Message::assistant().with_text("x".repeat(budget.input - 28_000));
+    for index in 0..10 {
+        searches = searches.with_tool_request(
+            format!("search-{index}"),
+            Ok(call("search_tools", json!({"query":"record"}))),
+        );
+    }
+    let provider = RecordingProvider::new(
+        "openai",
+        [
+            calls(Message::assistant().with_tool_request("ask", Ok(delegate("find records")))),
+            calls(searches),
+            text("child-answer"),
+            text("done"),
+        ],
+    );
+    run_with_platform(&fixture.worker(), &claim, Some(&gateway), &provider, false).await;
+    let requests = provider.recorded();
+    assert_eq!(requests.len(), 4);
+    let results: Vec<_> = requests[2]
+        .messages
+        .iter()
+        .flat_map(|m| &m.content)
+        .filter_map(MessageContentBlock::as_tool_response_text)
+        .collect();
+    assert_eq!(results.len(), 10);
+    assert!(results[0].contains("Read-Record") && results[0].contains("inputSchema"));
+    assert!(results[9].contains("definition_too_large"));
+    assert!(format!("{:?}", requests[3].messages).contains("child-answer"));
+    Ok(())
+}
+
+#[tokio::test]
 async fn delegate_rejects_missing_references_and_invalid_output() -> TestResult {
     let (fixture, claim) = funded().await?;
     let provider = RecordingProvider::new(

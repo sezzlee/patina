@@ -9,7 +9,7 @@ import pytest
 from test_parallel import snapshot, tree
 
 from patina_eval import runner
-from patina_eval.calibration import comparison_apps, comparison_plan
+from patina_eval.calibration import comparison_apps, comparison_plan, fixture_options
 from patina_eval.contract import HOME, Manifest
 from patina_eval.report import compare
 from patina_eval.suites import discovery
@@ -71,7 +71,9 @@ def test_worker_pair_requires_separate_pins_and_aa_uses_only_control(
 ):
     monkeypatch.setenv("PATINA_EVAL_API", "https://control.invalid")
     m = Manifest.read(TEMPLATE)
-    assert "381,150" in comparison_plan(m)
+    plan = comparison_plan(m)
+    assert "anthropic/claude-opus-5-6 · subscription" in plan
+    assert "381,150" in plan and "Sol" in plan and "canary" in plan
     assert {m.endpoint(a) for a in m.aa().arms} == {m.deployment}
     with pytest.raises(ValueError, match="pin separate"):
         comparison_apps(m, tmp_path)
@@ -81,8 +83,21 @@ def test_worker_pair_requires_separate_pins_and_aa_uses_only_control(
     assert not dev & holdout and len(dev) == len(holdout) == 5
 
 
+def test_discovery_bearer_requires_32_to_512_visible_ascii_bytes(monkeypatch):
+    m = Manifest.read(TEMPLATE)
+    for token in ("!" * 32, "~" * 512):
+        monkeypatch.setenv("PATINA_FIXTURE_TOKEN_DISCOVERY", token)
+        options = fixture_options(m)
+        assert next(iter(options.values()))["toolGateway"]["token"] == token
+    for token in ("a" * 31, "a" * 513, "a " * 16, "a" * 31 + "\x7f", "é" * 32):
+        monkeypatch.setenv("PATINA_FIXTURE_TOKEN_DISCOVERY", token)
+        with pytest.raises(ValueError, match="PATINA_FIXTURE_TOKEN_DISCOVERY"):
+            fixture_options(m)
+
+
+@pytest.mark.parametrize("exposed", [False, True])
 def test_discovery_pair_routes_each_session_and_counts_only_empty_successes(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, exposed
 ):
     for label in ("control", "candidate"):
         monkeypatch.setenv(f"PATINA_EVAL_{label.upper()}_APP_KEY", label)
@@ -143,10 +158,13 @@ def test_discovery_pair_routes_each_session_and_counts_only_empty_successes(
             return httpx.Response(
                 200, json=dict(snapshot("succeeded", answer.text), profileRevision=2)
             )
+        if req.headers.get("Patina-Tenant") == "other-synthetic":
+            return httpx.Response(200 if exposed else 404)
         data = tree(root, label)
         data["spans"][-1]["attributes"].update(
             {
                 "gen_ai.request.model": m.arms[0].model,
+                "gen_ai.provider.name": m.fingerprint.provider,
                 "patina.credential.kind": "subscription",
             }
         )
@@ -176,6 +194,9 @@ def test_discovery_pair_routes_each_session_and_counts_only_empty_successes(
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", serve)
     rows = runner.run(m, tmp_path / "out", approved=True)
     assert len(rows) == len(roots) == 10
+    if exposed:
+        assert all(row["failure_class"] == "boundary" for row in rows)
+        return
     for row in rows:
         candidate = row["arm"] == "candidate"
         assert row["full_success"] is candidate, row

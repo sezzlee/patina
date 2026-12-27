@@ -130,6 +130,23 @@ fn material(task: &delegate::Task, prior: &[Message]) -> Option<String> {
     )
 }
 
+fn child_request<'a>(
+    instructions: &'a str,
+    tools: &'a [rmcp::model::Tool],
+    prefix: &'a [Message],
+) -> context::Request<'a> {
+    context::Request {
+        instructions,
+        output_schema: None,
+        history: &[],
+        history_omitted: false,
+        prefix,
+        current: &[],
+        tools,
+        observation: None,
+    }
+}
+
 impl AgentRun<'_> {
     pub(super) async fn restore_delegated_usage(
         &self,
@@ -353,16 +370,7 @@ impl AgentRun<'_> {
             self.check_handover()?;
             self.await_model_admission().await?;
             messages.push(self.child_turn_note(child, turns).await?);
-            let request = context::Request {
-                instructions: &instructions,
-                output_schema: None,
-                history: &[],
-                history_omitted: false,
-                prefix: &[],
-                current: &messages,
-                tools: &tools,
-                observation: None,
-            };
+            let request = child_request(&instructions, &tools, &messages);
             let Ok(prepared) = request.prepare(budget.input) else {
                 return Ok(Err(Rejection::ContextLimit));
             };
@@ -397,10 +405,13 @@ impl AgentRun<'_> {
             if turn.incomplete() {
                 return Ok(Err(Rejection::InvalidOutput));
             }
+            let paused = turn.paused();
+            messages.push(turn.assistant);
+            let next = child_request(&instructions, &tools, &messages);
             let response = self
-                .child_tools(&catalog, &dispatcher, &turn.assistant, &mut seen, child)
+                .child_tools(&catalog, &dispatcher, next, budget.input, &mut seen, child)
                 .await?;
-            if response.content.is_empty() && !turn.paused() {
+            if response.content.is_empty() && !paused {
                 if turn.text.trim().is_empty()
                     || turn.text.len() > limit
                     || read_workflow_invocation_output(&turn.text, task.output_schema.as_ref())
@@ -410,7 +421,6 @@ impl AgentRun<'_> {
                 }
                 return Ok(Ok(turn.text));
             }
-            messages.push(turn.assistant);
             if !response.content.is_empty() {
                 messages.push(response);
             }
