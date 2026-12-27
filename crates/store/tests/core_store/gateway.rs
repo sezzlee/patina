@@ -1292,8 +1292,10 @@ async fn user_catalog_requires_execution_and_recovery_support_even_on_draining_w
         "maintenanceUserCatalogVersion",
     ] {
         worker.heartbeat(&f.pool, 120_000).await?;
+        let mut tx = super::ledger::split_fleet::registration(&f.pool, f.id.0).await?;
         query("UPDATE worker_registration SET draining=true, adapters=adapters #- ARRAY['patina',$2::text] WHERE instance_id=$1")
-            .bind(worker.instance_id).bind(missing).execute(&f.pool).await?;
+            .bind(worker.instance_id).bind(missing).execute(&mut *tx).await?;
+        tx.commit().await?;
         let outcome = accept_run_with_tools(&f.pool, &admission, with_gateway(&grant)).await?;
         worker.heartbeat(&f.pool, 120_000).await?;
         assert!(matches!(

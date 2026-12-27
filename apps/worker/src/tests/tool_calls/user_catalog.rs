@@ -708,14 +708,11 @@ async fn assert_private_projections(case: &Case, id: Uuid) -> TestResult {
         UNION ALL SELECT to_jsonb(t)::text FROM run_tool_evidence t WHERE application_id=$1 AND run_id=$2")
         .bind(f.app.0).bind(run.0).fetch_all(&f.pool).await?;
     views.extend(records);
+    // The board is global and capped, so a full database can push this run off it.
     let board = live::board(&f.pool).await?;
-    views.push(serde_json::to_string(
-        board
-            .runs
-            .iter()
-            .find(|r| r.run_id == run)
-            .ok_or("live run")?,
-    )?);
+    let row = board.runs.iter().find(|r| r.run_id == run);
+    assert!(row.is_some() || board.truncated);
+    views.push(serde_json::to_string(&row)?);
     for view in views {
         assert!(!view.contains("records.") && !view.contains("-sentinel"));
     }

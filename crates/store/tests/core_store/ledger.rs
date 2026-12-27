@@ -11,7 +11,7 @@ pub(crate) async fn price_fixture(pool: &sqlx::PgPool) -> crate::common::TestRes
 }
 
 #[path = "../common/split_fleet.rs"]
-mod split_fleet;
+pub(crate) mod split_fleet;
 
 #[tokio::test]
 async fn automatic_limit_resume_preserves_execution_until_reclaim() -> TestResult {
