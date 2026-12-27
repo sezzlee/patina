@@ -1,5 +1,6 @@
 use patina_contracts::{ApplicationId, RunId};
 use sqlx::{PgConnection, PgPool, query, query_as, query_scalar};
+use tracing::warn;
 use uuid::Uuid;
 
 use super::{
@@ -276,16 +277,30 @@ pub(crate) async fn maintain(pool: &PgPool, app: Option<ApplicationId>) -> Resul
     .fetch_all(pool)
     .await?;
     for (app, id, tenant, actor) in roots {
-        drain(
-            pool,
-            ActorScope {
-                application_id: ApplicationId(app),
-                tenant_id: &tenant,
-                actor_id: &actor,
-            },
-            id,
-        )
-        .await?;
+        let scope = ActorScope {
+            application_id: ApplicationId(app),
+            tenant_id: &tenant,
+            actor_id: &actor,
+        };
+        match drain(pool, scope, id).await {
+            Err(error) if !unavailable(&error) => {
+                // The worker only prints this module's target from the store.
+                warn!(target: "patina_store::execution", root_id = %id, %error, "execution root maintenance failed");
+            }
+            outcome => {
+                outcome?;
+            }
+        }
     }
     Ok(())
+}
+
+// An outage fails every root alike, while any other error belongs to one root
+// and must not keep the rest from closing.
+fn unavailable(error: &StoreError) -> bool {
+    use sqlx::Error::{Io, PoolClosed, PoolTimedOut, Protocol, Tls, WorkerCrashed};
+    matches!(
+        error,
+        StoreError::Query(Io(_) | Tls(_) | Protocol(_) | PoolTimedOut | PoolClosed | WorkerCrashed)
+    )
 }
