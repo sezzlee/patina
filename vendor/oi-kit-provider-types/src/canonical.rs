@@ -415,6 +415,31 @@ mod tests {
     }
 
     #[test]
+    fn anthropic_5_6_models_resolve_with_always_on_adaptive_thinking() {
+        for (model, id, input, output) in [
+            ("claude-opus-5-6", "anthropic/claude-opus-5.6", 4.0, 20.0),
+            (
+                "claude-sonnet-5-6",
+                "anthropic/claude-sonnet-5.6",
+                2.0,
+                10.0,
+            ),
+        ] {
+            let canonical = maybe_get_canonical_model("anthropic", model)
+                .unwrap_or_else(|| panic!("{model} should resolve"));
+            assert_eq!(canonical.id, id);
+            assert_eq!(canonical.limit.context, 1_000_000);
+            assert_eq!(canonical.limit.output, Some(128_000));
+            assert_eq!(
+                canonical.thinking_mode,
+                Some(ThinkingMode::AlwaysOnAdaptive)
+            );
+            assert_eq!(canonical.cost.input, Some(input));
+            assert_eq!(canonical.cost.output, Some(output));
+        }
+    }
+
+    #[test]
     fn minimax_m3_1_flash_resolves_with_always_on_adaptive_thinking() {
         // MiniMax rejects `thinking: {type: disabled}` and requires adaptive
         // thinking, so it must never be sent an explicit disable.
