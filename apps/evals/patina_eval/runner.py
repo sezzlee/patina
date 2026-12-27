@@ -37,7 +37,7 @@ from .outcomes import (
 )
 from .quotes import grade, reference
 from .seed import API, seed
-from .suites import cases, decomposition
+from .suites import cases, decomposition, discovery
 from .suites.audit import audit as audit_suites
 from .suites.driver import graded, rescore_turns
 from .suites.interaction import exposed
@@ -265,8 +265,10 @@ async def attempt(
     row = trial_row(manifest, key, arm, retry, previous)
     name, secret = app
     client = TrialClient(
-        manifest.deployment
-        if isinstance(manifest, (Calibration, LiveComparison))
+        manifest.endpoint(arm)
+        if isinstance(manifest, LiveComparison)
+        else manifest.deployment
+        if isinstance(manifest, Calibration)
         else API,
         secret,
         seconds,
@@ -386,6 +388,8 @@ def run(manifest, folder, *, approved=False):
         audit()
     elif manifest.suite == "decomposition":
         decomposition.audit()
+    elif manifest.suite == "discovery":
+        discovery.audit()
     else:
         audit_suites(cases())
     options = calibration.fixture_options(manifest)

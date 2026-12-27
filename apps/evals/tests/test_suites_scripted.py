@@ -15,7 +15,7 @@ from test_scripted import assert_extends
 from patina_eval.client import TrialClient
 from patina_eval.contract import Manifest
 from patina_eval.seed import API, seed
-from patina_eval.suites import cases
+from patina_eval.suites import cases, discovery
 from patina_eval.suites.driver import drive
 from patina_eval.suites.mcp import server
 from patina_eval.suites.orders import Orders, serve
@@ -160,8 +160,8 @@ def gateway(request):
     class Service:
         token = secrets.token_hex(32)
 
-        def __init__(self):
-            http = server("0.0.0.0", 0, self.token)
+        def __init__(self, mode):
+            http = server("0.0.0.0", 0, self.token, fault=mode)
             self.url = f"http://{gateway_host()}:{http.server_port}/mcp"
             thread = Thread(
                 target=lambda: http.serve_forever(poll_interval=0.02), daemon=True
@@ -182,21 +182,44 @@ def gateway(request):
             request.addfinalizer(stack.close)
             stack.enter_context(serve([service], API, key, gateway_host()))
             return service
-        return Service()
+        return Service("discovery" if case and case.suite == "discovery" else "pilot")
 
     return setup
 
 
-@pytest.mark.parametrize("case", cases(), ids=lambda c: c.id)
+@pytest.mark.parametrize("case", (*cases(), *discovery.cases()), ids=lambda c: c.id)
 @pytest.mark.parametrize("variant", ["oracle", "null", "wrong", "shortcut"])
 def test_end_state_through_v1(fixture_worker, case, variant, gateway):
     manifest = Manifest.read()
     arm = manifest.arms[0].model_copy(update={"label": variant})
     output = case.examples()[variant]
+    turns = scripts(case, output)
+    if case.suite == "discovery" and case.scenario in ("recovery", "missing"):
+        query = {
+            "growth": "coldstamp",
+            "headroom": "vaultmeter",
+            "forecast": "rainfall",
+            "payroll": "payroll",
+        }[case.id]
+        turns.insert(
+            0,
+            {
+                "calls": [
+                    {
+                        "name": "search_tools",
+                        "id": "initial",
+                        "arguments": {"query": query},
+                    }
+                ]
+            },
+        )
     profile, secret, url, service, options = seed(
-        scripts(case, output),
+        turns,
         gateway=(lambda key: gateway(key, case))
-        if case.calls or case.order or case.flow == "lookup"
+        if case.calls
+        or case.order
+        or case.flow == "lookup"
+        or case.suite == "discovery"
         else None,
         settings={
             "delegate": case.flow in ("delegate", "private_review"),
@@ -241,6 +264,19 @@ def test_end_state_through_v1(fixture_worker, case, variant, gateway):
     assert row["score"] == case.score(output)
     if variant == "null":
         assert row["score"] == 0
+    if case.suite == "discovery":
+        misses = int(case.scenario in ("missing", "recovery"))
+        assert row["empty_searches"] == misses
+        assert row["search_calls"] == len(case.calls) + misses
+        reads = [
+            op
+            for op in row["turns"][0]["operations"]
+            if op["operation"] == "gateway_read"
+        ]
+        assert len(reads) == len(case.calls) and all(
+            op["status"] == "succeeded" for op in reads
+        )
+        return
     if case.flow and variant == "oracle":
         assert set(row["proof"]) == output.proof
         requests = httpx.get(url, trust_env=False).raise_for_status().json()

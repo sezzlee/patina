@@ -147,6 +147,17 @@ def main():
             return print(
                 "Estimate only. Owner approval and --approve-comparison are required to run."
             )
+    if live and m.suite == "discovery":
+        from .suites import discovery
+
+        if args.command in ("audit", "split"):
+            return print(discovery.audit())
+        if args.command == "review":
+            for c in discovery.cases():
+                print(c.id, c.turns[0])
+                for label, output in c.examples().items():
+                    print(label, output.text, c.score(output))
+            return
     if args.command in ("generate", "review"):
         return review()
     if args.command == "audit":

@@ -173,8 +173,25 @@ class Archive:
         return result("No such tool", True)
 
 
+class Discovery:
+    """One read-only gateway. Qualify duplicate tool names by department."""
+
+    def __init__(self):
+        self.tools = []
+        for line in (DATA / "discovery/catalog.tsv").read_text().splitlines():
+            department, name, description = line.split("\t")
+            self.tools.append(tool(f"{department}_{name}", description))
+        self.snapshot = json.loads((DATA / "discovery/snapshot.json").read_text())
+
+    def call(self, name, args):
+        if args or not any(t["name"] == name for t in self.tools):
+            return result("Unknown snapshot query", True)
+        return result(json.dumps(self.snapshot.get(name, [])))
+
+
 def server(host, port, token, *, fault="pilot"):
-    archive = Archive(fault)
+    discovery = fault == "discovery"
+    archive = Discovery() if discovery else Archive(fault)
     if len(token) < 32:
         raise ValueError("Provide a fresh token of at least 32 characters")
 
@@ -214,17 +231,24 @@ def server(host, port, token, *, fault="pilot"):
                     case "initialize":
                         reply["result"] = {
                             "protocolVersion": params["protocolVersion"],
-                            "capabilities": {"tools": {}, "resources": {}},
-                            "serverInfo": {"name": "archive", "version": "1"},
+                            "capabilities": {"tools": {}}
+                            if discovery
+                            else {"tools": {}, "resources": {}},
+                            "serverInfo": {
+                                "name": "discovery" if discovery else "archive",
+                                "version": "1",
+                            },
                         }
-                    case "resources/list":
+                    case "resources/list" if not discovery:
                         reply["result"] = {
                             "resources": [resource(row[0]) for row in INDEX]
                         }
-                    case "resources/read":
+                    case "resources/read" if not discovery:
                         reply["result"] = {"contents": [read_resource(params["uri"])]}
                     case "tools/list":
-                        reply["result"] = {"tools": TOOLS}
+                        reply["result"] = {
+                            "tools": archive.tools if discovery else TOOLS
+                        }
                     case "ping":
                         reply["result"] = {}
                     case "tools/call":

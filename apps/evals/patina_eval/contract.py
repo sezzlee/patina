@@ -15,7 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, PositiveInt, model_validator
 from .fixtures.model import DATASET
 from .pressure import RECOVERY, Condition, resolve
 from .quotes import CASES, GRADER
-from .suites import cases, decomposition
+from .suites import cases, decomposition, discovery
 from .suites.base import GRADER as END_STATE
 from .suites.base import revision
 
@@ -227,7 +227,14 @@ class Manifest(TrialSettings):
                         )
 
 
+class WorkerBuild(Schema):
+    commit: str = Field(pattern="^[0-9a-f]{40}$")
+    image: str
+    api_env: Literal["PATINA_EVAL_CANDIDATE_API"]
+
+
 class LiveArm(Configuration):
+    worker: WorkerBuild | None = Field(default=None, exclude_if=lambda v: v is None)
     app_key_env: str = Field(pattern=r"^[A-Z_][A-Z0-9_]*$")
     condition: Condition
     limits: dict[str, dict[str, PositiveInt]] = Field(
@@ -256,23 +263,54 @@ class ChildPin(Schema):
 
 class LiveComparison(Manifest):
     version: Literal[2]
-    suite: Literal["quotation", "decomposition"] = "quotation"
+    suite: Literal["quotation", "decomposition", "discovery"] = "quotation"
     planning: bool = Field(default=False, exclude_if=lambda v: not v)
     child: ChildPin | None = Field(default=None, exclude_if=lambda v: v is None)
     mechanism: Literal[
-        "answer_bytes", "tool_calls", "model_calls", "child_runs", "plans_created"
+        "answer_bytes",
+        "tool_calls",
+        "model_calls",
+        "child_runs",
+        "plans_created",
+        "empty_searches",
     ]
     profile: str
     deployment: str
     order_seed: int
-    differences: tuple[Literal["condition", "profile_revision"], ...]
+    differences: tuple[Literal["condition", "profile_revision", "worker"], ...]
     arms: tuple[LiveArm, LiveArm]
+    diagnostics: tuple[str, ...] = Field(default=(), exclude_if=lambda v: not v)
+    stop_rule: str | None = Field(default=None, exclude_if=lambda v: v is None)
 
     @model_validator(mode="after")
     def matched(self):
         if self.condition != "baseline":
             raise ValueError("declare live conditions on each arm")
         left, right = self.arms
+        if self.suite == "discovery":
+            f = self.fingerprint
+            if (
+                (f.split_id, f.split_seed) != (discovery.DATASET, discovery.SEED)
+                or self.mechanism != "empty_searches"
+                or self.diagnostics != ("search_calls", "empty_searches")
+                or not self.stop_rule
+                or self.child
+                or left.worker
+                or left.condition != "baseline"
+                or self.differences != (() if self.variant_id == "aa" else ("worker",))
+                or (right.worker and left.app_key_env == right.app_key_env)
+            ):
+                raise ValueError(
+                    "discovery requires a fixed split and isolated worker pair"
+                )
+        elif (
+            left.worker
+            or right.worker
+            or self.mechanism == "empty_searches"
+            or self.diagnostics
+            or self.stop_rule
+        ):
+            raise ValueError("discovery comparison only")
         if self.suite == "decomposition" and (
             any(a.condition != "baseline" for a in self.arms)
             or left.app_key_env != right.app_key_env
@@ -303,8 +341,16 @@ class LiveComparison(Manifest):
                 return arm
         raise ValueError("unexpected arm")
 
+    def endpoint(self, arm):
+        if arm.worker:
+            return os.getenv(arm.worker.api_env, "unset").rstrip("/")
+        return self.deployment
+
     def trials(self):
-        if self.suite == "decomposition":
+        if self.suite == "discovery":
+            tasks = discovery.cases()
+            assignment = discovery.splits(self.fingerprint.split_seed)
+        elif self.suite == "decomposition":
             tasks = decomposition.cases()
             assignment = decomposition.splits(self.fingerprint.split_seed)
         else:

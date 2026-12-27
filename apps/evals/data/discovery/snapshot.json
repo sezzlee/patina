@@ -1,0 +1,60 @@
+{
+  "accounting_list_invoices": [
+    {
+      "number": "I8",
+      "state": "overdue",
+      "disputed": false,
+      "due_cents": 1847
+    },
+    { "number": "I9", "state": "open", "disputed": false, "due_cents": 3961 },
+    { "number": "I6", "state": "overdue", "disputed": true, "due_cents": 612 },
+    { "number": "I2", "state": "overdue", "disputed": false, "due_cents": 2376 }
+  ],
+  "accounting_getInvoice": {
+    "number": "I9",
+    "currency": "EUR",
+    "due_cents": 3961
+  },
+  "accounting_list_payments": [
+    { "invoice": "I9", "cents": 832 },
+    { "invoice": "I9", "cents": 721 }
+  ],
+  "accounting_refundStatus": {
+    "invoice": "I9",
+    "cents": 370,
+    "state": "settled"
+  },
+  "accounting_accountBalance": { "currency": "EUR", "cents": 6459 },
+  "calendar_room_availability": [
+    { "room": "A", "free_minutes": 105 },
+    { "room": "B", "free_minutes": 52 }
+  ],
+  "calendar_freeBusy": { "shared_free_minutes": 83 },
+  "calendar_listAttendees": { "yes": 47, "no": 13, "pending": 17 },
+  "tickets_listComments": { "case": "T9", "public": 26, "withdrawn": 9 },
+  "tickets_internal_notes": { "case": "T9", "private": 17 },
+  "files_listComments": { "document": "T9", "unresolved": 93, "resolved": 28 },
+  "files_getPermissions": { "object": "Q2", "editors": 41, "readers": 76 },
+  "files_storage_usage": { "used_mib": 7456, "remaining_mib": 1248 },
+  "crm_listDeals": [
+    { "stage": "open", "value_cents": 1202 },
+    { "stage": "open", "value_cents": 891 }
+  ],
+  "monitoring_latencyReport": [
+    { "region": "west", "p95_ms": 451 },
+    { "region": "east", "p95_ms": 188 }
+  ],
+  "monitoring_getMetric": { "requests": 1753, "errors": 59 },
+  "monitoring_alert_history": { "resolved": 89 },
+  "monitoring_listAlerts": { "active": 32 },
+  "databases_getPermissions": {
+    "object": "Q2",
+    "read_only_roles": 15,
+    "write_roles": 7
+  },
+  "databases_backupStatus": {
+    "previous_bytes": 7004,
+    "latest_bytes": 9872,
+    "verified": true
+  }
+}

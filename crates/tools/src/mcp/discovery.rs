@@ -200,6 +200,12 @@ fn ranked<'a>(
     terms.sort_unstable();
     terms.dedup();
 
+    // In a question, filler alone is not evidence for an offer. A standalone
+    // function word is still searchable, including as an exact tool name.
+    if terms.iter().any(|word| !FUNCTION_WORDS.contains(word)) {
+        terms.retain(|word| !FUNCTION_WORDS.contains(word));
+    }
+
     // BM25 statistics are local to the authorized, server-filtered catalog.
     let mut documents: f64 = 0.0;
     let mut doc_frequency = vec![0.0; terms.len()];
@@ -228,35 +234,36 @@ fn ranked<'a>(
         }
     }
     let averages = lengths.map(|sum| (sum / documents.max(1.0)).max(1.0));
-    let has_subject = terms
-        .iter()
-        .zip(&doc_frequency)
-        .any(|(word, &df)| df > 0.0 && !FUNCTION_WORDS.contains(word));
     let weights: Vec<_> = doc_frequency
         .into_iter()
-        .zip(terms)
-        .map(|(df, word)| {
-            // A subject shared by every tool still contributes to relevance.
-            let weight = 1.0 + ((documents + 1.0) / (df + 0.5)).ln();
-            if has_subject && FUNCTION_WORDS.contains(&word) {
-                weight * 0.1
-            } else {
-                weight
-            }
-        })
+        // A subject shared by every tool still contributes to relevance.
+        .map(|df| 1.0 + ((documents + 1.0) / (df + 0.5)).ln())
         .collect();
     hits.into_iter()
         .map(|(exact, definition, target, fields)| {
             let [name, server, description] = fields;
-            let mut score = 0.0;
+            let mut identity = 0.0;
+            let mut detail = 0.0;
+            let mut coverage = 0.0;
             for (i, weight) in weights.iter().enumerate() {
+                // Reward distinct query terms, including qualifiers found only
+                // in the description. Repeating the same term adds no coverage.
+                if name.counts[i] + server.counts[i] + description.counts[i] > 0.0 {
+                    coverage += 1.0;
+                }
                 // Saturate each field separately so the name keeps its full weight.
-                score += weight
-                    * (4.0 * name.bm25_tf(i, averages[0])
-                        + 2.0 * server.bm25_tf(i, averages[1])
-                        + description.bm25_tf(i, averages[2]));
+                identity += weight
+                    * (4.0 * name.bm25_tf(i, averages[0]) + 2.0 * server.bm25_tf(i, averages[1]));
+                detail += weight * description.bm25_tf(i, averages[2]);
             }
-            (Rank { exact, score }, definition, target)
+            (
+                Rank {
+                    exact,
+                    score: identity * coverage + detail,
+                },
+                definition,
+                target,
+            )
         })
         .collect()
 }
@@ -400,6 +407,7 @@ pub fn search<'a>(
 
 #[cfg(test)]
 mod tests {
+    mod retrieval;
     use super::*;
 
     fn remote(server: &str, name: &str, description: &str, schema: &Value) -> Definition {
@@ -512,10 +520,7 @@ mod tests {
             remote("hub", "export", "send", &schema),
         ])
         .unwrap();
-        assert_eq!(
-            names(&catalog, "how do I export?"),
-            ["export", "document_index"]
-        );
+        assert_eq!(names(&catalog, "how do I export?"), ["export"]);
     }
 
     #[test]
@@ -632,12 +637,7 @@ mod tests {
         for (query, expected) in [
             (
                 "send the invoice to the customer",
-                vec![
-                    "send_customer_invoice",
-                    "send_invoice",
-                    "get_customer",
-                    "set_status",
-                ],
+                vec!["send_customer_invoice", "send_invoice", "get_customer"],
             ),
             ("what is the", vec!["set_status"]),
             (

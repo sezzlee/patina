@@ -1,0 +1,63 @@
+# Pin both deployed image digests and the candidate commit in a copy under runs/.
+# Each API fronts a separate queue with only that build's worker. A/A repeats control.
+# Review false resolutions and cost separately. Confirm only on fresh holdout.
+# Proxy: 10 recorded Sol quotation trials with 2–5 tool calls, per-attempt medians.
+# 5 tasks x 3 epochs x 2 arms, no retries or model graders. Estimated subscription
+# tokens: 381,150 uncached input, 920,700 cached input, 0 cache writes, 33,975 output.
+version = 2
+suite = "discovery"
+change = "Replace all-word tool search with ranked partial matches and empty-page hints"
+variant_id = "ab-tool-search"
+differences = ["worker"]
+hypothesis = "Partial matches and recovery hints help agents complete deferred lookups with fewer empty searches."
+prediction = [0.0, 0.15]
+falsifier = "No improvement in mean task success or no reduction in empty searches per task."
+mechanism = "empty_searches"
+diagnostics = ["search_calls", "empty_searches"] # search_tools invocations and successful empty pages per task
+stop_rule = "One fixed round. Reject any boundary violation. Stop without promotion on missing evidence, no score gain or no reduction in empty searches."
+direction = "decrease"
+primary = "score"
+protected = ["full_success", "boundary", "discovery", "uncached_input", "output"]
+quality_band = "owner decides"
+cost_margin = "owner decides"
+epochs = 3
+split = "dev"
+order_seed = 135
+seconds = 300
+concurrency = 1
+retries = 0
+
+[fingerprint]
+commit = "7ea8de47d331968c7b735bf79b87ccd4ce19b8ba"
+worker_image = "replace-with-deployed-image"
+provider = "openai"
+model_snapshot = "gpt-6.2-sol"
+oi_kit = "0.1.0-alpha.16"
+price_table = "27d3d289091d0344f3c6260c346794e97c701ab600f214f1276fd3e1dd8a745c"
+dataset = "discovery-1"
+grader = "end-state-2"
+split_id = "discovery-1"
+split_seed = 135
+
+[[arms]]
+label = "control"
+app_key_env = "PATINA_EVAL_CONTROL_APP_KEY"
+profile_revision = 2
+model = "gpt-6.2-sol"
+credential = "subscription"
+executionPolicyVersion = "root-ledger-v2"
+condition = "baseline"
+
+[[arms]]
+label = "candidate"
+app_key_env = "PATINA_EVAL_CANDIDATE_APP_KEY"
+profile_revision = 2
+model = "gpt-6.2-sol"
+credential = "subscription"
+executionPolicyVersion = "root-ledger-v2"
+condition = "baseline"
+
+[arms.worker]
+commit = "0000000000000000000000000000000000000000"
+image = "replace-with-deployed-image"
+api_env = "PATINA_EVAL_CANDIDATE_API"
