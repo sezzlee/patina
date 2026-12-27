@@ -2310,6 +2310,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "sqlx",
+ "sqlx-core",
  "thiserror",
  "tokio",
  "tokio-util",

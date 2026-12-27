@@ -49,6 +49,7 @@ patina-tools = { path = "../../crates/tools", features = ["test-support"] }
 bytes.workspace = true
 async-trait.workspace = true
 oi-kit-providers.workspace = true
+sqlx-core.workspace = true
 
 [lints]
 workspace = true
