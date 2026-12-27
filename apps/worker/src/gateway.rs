@@ -66,6 +66,29 @@ impl Gateways {
             .clone()
     }
 
+    pub(crate) async fn confirmed_tools(
+        &self,
+        pool: &PgPool,
+        run: RunFence,
+        grant: &gateway::LiveGateway,
+        deadline: Option<Instant>,
+        timeout: Duration,
+    ) -> Result<Vec<BoundTool>, RunError> {
+        self.limit(run.application_id)
+            .run(
+                call_deadline(deadline, timeout),
+                confirmed(pool, run, grant),
+            )
+            .await
+            .map_err(|e| {
+                if matches!(e, GatewayError::CatalogChanged) {
+                    contract_changed()
+                } else {
+                    unavailable()
+                }
+            })
+    }
+
     pub(crate) async fn prepare<'a>(
         &self,
         pool: &'a PgPool,
@@ -87,19 +110,9 @@ impl Gateways {
         let timeout =
             Duration::from_secs(u64::try_from(inputs.timeout_seconds).map_err(|_| unavailable())?);
         let tools = if grant.catalog.is_some() {
-            let eligible = limit
-                .run(
-                    call_deadline(deadline, timeout),
-                    confirmed(pool, run, &grant),
-                )
-                .await
-                .map_err(|e| {
-                    if matches!(e, GatewayError::CatalogChanged) {
-                        contract_changed()
-                    } else {
-                        unavailable()
-                    }
-                })?;
+            let eligible = self
+                .confirmed_tools(pool, run, &grant, deadline, timeout)
+                .await?;
             user_tools(eligible)?
         } else {
             let pinned = if let Some(tools) = catalog::pinned(pool, run, grant.registration)
@@ -225,31 +238,19 @@ pub(crate) fn contract_changed() -> RunError {
 
 use gateway::user_catalog::{self, BoundTool};
 
-fn confirmation_error(reason: mcp::user_catalog::Refusal) -> GatewayError {
-    use mcp::user_catalog::Refusal;
-    tracing::warn!(code=?reason,"gateway confirmation refused");
-    match reason {
-        Refusal::Mismatch => GatewayError::CatalogChanged,
-        Refusal::LimitExceeded => GatewayError::Limit,
-        _ => GatewayError::Identity,
-    }
-}
-
 async fn confirm(session: &mut Session, grant: &gateway::LiveGateway) -> Result<(), GatewayError> {
     if let Some(key) = &grant.catalog {
-        mcp::user_catalog::confirm(session, key)
-            .await
-            .map_err(confirmation_error)?;
+        mcp::user_catalog::confirm(session, key).await?;
     }
     Ok(())
 }
 
-pub(crate) async fn confirmed(
+async fn confirmed(
     pool: &PgPool,
     run: RunFence,
     grant: &gateway::LiveGateway,
 ) -> Result<Vec<BoundTool>, GatewayError> {
-    grant.confirm_catalog().await.map_err(confirmation_error)?;
+    grant.confirm_catalog().await?;
     let tools = user_catalog::eligible(pool, run, grant)
         .await
         .map_err(|_| GatewayError::Policy)?

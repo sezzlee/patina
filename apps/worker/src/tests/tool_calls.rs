@@ -820,6 +820,7 @@ struct RecordedPrompt {
 pub(super) struct ProviderScript {
     name: &'static str,
     steps: Mutex<VecDeque<Result<Message, ProviderError>>>,
+    stream_errors: bool,
     input_tokens: Option<i64>,
     tools: Vec<Tool>,
     pub(super) responses: Mutex<Vec<Vec<(String, bool, String)>>>,
@@ -855,6 +856,7 @@ impl ProviderScript {
         Self {
             name: "openai",
             steps: Mutex::new(steps.into_iter().collect()),
+            stream_errors: false,
             input_tokens: Some(10),
             tools: catalog.provider_tools(),
             responses: Mutex::default(),
@@ -930,7 +932,11 @@ impl Provider for ProviderScript {
             .lock()
             .unwrap()
             .pop_front()
-            .expect("unexpected model step")?;
+            .expect("unexpected model step");
+        let next = match next {
+            Err(error) if self.stream_errors => return Ok(Box::pin(stream::iter([Err(error)]))),
+            result => result?,
+        };
         let usage = self.input_tokens.map(|input| {
             ProviderUsage::new(
                 "test".to_owned(),

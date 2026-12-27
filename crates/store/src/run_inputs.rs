@@ -545,9 +545,9 @@ pub async fn answer(
     answer: &Answer,
 ) -> Result<Decided, StoreError> {
     let confirmed = if matches!(answer, Answer::Approve) {
-        Box::pin(crate::gateway::confirm_approval(pool, scope, owner, input)).await?
+        Box::pin(crate::gateway::confirm_approval(pool, scope, owner, input)).await
     } else {
-        None
+        Ok(None)
     };
     let mut tx = pool.begin().await?;
     let Some((row, ledger)) = locked_input(&mut tx, scope, owner, input).await? else {
@@ -576,7 +576,11 @@ pub async fn answer(
     if !valid(&request, answer) {
         return Ok(Decided::Invalid);
     }
-    if !input_allowed(&mut tx, fence, input, &request, answer, confirmed).await? {
+    let expired =
+        row.application_only && expire_due(&mut tx, scope.application_id, run, Some(input)).await?;
+    let revoked =
+        !expired && !input_allowed(&mut tx, fence, input, &request, answer, confirmed?).await?;
+    if revoked {
         query(
             "UPDATE run_input
              SET state = 'closed', resolution = 'revoked'
@@ -589,6 +593,8 @@ pub async fn answer(
         .bind(input)
         .execute(&mut *tx)
         .await?;
+    }
+    if revoked || expired {
         ready(&mut tx, scope.application_id, run).await?;
         if let Some(guard) = ledger
             && !guard.sync_wait(&mut tx, run, None).await?
@@ -1006,6 +1012,25 @@ pub(crate) async fn consume(
     Ok(Some((first.tool_call_id, operation, result)))
 }
 
+async fn expire_due(
+    tx: &mut PgConnection,
+    app: ApplicationId,
+    run: RunId,
+    input: Option<Uuid>,
+) -> Result<bool, StoreError> {
+    let changed = query(
+        "UPDATE run_input SET state='expired',resolution='expired'
+         WHERE (application_id,run_id)=($1,$2) AND ($3::uuid IS NULL OR id=$3)
+           AND state='open' AND expires_at<=clock_timestamp()",
+    )
+    .bind(app.0)
+    .bind(run.0)
+    .bind(input)
+    .execute(tx)
+    .await?;
+    Ok(changed.rows_affected() > 0)
+}
+
 pub async fn expire(pool: &PgPool, app: Option<ApplicationId>) -> Result<(), StoreError> {
     let due:Vec<(Uuid,Uuid)>=query_as("SELECT DISTINCT r.application_id,r.id FROM run_input i JOIN run r
          ON (r.application_id,r.id,r.wait_generation)=(i.application_id,i.run_id,i.wait_generation)
@@ -1027,10 +1052,7 @@ pub async fn expire(pool: &PgPool, app: Option<ApplicationId>) -> Result<(), Sto
             .bind(id)
             .execute(&mut *tx)
             .await?;
-        let changed=query("UPDATE run_input SET state='expired',resolution='expired'
-             WHERE (application_id,run_id)=($1,$2) AND state='open' AND expires_at<=clock_timestamp()")
-            .bind(app).bind(id).execute(&mut *tx).await?;
-        if changed.rows_affected() > 0 {
+        if expire_due(&mut tx, ApplicationId(app), RunId(id), None).await? {
             ready(&mut tx, ApplicationId(app), RunId(id)).await?;
             if guard.sync_wait(&mut tx, RunId(id), None).await? {
                 tx.commit().await?;

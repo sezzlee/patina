@@ -67,15 +67,17 @@ For `confirmOnly: true`, return an empty page without a cursor. The result for t
 
 Refuse expired grants and unauthorized scopes. A changed digest prevents disclosure. Cache hits, search results, replayed provider requests and approval details require fresh confirmation. The run never acquires new tools from a subsequent listing.
 
-Keep the offer within eight pages, 128 unique names, 16 KiB per tool, 512 KiB per response and canonical offer, and ten seconds total. Operators can lower the tool, byte and time limits. Use self-contained schemas with an object input, no external references, nesting at most 32 levels and safe JSON integers. Keep names and identity fields nonblank and within 512 UTF-8 bytes each. Duplicate names across sources invalidate the offer. A third-party read hint alone cannot establish a read.
+Keep the offer within eight pages, 128 unique names, 16 KiB per tool, and ten seconds total. Initialization and all listing pages share one cumulative 512 KiB response budget. The canonical offer has a separate 512 KiB limit. Operators can lower the tool, byte and time limits. Use self-contained schemas with an object input, no external references, nesting at most 32 levels and safe JSON integers. Keep names and identity fields nonblank and within 512 UTF-8 bytes each. Duplicate names across sources invalidate the offer. A third-party read hint alone cannot establish a read.
+
+Validation rejects the schema keywords `pattern`, `patternProperties`, `$dynamicAnchor` and `$recursiveRef`. Use `$ref` and `$dynamicRef` only for local definitions under `#/$defs/` or `#/definitions/`. Forwarded write arguments must also use safe JSON integers.
 
 ## Check calls at the gateway
 
-Patina intersects the offer with exact admitted rights and live policy. Deny rules win. Separate read and write rules match exact names or case-sensitive prefixes at the beginning of the name. Private delegates can only read.
+Patina intersects the offer with exact admitted rights and live policy. Deny rules win. Removing a deny rule restores a tool admitted with the run if all other permissions still allow it. Separate read and write rules match exact names or case-sensitive prefixes at the beginning of the name. Private delegates can only read.
 
 The model uses `search_tools` and `call_tool`. References are opaque. Changing an unrelated tool preserves an existing tool's reference and generated name. Changing the application, registration, tenant, actor, source, connection, revision, name, effect or definition changes the reference. Cursors also depend on the session, eligible set and search filters. Restart a stale search without its cursor.
 
-Before a side effect, your gateway must perform all of these checks together with dispatch.
+Your gateway must authorize every call, including reads. Perform these checks together with dispatch.
 
 1. Authenticate the bearer and verify `X-Patina-Signature` using HMAC-SHA-256 keyed by the token over `patina/gateway/fenced-v1\n` followed by the exact request body bytes. Compare the hex signature in constant time.
 2. Check the authenticated `params._meta["patina/gateway"]` scope and fetch the current authority with `GET /v1/runs/{run_id}/gateway-grant` under the same tenant and actor. Match run, attempt, router fence, product fence and grant generation. Check the session and registration generation against your own binding.
@@ -94,22 +96,24 @@ Keep sessions separate across users and access scopes. Start a new session when 
 
 ## Handle refusals
 
-| Code                             | Action                                                                                            |
-| -------------------------------- | ------------------------------------------------------------------------------------------------- |
-| `gateway_catalog_disabled`       | Check registration mode, enablement and worker readiness.                                         |
-| `gateway_catalog_digest_missing` | Supply the digest for the complete offer.                                                         |
-| `gateway_catalog_digest_invalid` | Send exactly 64 lowercase hexadecimal digits.                                                     |
-| `gateway_catalog_mismatch`       | Recheck the grant, projection, pages and registration. Submit a fresh offer if access changed.    |
-| `gateway_catalog_listing_failed` | Check bearer validity, MCP initialization, schemas, identity fields and confirmation responses.   |
-| `gateway_catalog_limit_exceeded` | Reduce the offer or latency before retrying.                                                      |
-| `gateway_catalog_unsupported`    | Use an ordinary run or a static workflow gateway.                                                 |
-| `tool_contract_changed`          | Stop using old references and approvals. Submit a new run after reconciling any writes.           |
-| `tool_gateway_unavailable`       | Check registration, grant validity and gateway availability. Check the run state before retrying. |
+| Code                             | Action                                                                                                        |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `gateway_catalog_drain_required` | Finish open gateway executions, including waiting approvals and unresolved writes, before switching modes.    |
+| `unavailable`                    | If confirmation fails temporarily (HTTP 503), retry the same approval read or answer while the input is open. |
+| `gateway_catalog_disabled`       | Check registration mode, enablement and worker readiness.                                                     |
+| `gateway_catalog_digest_missing` | Supply the digest for the complete offer.                                                                     |
+| `gateway_catalog_digest_invalid` | Send exactly 64 lowercase hexadecimal digits.                                                                 |
+| `gateway_catalog_mismatch`       | Recheck the grant, projection, pages and registration. Submit a fresh offer if access changed.                |
+| `gateway_catalog_listing_failed` | Check bearer validity, MCP initialization, schemas, identity fields and confirmation responses.               |
+| `gateway_catalog_limit_exceeded` | Reduce the offer or latency before retrying.                                                                  |
+| `gateway_catalog_unsupported`    | Use an ordinary run or a static workflow gateway.                                                             |
+| `tool_contract_changed`          | Stop using old references and approvals. Submit a new run after reconciling any writes.                       |
+| `tool_gateway_unavailable`       | Check registration, grant validity and gateway availability. Check the run state before retrying.             |
 
 ## Roll out and roll back
 
-Apply migrations through 0190. Deploy execution and recovery workers, then the API and panel. Deploy the gateway and application support before switching an application. Confirm fleet readiness in the panel, drain existing gateway work, set the rules and limits, then switch modes and start sending digests. Empty rules deny everything.
+Apply migrations through 0191. Deploy execution and recovery workers, then the API and panel. Deploy the gateway and application support before switching an application. Stop every API, worker and other process without catalog support before enabling a per-user registration. Unregistering a process leaves it running. Confirm fleet readiness in the panel, drain existing gateway work, set the rules and limits, then switch modes and start sending digests. Empty rules deny everything.
 
 Fleet readiness covers execution and recovery. Before enabling forwarded approvals, verify that every worker stores the encrypted approval arguments and every API instance enforces application-only approval. Older workers can advertise catalog support without storing these arguments. Decline or drain any outstanding requests from those workers.
 
-To roll back, stop submitting per-user runs, drain open roots including waiting approvals and unresolved writes, then switch back to static. Rediscover and review static tools before resuming submissions without digests. A switch rotates the registration and invalidates prior grants. Running jobs lose access, queued or waiting jobs can fail, and calls already sent may finish. Workers without catalog support cannot register while a per-user root is open.
+Binaries without these migrations cannot start against the upgraded database. Use a rollback build that includes them. To roll back, stop submitting per-user runs, drain open roots including waiting approvals and unresolved writes, then switch back to static. Rediscover and review static tools before resuming submissions without digests. A switch rotates the registration and invalidates prior grants. Both directions require all execution roots with a gateway grant or a per-user catalog to close first. Workers without catalog support cannot register while a per-user root is open.

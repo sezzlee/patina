@@ -154,7 +154,7 @@ export function GatewayCard({
         </div>
       </dl>
       <GatewayCatalog
-        key={catalog.revision}
+        key={applicationId}
         applicationId={applicationId}
         catalog={catalog}
       />

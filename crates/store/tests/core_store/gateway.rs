@@ -1219,6 +1219,47 @@ async fn discovery_started_before_a_newer_request_is_discarded() -> TestResult {
 }
 
 #[tokio::test]
+async fn queued_static_grant_blocks_catalog_switch_until_its_root_closes() -> TestResult {
+    use gateway::user_catalog::{CatalogOutcome, CatalogPolicy, UpdateCatalogPolicy, settings};
+    let f = setup_gateway_catalog(true).await?;
+    discover(
+        &f,
+        &[(
+            "lookup".into(),
+            json!({"readOnly":true,"inputSchema":{"type":"object"}}),
+        )],
+    )
+    .await?;
+    let session = f.session("tenant").await?;
+    let input = json!({"kind":"text","text":"hello"});
+    let admission = f.admission(session, "queued", &[4; 32], &input);
+    let AcceptRunOutcome::Accepted(accepted) =
+        accept_run_with_tools(&f.pool, &admission, with_gateway(&grant()?)).await?
+    else {
+        return Err("expected queued gateway run".into());
+    };
+    let CatalogOutcome::Found(current) = settings(&f.pool, f.id, None).await? else {
+        return Err("missing settings".into());
+    };
+    let switch = || {
+        settings(
+            &f.pool,
+            f.id,
+            Some(UpdateCatalogPolicy {
+                expected_revision: current.revision.clone(),
+                policy: CatalogPolicy::PerUser {
+                    rules: gateway::user_catalog::CatalogRules::default(),
+                },
+            }),
+        )
+    };
+    assert!(matches!(switch().await?, CatalogOutcome::DrainRequired));
+    request_run_cancel(&f.pool, f.scope("tenant"), accepted.run.id).await?;
+    assert!(matches!(switch().await?, CatalogOutcome::Found(_)));
+    Ok(())
+}
+
+#[tokio::test]
 async fn user_catalog_requires_execution_and_recovery_support_even_on_draining_workers()
 -> TestResult {
     use patina_tools::mcp::user_catalog::Refusal;

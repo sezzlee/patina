@@ -9,6 +9,8 @@ use crate::{ProfileId, RunId, RunStatus, SessionId};
 pub enum ErrorCode {
     /// Per-user gateway admission is disabled or the registration is static.
     GatewayCatalogDisabled,
+    /// Open gateway executions must finish before switching catalog modes.
+    GatewayCatalogDrainRequired,
     /// The per-user registration requires toolGateway.catalogDigest.
     GatewayCatalogDigestMissing,
     /// The supplied digest is not 64 lowercase hexadecimal digits.

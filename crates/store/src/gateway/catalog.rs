@@ -220,7 +220,6 @@ pub(super) async fn sync_server(
             .await?;
         query(
             "UPDATE mcp_server_policy SET registration_generation = $2,
-                   user_catalog_rules = CASE WHEN user_catalog_rules IS NOT NULL THEN '{}'::jsonb END,
                    discovery_revision = discovery_revision + 1, discovery_state = 'pending'
                WHERE application_id = $1",
         )

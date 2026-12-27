@@ -4,6 +4,7 @@ use patina_contracts::{
     ApplicationId, RunId, WorkflowId,
     v1::{FencedGrant, GatewayGrantAuthority, RotateGatewayGrant},
 };
+use patina_tools::mcp::GatewayError;
 use rand::{TryRng, rngs::SysRng};
 use serde_json::Value;
 use sha2::Sha256;
@@ -418,7 +419,7 @@ pub(crate) async fn confirm_approval(
         "AND r.status='waiting_mcp_task' AND r.user_catalog_digest IS NOT NULL
          AND s.tenant_id=$3 AND s.actor_id=$4 AND EXISTS (
              SELECT FROM run_input i WHERE (i.application_id,i.run_id,i.id)=($1,$2,$5)
-             AND i.source='gateway' AND i.state='open' AND i.wait_generation=r.wait_generation)"
+             AND i.source='gateway' AND i.state='open' AND i.expires_at>clock_timestamp() AND i.wait_generation=r.wait_generation)"
     ))
     .bind(scope.application_id.0)
     .bind(run.0)
@@ -436,17 +437,20 @@ pub(crate) async fn confirm_approval(
         fence: row.router_fence,
     };
     let grant = open_gateway(fence, row)?;
-    if let Err(code) = Box::pin(grant.confirm_catalog()).await {
-        tracing::warn!(?code, "gateway approval refused");
-        return Ok(None);
+    match Box::pin(grant.confirm_catalog()).await {
+        Ok(()) => Ok(Some(grant.authority.grant_generation)),
+        Err(code @ (GatewayError::Identity | GatewayError::CatalogChanged)) => {
+            tracing::warn!(?code, "gateway approval refused");
+            Ok(None)
+        }
+        Err(_) => Err(StoreError::GatewayConfirmationUnavailable),
     }
-    Ok(Some(grant.authority.grant_generation))
 }
 
 impl LiveGateway {
-    pub async fn confirm_catalog(&self) -> Result<(), patina_tools::mcp::user_catalog::Refusal> {
-        use patina_tools::mcp::{self, Endpoint, Session, user_catalog::Refusal};
-        let key = self.catalog.as_ref().ok_or(Refusal::Disabled)?;
+    pub async fn confirm_catalog(&self) -> Result<(), GatewayError> {
+        use patina_tools::mcp::{self, Endpoint, Session};
+        let key = self.catalog.as_ref().ok_or(GatewayError::Policy)?;
         let confirm = async {
             let mut session = Session::connect(
                 Endpoint::ApplicationGateway,
@@ -463,7 +467,7 @@ impl LiveGateway {
         };
         tokio::time::timeout(std::time::Duration::from_secs(10), confirm)
             .await
-            .unwrap_or(Err(Refusal::LimitExceeded))
+            .unwrap_or(Err(GatewayError::Transport))
     }
 }
 

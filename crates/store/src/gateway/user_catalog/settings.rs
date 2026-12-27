@@ -52,6 +52,7 @@ pub enum CatalogOutcome {
     Missing,
     Invalid,
     Conflict,
+    DrainRequired,
 }
 
 fn revision(generation: i64, rules: Option<&Value>) -> Result<String, StoreError> {
@@ -111,9 +112,20 @@ pub async fn settings(
             }
         };
         if next.is_some() != rules.is_some() {
-            query("SELECT id FROM workflow WHERE application_id=$1 AND rust_owned AND status='running'
-                   AND gateway_fenced_token IS NOT NULL ORDER BY id FOR NO KEY UPDATE")
-                .bind(app.0).execute(&mut *tx).await?;
+            if query_scalar::<_, bool>(
+                "SELECT EXISTS (
+                    SELECT FROM run r JOIN execution_root e
+                      ON (e.application_id,e.id)=(r.application_id,r.execution_root_id)
+                    WHERE r.application_id=$1 AND e.state<>'closed'
+                      AND (r.gateway_fenced_token IS NOT NULL OR r.user_catalog_digest IS NOT NULL)
+                    UNION ALL
+                    SELECT FROM workflow w JOIN execution_root e
+                      ON (e.application_id,e.id)=(w.application_id,w.execution_root_id)
+                    WHERE w.application_id=$1 AND e.state<>'closed' AND w.gateway_fenced_token IS NOT NULL
+                )")
+                .bind(app.0).fetch_one(&mut *tx).await? {
+                return Ok(CatalogOutcome::DrainRequired);
+            }
             generation = query_scalar("UPDATE application SET gateway_registration_generation=gateway_registration_generation+1
                 WHERE id=$1 RETURNING gateway_registration_generation")
                 .bind(app.0).fetch_one(&mut *tx).await?;

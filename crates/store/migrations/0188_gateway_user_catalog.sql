@@ -14,13 +14,31 @@ BEGIN
         DELETE FROM mcp_tool_policy WHERE application_id = NEW.application_id;
         NEW.discovery_revision := OLD.discovery_revision + 1;
         NEW.discovery_state := 'pending';
+    ELSIF NEW.registration_generation <> OLD.registration_generation
+          AND OLD.user_catalog_rules IS NOT NULL THEN
+        NEW.user_catalog_rules := '{}';
     END IF;
     RETURN NEW;
 END;
 $$;
 
-CREATE TRIGGER gateway_catalog_mode BEFORE UPDATE OF user_catalog_rules ON mcp_server_policy
+CREATE TRIGGER gateway_catalog_mode BEFORE UPDATE OF user_catalog_rules, registration_generation ON mcp_server_policy
     FOR EACH ROW EXECUTE FUNCTION guard_gateway_catalog_mode();
+
+CREATE FUNCTION require_static_gateway_policy() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM FROM mcp_server_policy WHERE application_id = NEW.application_id
+        AND user_catalog_rules IS NULL FOR SHARE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Static definitions require a static gateway policy'
+            USING ERRCODE='check_violation', CONSTRAINT='require_static_gateway_policy';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER require_static_gateway_policy BEFORE INSERT OR UPDATE ON mcp_tool_policy
+    FOR EACH ROW EXECUTE FUNCTION require_static_gateway_policy();
 
 -- Keep the exact canonical UTF-8 text. A pin has the same lifetime as its run.
 CREATE TABLE run_user_gateway_catalog (

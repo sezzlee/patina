@@ -25,6 +25,7 @@ const TOKEN: &str = "0123456789abcdef";
 struct Script {
     description: String,
     down: bool,
+    refusal: Option<StatusCode>,
     listed: usize,
     catalog: Option<Value>,
 }
@@ -66,6 +67,9 @@ async fn reply(
             "serverInfo":{"name":"fixture","version":"1"}}),
         Some("notifications/initialized") => return StatusCode::ACCEPTED.into_response(),
         Some("tools/list") => {
+            if let Some(status) = script.refusal {
+                return status.into_response();
+            }
             script.listed += 1;
             if let Some(mut page) = script.catalog.clone() {
                 let meta = &message["params"]["_meta"]["patina/gateway"];
@@ -311,8 +315,13 @@ async fn rotate_catalog(f: &Fixture) -> TestResult {
     .bind(f.app)
     .fetch_one(&mut *tx)
     .await?;
-    query("UPDATE mcp_server_policy SET registration_generation=$2,user_catalog_rules=$3 WHERE application_id=$1")
-        .bind(f.app).bind(generation).bind(json!({"read":[{"prefix":"records."}]})).execute(&mut *tx).await?;
+    query("UPDATE mcp_server_policy SET registration_generation=$2,user_catalog_rules='{}' WHERE application_id=$1")
+        .bind(f.app).bind(generation).execute(&mut *tx).await?;
+    query("UPDATE mcp_server_policy SET user_catalog_rules=$2 WHERE application_id=$1")
+        .bind(f.app)
+        .bind(json!({"read":[{"prefix":"records."}]}))
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
     Ok(())
 }
@@ -516,9 +525,9 @@ async fn check_user_pin(f: &Fixture, run: patina_contracts::RunId) -> TestResult
         assert!(pinned(&f.pool, foreign, run).await?.is_none());
     }
     let rights: Vec<(String, bool)> = query_as(
-        "SELECT g->>'tool',(g->>'write')::boolean FROM execution_authority a
+        "SELECT g->>'definition',(g->>'write')::boolean FROM execution_authority a
         JOIN run_user_gateway_catalog c ON (c.application_id,c.run_id)=(a.application_id,a.node_id),
-        jsonb_path_query(a.effective,'$.permissions.rights[*].gateway') g
+        jsonb_path_query(a.effective,'$.permissions.rights[*].user_gateway') g
         WHERE a.application_id=$1 AND a.node_id=$2 AND c.tenant_id=$3 AND c.actor_id=$4",
     )
     .bind(f.app)
@@ -527,7 +536,25 @@ async fn check_user_pin(f: &Fixture, run: patina_contracts::RunId) -> TestResult
     .bind(super::ACTOR)
     .fetch_all(&f.pool)
     .await?;
-    assert_eq!(rights, [("records.get".to_owned(), false)]);
+    let tool = serde_json::from_value(
+        json!({"name":"records.get","description":"private fixture",
+        "inputSchema":{"type":"object"},"sourceId":"s","connectionId":"c","authorizationRevision":"1","effect":"read"}),
+    )?;
+    assert_eq!(
+        rights,
+        [(
+            patina_contracts::v1::gateway_catalog_digest(&[tool])?,
+            false
+        )]
+    );
+    let authority: String = query_scalar(
+        "SELECT effective::text FROM execution_authority WHERE application_id=$1 AND node_id=$2",
+    )
+    .bind(f.app)
+    .bind(run.0)
+    .fetch_one(&f.pool)
+    .await?;
+    assert!(!authority.contains("records.get"));
     let worker = patina_store::execution::WorkerRegistration {
         instance_id: Uuid::now_v7(),
         slots: 1,
@@ -545,7 +572,11 @@ async fn check_user_pin(f: &Fixture, run: patina_contracts::RunId) -> TestResult
     Ok(())
 }
 
-async fn parked_catalog_write(f: &Fixture, gateway: &Gateway) -> TestResult<(Uuid, Uuid)> {
+async fn parked_catalog_write(
+    f: &Fixture,
+    gateway: &Gateway,
+    expire: bool,
+) -> TestResult<(Uuid, Uuid)> {
     use patina_store::mcp_tasks::{Destination, Parked, park_call};
     use sha2::{Digest, Sha256};
     rotate_catalog(f).await?;
@@ -608,6 +639,13 @@ async fn parked_catalog_write(f: &Fixture, gateway: &Gateway) -> TestResult<(Uui
         .fetch_one(&f.pool)
         .await?;
     let arguments = json!({"note":"argument-sentinel-731"});
+    if expire {
+        query("UPDATE run SET input_wait_ms=1 WHERE application_id=$1 AND id=$2")
+            .bind(f.app)
+            .bind(id)
+            .execute(&f.pool)
+            .await?;
+    }
     let wait = patina_tools::InputWait::Write {
         server: None,
         name,
@@ -639,9 +677,21 @@ async fn parked_catalog_write(f: &Fixture, gateway: &Gateway) -> TestResult<(Uui
 async fn user_catalog_approval_is_disclosed_only_on_the_application_input_route() -> TestResult {
     let f = Fixture::new().await?;
     let gateway = registered_gateway(&f).await?;
-    let (id, input) = parked_catalog_write(&f, &gateway).await?;
+    let (id, input) = parked_catalog_write(&f, &gateway, false).await?;
     let arguments = json!({"note":"argument-sentinel-731"});
     let path = format!("/v1/runs/{id}/inputs/{input}");
+    for status in [StatusCode::TOO_MANY_REQUESTS, StatusCode::BAD_GATEWAY] {
+        gateway.script.lock().unwrap().refusal = Some(status);
+        for (method, body) in [("GET", None), ("POST", Some(json!({"action":"approve"})))] {
+            let retry = call(&f.router, f.request(method, &path), body).await?;
+            retry.assert_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "unavailable",
+                "Gateway access could not be confirmed. Retry the input request.",
+            );
+        }
+    }
+    gateway.script.lock().unwrap().refusal = None;
     let detail = call(&f.router, f.request("GET", &path), None).await?;
     assert_eq!(detail.headers["cache-control"], "no-store");
     assert_eq!(
@@ -658,6 +708,21 @@ async fn user_catalog_approval_is_disclosed_only_on_the_application_input_route(
             .method(method)
             .header("authorization", format!("Bearer {key}"))
     };
+    let settings = format!("/admin/v1/applications/{}/gateway/catalog", f.app);
+    let revision = call(&router, panel("GET", &settings), None).await?.json["revision"].clone();
+    let blocked = call(
+        &router,
+        panel("PUT", &settings),
+        Some(json!({
+            "expectedRevision":revision, "policy":{"mode":"static"}
+        })),
+    )
+    .await?;
+    blocked.assert_error(
+        StatusCode::CONFLICT,
+        "gateway_catalog_drain_required",
+        "Drain open gateway executions before switching catalog modes.",
+    );
     for url in [
         format!("/admin{path}"),
         format!("/admin/v1/runs/{id}/events/page"),
@@ -683,5 +748,62 @@ async fn user_catalog_approval_is_disclosed_only_on_the_application_input_route(
     .await?;
     assert_eq!(receipt.status, StatusCode::OK);
     assert!(!receipt.json.to_string().contains("-sentinel"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn gateway_catalog_switch_guards_legacy_discovery_and_registration_updates() -> TestResult {
+    let f = Fixture::new().await?;
+    let _gateway = registered_gateway(&f).await?;
+    rotate_catalog(&f).await?;
+    let rejected = query("INSERT INTO mcp_tool_policy(application_id,original_name,definition) VALUES($1,'records.get','{}')")
+        .bind(f.app).execute(&f.pool).await.unwrap_err();
+    assert_eq!(
+        rejected.as_database_error().and_then(|e| e.constraint()),
+        Some("require_static_gateway_policy")
+    );
+    let generation: i64 = query_scalar(
+        "UPDATE application SET gateway_registration_generation=gateway_registration_generation+1
+         WHERE id=$1 RETURNING gateway_registration_generation",
+    )
+    .bind(f.app)
+    .fetch_one(&f.pool)
+    .await?;
+    let rules: Value = query_scalar(
+        "UPDATE mcp_server_policy SET registration_generation=$2
+         WHERE application_id=$1 RETURNING user_catalog_rules",
+    )
+    .bind(f.app)
+    .bind(generation)
+    .fetch_one(&f.pool)
+    .await?;
+    assert_eq!(rules, json!({}));
+    Ok(())
+}
+
+#[tokio::test]
+async fn user_catalog_late_approval_expires_before_revocation() -> TestResult {
+    let f = Fixture::new().await?;
+    let gateway = registered_gateway(&f).await?;
+    let (id, input) = parked_catalog_write(&f, &gateway, true).await?;
+    query(
+        "SELECT pg_sleep(greatest(0, extract(epoch FROM expires_at-clock_timestamp())))
+         FROM run_input WHERE application_id=$1 AND run_id=$2 AND id=$3",
+    )
+    .bind(f.app)
+    .bind(id)
+    .bind(input)
+    .execute(&f.pool)
+    .await?;
+    let path = format!("/v1/runs/{id}/inputs/{input}");
+    let reply = call(
+        &f.router,
+        f.request("POST", &path),
+        Some(json!({"action":"approve"})),
+    )
+    .await?;
+    assert_eq!(reply.status, StatusCode::CONFLICT);
+    let detail = call(&f.router, f.request("GET", &path), None).await?;
+    assert_eq!(detail.json["state"], "expired");
     Ok(())
 }

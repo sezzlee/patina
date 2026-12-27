@@ -1,7 +1,27 @@
 import {
   type CatalogMatcher,
+  type GatewayCatalogSettings,
   zUpdateCatalogPolicy,
 } from '@sezzlee/patina-contracts/admin';
+
+export interface CatalogDraft {
+  base: GatewayCatalogSettings;
+  perUser: boolean;
+  fields: Record<string, string>;
+}
+
+export function catalogEditor(
+  catalog: GatewayCatalogSettings,
+  draft: CatalogDraft | null,
+) {
+  const current: CatalogDraft = draft ?? {
+    base: catalog,
+    perUser: catalog.policy.mode === 'perUser',
+    fields: {},
+  };
+  return { current, conflict: current.base.revision !== catalog.revision };
+}
+
 function matchers(form: FormData, group: string): CatalogMatcher[] {
   function lines(kind: string) {
     const value = form.get(group + '-' + kind);

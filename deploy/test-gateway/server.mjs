@@ -172,6 +172,18 @@ function cancelOrder(meta, arguments_, bodyHash) {
   return outcome;
 }
 
+// Each direct fixture has one bearer. Bind it on the first authenticated listing.
+let binding;
+function authorized(scope, registration, listing = false) {
+  if (scope?.tenantId !== "synthetic" || scope.actorId !== "tester" ||
+      typeof scope.applicationId !== "string" || !scope.applicationId ||
+      typeof scope.sessionId !== "string" || !scope.sessionId ||
+      !Number.isSafeInteger(registration) || registration < 1) return false;
+  const current = { applicationId: scope.applicationId, sessionId: scope.sessionId, registration };
+  if (listing) binding ??= current;
+  return isDeepStrictEqual(binding, current);
+}
+
 async function call(params, signature, jws, raw) {
   if (!signature || !same(signature, crypto.createHmac("sha256", TOKEN).update(DOMAIN).update(raw).digest("hex"))) {
     return { status: 401, reason: "signature" };
@@ -180,6 +192,12 @@ async function call(params, signature, jws, raw) {
   if (!meta?.applicationId || !meta.runId || !meta.tenantId || !meta.actorId || !meta.operationId) {
     return { status: 403, reason: "metadata" };
   }
+  if (discovery === "direct") {
+    if (!authorized(meta, meta.registrationGeneration) ||
+        params.name !== record.name || meta.catalogDigest !== digest || meta.definitionDigest !== digest ||
+        !Object.entries(identity).every(([key, value]) => meta[key] === value)) return { status: 403 };
+    if (!isDeepStrictEqual(params.arguments, {})) return { status: 400 };
+  }
   const grant = await liveGrant(meta);
   if (!grant.ok) return { status: 403, reason: grant.reason };
   if (discovery) {
@@ -187,8 +205,7 @@ async function call(params, signature, jws, raw) {
       if (params.arguments.name !== record.name) return { status: 403 };
       if (params.name === "find_records") return { result: { content: [{ type: "text", text: JSON.stringify(record) }] } };
       if (params.name !== "invoke_record") return { status: 403 };
-    } else if (params.name !== record.name || meta.catalogDigest !== digest || meta.definitionDigest !== digest ||
-        !Object.entries(identity).every(([key, value]) => meta[key] === value)) return { status: 403 };
+    }
     return { result: { content: [{ type: "text", text: "fixture-record-731" }] } };
   }
   if (params.name === "cancel_order") {
@@ -262,7 +279,7 @@ const server = http.createServer(async (req, res) => {
       if (discovery === "wrapper") return ok({ tools: wrappers });
       if (discovery === "direct") {
         const request = params?._meta?.["patina/gateway"];
-        if (request?.scope?.actorId !== "tester" || request.scope.tenantId !== "synthetic") return reply(res, 403);
+        if (!authorized(request?.scope, request?.scope?.registration, !request?.confirmOnly)) return reply(res, 403);
         return ok({
           tools: request.confirmOnly ? [] : [{ ...record, _meta: { "patina/gateway": identity } }],
           _meta: { "patina/gateway": { catalogDigest: digest, confirmed: request.confirmOnly } },
@@ -284,4 +301,4 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, () => log({ listening: PORT }));
+server.listen(PORT, () => log({ listening: server.address().port }));

@@ -134,3 +134,20 @@ fn discovery_rejects_overflow_instead_of_truncating() {
     }
     assert!(matches!(verify(tools, "v"), Err(Refusal::LimitExceeded)));
 }
+
+#[tokio::test]
+async fn cancelled_discovery_keeps_validation_bounded_until_compilation_finishes() {
+    let (started, ready) = tokio::sync::oneshot::channel();
+    let (release, wait) = std::sync::mpsc::channel();
+    let task = tokio::spawn(validate(move || {
+        started.send(()).unwrap();
+        let _ = wait.recv();
+        Ok(())
+    }));
+    ready.await.unwrap();
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    assert!(VALIDATIONS.try_acquire_many(4).is_err());
+    release.send(()).unwrap();
+    let _finished = VALIDATIONS.acquire_many(4).await.unwrap();
+}

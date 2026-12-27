@@ -1,4 +1,8 @@
-import { catalogUpdate } from './catalog-update';
+import {
+  catalogEditor,
+  catalogUpdate,
+  type CatalogDraft,
+} from './catalog-update';
 import { useState } from 'react';
 import { useServerFn } from '@tanstack/react-start';
 import {
@@ -49,17 +53,24 @@ export function GatewayCatalog({
   catalog: GatewayCatalogSettings;
 }) {
   const active = catalog.policy.mode === 'perUser';
-  const [perUser, setPerUser] = useState(active);
+  const [draft, setDraft] = useState<CatalogDraft | null>(null);
+  const { current, conflict } = catalogEditor(catalog, draft);
+  const { perUser, fields } = current;
+  function edit(name: string, value: string) {
+    setDraft({ ...current, fields: { ...fields, [name]: value } });
+  }
   const rules = zCatalogRules.parse(
-    catalog.policy.mode === 'perUser' ? catalog.policy.rules : {},
+    current.base.policy.mode === 'perUser' ? current.base.policy.rules : {},
   );
   const change = useAdminChange({
     change: useServerFn(updateGatewayCatalog),
     invalidates: [['applications', applicationId]],
     success: m.gateway_saved(),
+    onDone: () => setDraft(null),
   });
   function save(form: FormData) {
-    const update = catalogUpdate(form, perUser, catalog.revision);
+    if (conflict || change.isPending) return;
+    const update = catalogUpdate(form, perUser, current.base.revision);
     change.mutate({ data: { applicationId, update } });
   }
   return (
@@ -94,7 +105,9 @@ export function GatewayCatalog({
         <Switch
           id="gateway-per-user"
           checked={perUser}
-          onCheckedChange={setPerUser}
+          onCheckedChange={(checked) =>
+            setDraft({ ...current, perUser: checked })
+          }
           disabled={change.isPending}
         />
         <FieldLabel htmlFor="gateway-per-user">
@@ -131,7 +144,9 @@ export function GatewayCatalog({
                       <Textarea
                         id={name}
                         name={name}
-                        defaultValue={values.join('\n')}
+                        value={fields[name] ?? values.join('\n')}
+                        disabled={change.isPending}
+                        onChange={(event) => edit(name, event.target.value)}
                         rows={2}
                         spellCheck={false}
                       />
@@ -152,12 +167,30 @@ export function GatewayCatalog({
                   min={1}
                   max={max}
                   required
-                  defaultValue={rules[name] ?? max}
+                  value={fields[name] ?? rules[name] ?? max}
+                  disabled={change.isPending}
+                  onChange={(event) => edit(name, event.target.value)}
                 />
               </Field>
             ))}
           </div>
         </FieldGroup>
+      )}
+      {conflict && (
+        <p role="alert" className="text-sm text-destructive">
+          {m.gateway_conflict()}
+        </p>
+      )}
+      {draft && (
+        <Button
+          type="button"
+          className="self-start"
+          variant="outline"
+          disabled={change.isPending}
+          onClick={() => setDraft(null)}
+        >
+          {m.gateway_reload()}
+        </Button>
       )}
       {perUser !== active && (
         <p role="alert" className="text-sm text-destructive">
@@ -169,7 +202,7 @@ export function GatewayCatalog({
           type="submit"
           className="self-start"
           variant={perUser !== active ? 'destructive' : 'default'}
-          disabled={change.isPending}
+          disabled={change.isPending || conflict}
         >
           {perUser !== active ? m.gateway_switch() : m.common_save()}
         </Button>

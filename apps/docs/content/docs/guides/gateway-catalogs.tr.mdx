@@ -65,15 +65,17 @@ Tam listede her aracın adını, açıklamasını ve şemalarını MCP aracına 
 
 Süresi dolmuş belirteçleri ve yetkisiz kapsamları reddedin. Özet değiştiğinde tanımlar gösterilmez. Önbellekten okumadan, arama sonuçlarını ve geçmişi modele göndermeden ve onay ayrıntılarını göstermeden önce erişim yeniden doğrulanır. Çalışan bir run’a araç eklenmez.
 
-En fazla sekiz sayfa, 128 benzersiz araç adı, araç başına 16 KiB, her yanıt ve kodlanmış katalog için 512 KiB ve toplam on saniye kullanın. Operatör araç, bayt ve süre sınırlarını düşürebilir. Girdi şeması nesne olmalıdır. Dış referans kullanmayın. İç içe yapıların derinliğini 32 ile sınırlayın ve güvenli JSON tam sayıları kullanın. Ad ve kimlik alanları boş olamaz ve 512 UTF-8 baytını aşamaz. Farklı kaynaklarda aynı ad tüm listeyi geçersiz kılar. Üçüncü tarafın okuma ipucu tek başına yeterli değildir.
+En fazla sekiz sayfa, 128 benzersiz araç adı, araç başına 16 KiB ve toplam on saniye kullanın. Başlatma ve tüm listeleme sayfalarının yanıtları birlikte en fazla 512 KiB olabilir. Standart biçimde kodlanmış katalog için ayrıca 512 KiB sınırı vardır. Operatör araç, bayt ve süre sınırlarını düşürebilir. Girdi şeması nesne olmalıdır. Dış referans kullanmayın. İç içe yapıların derinliğini 32 ile sınırlayın ve güvenli JSON tam sayıları kullanın. Ad ve kimlik alanları boş olamaz ve 512 UTF-8 baytını aşamaz. Farklı kaynaklarda aynı ad tüm listeyi geçersiz kılar. Üçüncü tarafın okuma ipucu tek başına yeterli değildir.
+
+Doğrulama, şemalarda `pattern`, `patternProperties`, `$dynamicAnchor` ve `$recursiveRef` anahtar sözcüklerini reddeder. `$ref` ve `$dynamicRef` yalnızca `#/$defs/` veya `#/definitions/` altındaki yerel tanımlara başvurabilir. Onayı uygulamaya iletilen yazma işlemlerinin argümanlarında da güvenli JSON tam sayıları kullanın.
 
 ## Gateway çağrısını doğrulayın
 
-Patina sabitlenen hakları güncel kurallarla sınırlar. Engelleme önceliklidir. Okuma ve yazma kuralları ayrıdır. Tam adlar ve ilk karakterden başlayan ön ekler büyük ve küçük harfe duyarlıdır. Özel alt ajanlar yalnızca okuyabilir.
+Patina sabitlenen hakları güncel kurallarla sınırlar. Engelleme önceliklidir. Operatör engelleme kuralını kaldırırsa run başında izin verilen araç, diğer izinler hâlâ geçerliyse yeniden kullanılabilir. Okuma ve yazma kuralları ayrıdır. Tam adlar ve ilk karakterden başlayan ön ekler büyük ve küçük harfe duyarlıdır. Özel alt ajanlar yalnızca okuyabilir.
 
 Model `search_tools` ve `call_tool` kullanır. Referansları olduğu gibi iletin. İlgisiz bir araç eklemek önceki referansı veya oluşturulan adı değiştirmez. Uygulama, kayıt sürümü, kiracı, kullanıcı, kaynak, bağlantı, yetki sürümü, ad, etki veya tanım değişirse referans değişir. İmleçler ayrıca oturuma, erişilebilir araçlara ve arama süzgeçlerine bağlıdır. Geçersiz imleçte aramayı baştan başlatın.
 
-İşlemden hemen önce gateway üzerinde şu kontrolleri yürütmeyle birlikte uygulayın.
+Gateway her okuma ve yazma çağrısında yetkiyi yeniden denetlemelidir. Şu kontrolleri işlemle birlikte uygulayın.
 
 1. Belirteci doğrulayın. Belirteci anahtar olarak kullanıp `patina/gateway/fenced-v1\n` ve ardından ham istek gövdesi üzerinde HMAC-SHA-256 hesaplayın. Onaltılık sonucu `X-Patina-Signature` ile sabit zamanda karşılaştırın.
 2. `params._meta["patina/gateway"]` kapsamını doğrulayın. Aynı kiracı ve kullanıcıyla `GET /v1/runs/{run_id}/gateway-grant` çağrısını yapın. Run, deneme, router ve ürün sayaçları ile yetki sürümünü karşılaştırın. Oturumu ve kayıt sürümünü kendi kayıtlarınızdan denetleyin.
@@ -92,22 +94,24 @@ Kullanıcı ve erişim kapsamlarını farklı oturumlarda tutun. Eski konuşma i
 
 ## Hatalar
 
-| Kod                              | Yapılacak işlem                                                                           |
-| -------------------------------- | ----------------------------------------------------------------------------------------- |
-| `gateway_catalog_disabled`       | Modu, gateway durumunu ve işçi uyumluluğunu kontrol edin.                                 |
-| `gateway_catalog_digest_missing` | Tam katalog özetini gönderin.                                                             |
-| `gateway_catalog_digest_invalid` | Küçük harfli 64 onaltılık karakter gönderin.                                              |
-| `gateway_catalog_mismatch`       | Yetkiyi, tanımları, sayfaları ve kaydı denetleyin. Erişim değiştiyse yeni istek gönderin. |
-| `gateway_catalog_listing_failed` | Belirteci, MCP başlangıcını, şemaları, kimlikleri ve doğrulama yanıtını denetleyin.       |
-| `gateway_catalog_limit_exceeded` | Kataloğu küçültün veya gecikmeyi azaltın.                                                 |
-| `gateway_catalog_unsupported`    | Normal run veya sabit gateway kullanın.                                                   |
-| `tool_contract_changed`          | Eski referansları bırakın. Yazmaları kontrol ettikten sonra yeni run başlatın.            |
-| `tool_gateway_unavailable`       | Kaydı, yetkiyi ve gateway erişimini denetleyin. Tekrardan önce run durumuna bakın.        |
+| Kod                              | Yapılacak işlem                                                                                                  |
+| -------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `gateway_catalog_drain_required` | Modu değiştirmeden önce bekleyen onaylar ve sonucu belirsiz yazmalar dahil tüm açık gateway işlerini tamamlayın. |
+| `unavailable`                    | Geçici doğrulama hatasında (HTTP 503) girdi açıkken aynı onay okuma veya yanıtlama isteğini yeniden gönderin.    |
+| `gateway_catalog_disabled`       | Modu, gateway durumunu ve işçi uyumluluğunu kontrol edin.                                                        |
+| `gateway_catalog_digest_missing` | Tam katalog özetini gönderin.                                                                                    |
+| `gateway_catalog_digest_invalid` | Küçük harfli 64 onaltılık karakter gönderin.                                                                     |
+| `gateway_catalog_mismatch`       | Yetkiyi, tanımları, sayfaları ve kaydı denetleyin. Erişim değiştiyse yeni istek gönderin.                        |
+| `gateway_catalog_listing_failed` | Belirteci, MCP başlangıcını, şemaları, kimlikleri ve doğrulama yanıtını denetleyin.                              |
+| `gateway_catalog_limit_exceeded` | Kataloğu küçültün veya gecikmeyi azaltın.                                                                        |
+| `gateway_catalog_unsupported`    | Normal run veya sabit gateway kullanın.                                                                          |
+| `tool_contract_changed`          | Eski referansları bırakın. Yazmaları kontrol ettikten sonra yeni run başlatın.                                   |
+| `tool_gateway_unavailable`       | Kaydı, yetkiyi ve gateway erişimini denetleyin. Tekrardan önce run durumuna bakın.                               |
 
 ## Dağıtım ve geri dönüş
 
-0190 dahil geçişleri uygulayın. Yürütme ve kurtarma işçilerini, ardından API ve paneli güncelleyin. Önce gateway ve uygulama desteğini dağıtın. Panelde işçilerin hazır olduğunu doğrulayın. Mevcut işlerin bitmesini bekleyin, kuralları ve sınırları belirleyin, modu değiştirip özet göndermeye başlayın. Boş kurallar her şeyi engeller.
+0191 dahil geçişleri uygulayın. Yürütme ve kurtarma işçilerini, ardından API ve paneli güncelleyin. Önce gateway ve uygulama desteğini dağıtın. Kullanıcıya özel kataloğu etkinleştirmeden önce katalog desteği olmayan tüm API, işçi ve diğer süreçleri durdurun. Kaydı silmek süreci durdurmaz. Panelde işçilerin hazır olduğunu doğrulayın. Mevcut işlerin bitmesini bekleyin, kuralları ve sınırları belirleyin, modu değiştirip özet göndermeye başlayın. Boş kurallar her şeyi engeller.
 
 Panel, işçilerin yürütme ve kurtarma desteğini denetler. Onayları uygulamaya yönlendirmeden önce her işçinin onay için gereken argümanları şifreleyip sakladığını ve tüm API örneklerinin yalnızca uygulamadan onay kabul ettiğini doğrulayın. Eski işçiler katalog desteği bildirse de bu argümanları saklamayabilir. Bu işçilerden kalan istekleri reddedin veya kapanmalarını bekleyin.
 
-Geri dönüşte kullanıcıya özel istekleri durdurun. Bekleyen onaylar ve belirsiz yazmalar dahil açık yürütmelerin bitmesini bekleyin. Sabit moda geçin, araçları yeniden keşfedip inceleyin ve özetsiz istekleri başlatın. Mod değişikliği kayıt sürümünü artırır ve eski yetkileri iptal eder. Çalışan işler erişimi kaybeder. Kuyruktaki veya bekleyen işler başarısız olabilir. Gönderilmiş çağrılar tamamlanabilir. Kullanıcıya özel açık yürütme varken katalog desteği olmayan işçiler kaydolamaz.
+Bu geçişleri içermeyen sürümler güncellenmiş veritabanıyla başlatılamaz. Geri dönüş için geçişleri içeren bir derleme kullanın. Geri dönüşte kullanıcıya özel istekleri durdurun. Bekleyen onaylar ve belirsiz yazmalar dahil açık yürütmelerin bitmesini bekleyin. Sabit moda geçin, araçları yeniden keşfedip inceleyin ve özetsiz istekleri başlatın. Mod değişikliği kayıt sürümünü artırır ve eski yetkileri iptal eder. Her iki yönde de gateway yetkisi veya kullanıcıya özel kataloğu olan tüm yürütme köklerinin önce kapanması gerekir. Kullanıcıya özel açık yürütme varken katalog desteği olmayan işçiler kaydolamaz.

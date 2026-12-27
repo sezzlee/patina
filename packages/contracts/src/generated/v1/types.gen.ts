@@ -276,7 +276,7 @@ export type DigestVersion = 'limit-aware-v1';
 
 export type Enforcement = 'provider_enforced' | 'worker_enforced_bounded' | 'unsupported';
 
-export type ErrorCode = 'gateway_catalog_disabled' | 'gateway_catalog_digest_missing' | 'gateway_catalog_digest_invalid' | 'gateway_catalog_mismatch' | 'gateway_catalog_listing_failed' | 'gateway_catalog_limit_exceeded' | 'gateway_catalog_unsupported' | 'catalog_archived' | 'catalog_version_conflict' | 'invalid_request' | 'unauthenticated' | 'forbidden' | 'authority_exceeded' | 'call_cycle' | 'call_depth_exceeded' | 'allocation_exceeded' | 'plan_limit_exceeded' | 'execution_stopped' | 'not_found' | 'conflict' | 'owned_by_plugin' | 'cursor_expired' | 'idempotency_conflict' | 'session_busy' | 'unsupported_capability' | 'capacity_exceeded' | 'quota_exceeded' | 'application_budget_exhausted' | 'internal' | 'unavailable';
+export type ErrorCode = 'gateway_catalog_disabled' | 'gateway_catalog_drain_required' | 'gateway_catalog_digest_missing' | 'gateway_catalog_digest_invalid' | 'gateway_catalog_mismatch' | 'gateway_catalog_listing_failed' | 'gateway_catalog_limit_exceeded' | 'gateway_catalog_unsupported' | 'catalog_archived' | 'catalog_version_conflict' | 'invalid_request' | 'unauthenticated' | 'forbidden' | 'authority_exceeded' | 'call_cycle' | 'call_depth_exceeded' | 'allocation_exceeded' | 'plan_limit_exceeded' | 'execution_stopped' | 'not_found' | 'conflict' | 'owned_by_plugin' | 'cursor_expired' | 'idempotency_conflict' | 'session_busy' | 'unsupported_capability' | 'capacity_exceeded' | 'quota_exceeded' | 'application_budget_exhausted' | 'internal' | 'unavailable';
 
 export type ErrorResponse = {
     code: ErrorCode;

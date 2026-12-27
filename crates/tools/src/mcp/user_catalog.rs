@@ -118,15 +118,28 @@ fn project(mut raw: Value) -> Result<GatewayCatalogTool, Refusal> {
     serde_json::from_value(projection).map_err(|_| Refusal::ListingFailed)
 }
 
+fn safe_number(n: &serde_json::Number) -> bool {
+    n.as_f64()
+        .is_some_and(|f| f.fract() != 0.0 || f.abs() < 9_007_199_254_740_992.0)
+}
+
+#[must_use]
+pub fn safe_numbers(value: &Value) -> bool {
+    match value {
+        Value::Number(n) => safe_number(n),
+        Value::Array(items) => items.iter().all(safe_numbers),
+        Value::Object(map) => map.values().all(safe_numbers),
+        _ => true,
+    }
+}
+
 fn bounded(value: &Value, depth: usize) -> bool {
     depth <= 32
         && match value {
             Value::Array(items) => items.iter().all(|v| bounded(v, depth + 1)),
             Value::Object(map) => map.values().all(|v| bounded(v, depth + 1)),
             Value::String(text) => !text.contains('\0'),
-            Value::Number(n) => n
-                .as_f64()
-                .is_some_and(|f| f.fract() != 0.0 || f.abs() < 9_007_199_254_740_992.0),
+            Value::Number(n) => safe_number(n),
             _ => true,
         }
 }
@@ -249,10 +262,30 @@ fn params(key: &CatalogKey, confirm: bool) -> Value {
 
 /// A confirmation belongs to this authenticated session only. Never reuse it
 /// across searches, attempts or grant rotations.
-pub async fn confirm(session: &mut Session, key: &CatalogKey) -> Result<(), Refusal> {
+pub async fn confirm(session: &mut Session, key: &CatalogKey) -> Result<(), GatewayError> {
     let page = session.rpc("tools/list", params(key, true)).await?;
-    Listing::default().append(page, &key.digest, true)?;
+    Listing::default()
+        .append(page, &key.digest, true)
+        .map_err(|_| GatewayError::CatalogChanged)?;
     Ok(())
+}
+
+static VALIDATIONS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+
+async fn validate<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, Refusal> + Send + 'static,
+) -> Result<T, Refusal> {
+    let permit = VALIDATIONS
+        .acquire()
+        .await
+        .map_err(|_| Refusal::LimitExceeded)?;
+    tokio::task::spawn_blocking(move || {
+        // A cancelled caller cannot stop a running schema compiler.
+        let _permit = permit;
+        work()
+    })
+    .await
+    .map_err(|_| Refusal::ListingFailed)?
 }
 
 async fn discover(
@@ -278,9 +311,7 @@ async fn discover(
         hit
     } else {
         let digest = key.digest.clone();
-        tokio::task::spawn_blocking(move || verify(listing.tools, &digest))
-            .await
-            .map_err(|_| Refusal::ListingFailed)??
+        validate(move || verify(listing.tools, &digest)).await?
     };
     Ok((catalog, listing.ttl))
 }

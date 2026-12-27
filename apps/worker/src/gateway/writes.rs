@@ -51,6 +51,9 @@ impl GatewayTools<'_> {
         let pending = match writes::permitted(self.pool, self.run, request, pending).await {
             Ok(Some(writes::Permission::Send(write))) => write,
             Ok(Some(writes::Permission::RequestApproval)) => {
+                if tool.user.is_some() && !mcp::user_catalog::safe_numbers(input) {
+                    return DispatchOutcome::RejectedWithMessage("Invalid tool input.".into());
+                }
                 return DispatchOutcome::Parked(Box::new(patina_tools::ParkedCall::Input(
                     patina_tools::InputWait::Write {
                         server: None,

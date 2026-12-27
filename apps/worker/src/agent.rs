@@ -456,6 +456,7 @@ fn supports_image_urls(provider: &str) -> bool {
 }
 
 pub(crate) struct AgentRun<'a> {
+    pub(crate) gateways: &'a crate::gateway::Gateways,
     pub(crate) handover: &'a CancellationToken,
     pub(crate) ready: Option<&'a patina_worker::launcher::capacity::ReadyBox>,
     pub pool: &'a PgPool,
@@ -1772,11 +1773,12 @@ impl AgentRun<'_> {
         )
     }
 
-    pub(crate) async fn provider_error(
+    async fn provider_error(
         &self,
-        error: ProviderError,
+        mut error: ProviderError,
         provider: &str,
         model: &str,
+        disclosed: bool,
     ) -> RunError {
         use patina_store::provider_capacity::{CreditSignal, observe_credit};
         if patina_providers::shared_credit_exhausted(&error)
@@ -1784,6 +1786,18 @@ impl AgentRun<'_> {
                 observe_credit(self.pool, self.run.fence, CreditSignal::StructuredRefusal).await
         {
             return e.into();
+        }
+        if disclosed
+            && let ProviderError::Http {
+                error_type,
+                error_code,
+                message,
+                ..
+            } = &mut error
+        {
+            *error_type = None;
+            *error_code = None;
+            *message = None;
         }
         RunError::from_provider(error, provider, model)
     }
@@ -1796,10 +1810,12 @@ impl AgentRun<'_> {
         mut text_part: Option<&mut TextPart>,
         delegation: Option<uuid::Uuid>,
     ) -> Result<Turn, RunError> {
-        let (stream, receipt) =
+        let (stream, receipt, disclosed) =
             match Box::pin(self.ledger_request(source, request, delegation)).await? {
                 attempts::Started::Replay(turn) => return Ok(*turn),
-                attempts::Started::Stream(receipt, stream) => (stream, receipt),
+                attempts::Started::Stream(receipt, stream, disclosed) => {
+                    (stream, receipt, disclosed)
+                }
             };
         let mut turn = Turn {
             text: String::new(),
@@ -1816,6 +1832,7 @@ impl AgentRun<'_> {
             text_part.as_deref_mut(),
             provider,
             &request.config.model_name,
+            disclosed,
         )))
         .await;
         let interrupted = matches!(result, Err(RunError::Cancelled));
@@ -1879,6 +1896,7 @@ impl AgentRun<'_> {
         mut text_part: Option<&mut TextPart>,
         provider: &str,
         model: &str,
+        disclosed: bool,
     ) -> Result<(), RunError> {
         loop {
             let flush_at = text_part
@@ -1898,7 +1916,9 @@ impl AgentRun<'_> {
             let Some(item) = item else { return Ok(()) };
             let (message, usage) = match item {
                 Ok(item) => item,
-                Err(error) => return Err(self.provider_error(error, provider, model).await),
+                Err(error) => {
+                    return Err(self.provider_error(error, provider, model, disclosed).await);
+                }
             };
             if let Some(report) = usage {
                 observe_counters(report.usage);

@@ -162,6 +162,7 @@ export const zEnforcement = z.enum([
 
 export const zErrorCode = z.enum([
     'gateway_catalog_disabled',
+    'gateway_catalog_drain_required',
     'gateway_catalog_digest_missing',
     'gateway_catalog_digest_invalid',
     'gateway_catalog_mismatch',

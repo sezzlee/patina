@@ -8,14 +8,16 @@ use patina_tools::mcp::user_catalog::CatalogCache;
 use sha2::{Digest, Sha256};
 use std::fmt::Write;
 
-const OFFER: &str = "f8c3d48536ae04d852e14432a066c39e7fc5a7866a59f40ff8c36cb4491f43c9";
+const OTHER: &str = "8f30ef543db6210b2c246e0ab16538057a489100630a9304649183fc51e80ce7";
+const OFFER: &str = "ae9c1f0eccd9a8d129447bb468e56f5edee94e7dee9bd8eab323e5da1ae16b44";
 const READ: &str = "08bfd7525b4d8fc9f3f303bccf430f2960bc73889c05507a32b56dcca216968c";
-const WRITE: &str = "934d3dd6a90b771e54ea6a54873c86744b8539a46bec650c61a07ae63b06ff95";
+const WRITE: &str = "f4e17adb56f0d0500ba9c1a062b1655fda97d841c01700d9bda95a5829da30b0";
 
 #[derive(Default)]
 struct Script {
     offer: Option<&'static str>,
     listed: usize,
+    rate_limited: usize,
     changed: bool,
     expired: bool,
     ambiguous: bool,
@@ -24,6 +26,15 @@ struct Script {
 
 impl Script {
     fn list(&mut self, meta: &Value) -> Value {
+        if meta["scope"]["actorId"] == "other" {
+            let tools = ["records.get","records.other"].map(|name|json!({
+                "name":name,"description":"other reader","inputSchema":{"type":"object","additionalProperties":false},
+                "_meta":{"patina/gateway":{"sourceId":"records","connectionId":"two","authorizationRevision":"v1","effect":"read"}}
+            }));
+            let confirm = meta["confirmOnly"] == true;
+            return json!({"tools":if confirm {json!([])} else {json!(tools)},
+                "_meta":{"patina/gateway":{"confirmed":confirm,"catalogDigest":OTHER}}});
+        }
         assert_eq!(meta["scope"]["actorId"], "actor");
         assert_eq!(meta["scope"]["tenantId"], "tenant");
         let digest = self.offer.unwrap_or(OFFER);
@@ -41,7 +52,7 @@ impl Script {
             let mut schema=json!({"type":"object","additionalProperties":false});
             if effect=="write" {
                 schema["title"]=json!("schema-sentinel-731");
-                schema["properties"]=json!({"note":{"type":"string"}});
+                schema["properties"]=json!({"note":{"type":"string"},"values":{"type":"array","items":{"type":"integer"}}});
             }
             json!({
                 "name":name,"description":description,"inputSchema":schema,
@@ -74,6 +85,15 @@ async fn server(state: Arc<Mutex<Script>>) -> TestResult<Server> {
                     }
                     Some("notifications/initialized") => {
                         return response(StatusCode::ACCEPTED, "application/json", "");
+                    }
+                    Some("tools/list") if script.rate_limited > 0 => {
+                        script.rate_limited -= 1;
+                        let mut reply =
+                            response(StatusCode::TOO_MANY_REQUESTS, "application/json", "");
+                        reply
+                            .headers_mut()
+                            .insert("retry-after", "120".parse().unwrap());
+                        return reply;
                     }
                     Some("tools/list") => script.list(&params["_meta"]["patina/gateway"]),
                     Some("tools/call") => {
@@ -717,4 +737,178 @@ impl std::io::Write for TestLog {
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
     }
+}
+
+#[tokio::test]
+async fn private_pages_redact_request_and_stream_failure_details() -> TestResult {
+    for (search, stream_errors) in [(true, false), (true, true), (false, false)] {
+        let case = Case::new(false).await?;
+        let gateway = case.prepare(&case.claim).await?;
+        let error = ProviderError::Http {
+            status: StatusCode::BAD_REQUEST,
+            error_type: Some("private-type".into()),
+            error_code: Some("private-code".into()),
+            message: Some("read-sentinel".into()),
+            source: Box::new(ProviderError::RequestFailed("read-sentinel".into())),
+        };
+        let mut provider = ProviderScript::new(
+            &Catalog::default().with_discovery(true)?,
+            search
+                .then(|| Ok(turn(&[("find", "search_tools", json!({}))])))
+                .into_iter()
+                .chain([Err(error)]),
+        );
+        provider.stream_errors = stream_errors;
+        case.run(&case.claim, &gateway, &provider).await?;
+        let detail: Value =
+            query_scalar("SELECT provider_detail FROM run WHERE application_id=$1 AND id=$2")
+                .bind(case.f.app.0)
+                .bind(case.claim.fence.run_id.0)
+                .fetch_one(&case.f.pool)
+                .await?;
+        assert_eq!(detail["httpStatus"], 400);
+        for key in ["message", "errorCode", "errorType"] {
+            assert_eq!(detail.get(key).is_none(), search);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn standalone_confirmation_shares_retry_after_with_the_next_search() -> TestResult {
+    let case = Case::new(false).await?;
+    let gateway = case.prepare(&case.claim).await?;
+    case.script.lock().unwrap().rate_limited = 1;
+    let provider = ProviderScript::new(
+        &Catalog::default().with_discovery(true)?,
+        [
+            Ok(turn(&[("first", "search_tools", json!({}))])),
+            Ok(turn(&[(
+                "again",
+                "search_tools",
+                json!({"query":"records.get"}),
+            )])),
+            Ok(Message::assistant().with_text("done")),
+        ],
+    );
+    case.run(&case.claim, &gateway, &provider).await?;
+    let replies = provider.responses.lock().unwrap();
+    assert_eq!(replies.len(), 2);
+    for reply in replies.iter() {
+        assert!(reply[0].2.contains("Tool discovery unavailable"));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn forwarded_write_rejects_unsafe_integers_before_parking() -> TestResult {
+    let case = Case::new(true).await?;
+    let gateway = case.prepare(&case.claim).await?;
+    let catalog = gateway.catalog().map_err(|_| "catalog")?;
+    let tools = RunTools {
+        gateway: Some(&gateway),
+        reporting: None,
+        workspace: None,
+        external: None,
+        platform: None,
+        skills: None,
+        delivery: None,
+    };
+    let cancel = CancellationToken::new();
+    let (definition, _) = catalog
+        .deferred()
+        .find(|(d, _)| d.mutates())
+        .ok_or("write")?;
+    for (number, safe) in [
+        (9_007_199_254_740_992_i64, false),
+        (-9_007_199_254_740_992, false),
+        (9_007_199_254_740_991, true),
+    ] {
+        let context = DispatchContext::new(&cancel).with_tool_call_id(Uuid::now_v7());
+        let arguments = json!({"values":[number]});
+        assert!(definition.accepts(&arguments));
+        let result = tools
+            .dispatch(definition.name(), &arguments, &context)
+            .await;
+        if safe {
+            assert!(matches!(result, DispatchOutcome::Parked(_)));
+        } else {
+            assert!(
+                matches!(result,DispatchOutcome::RejectedWithMessage(message) if message=="Invalid tool input.")
+            );
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn two_users_cannot_exchange_references_or_cursors_and_send_identical_declarations()
+-> TestResult {
+    let case = Case::new(false).await?;
+    let f = &case.f;
+    let scope = ActorScope {
+        actor_id: "other",
+        ..f.scope()
+    };
+    let CreateSessionOutcome::Created(session) =
+        create_session(&f.pool, scope, &f.profile, 1, None).await?
+    else {
+        return Err("second session".into());
+    };
+    Case::admit(f, session.id, "other", OTHER).await?;
+    let other = f.claim().await?;
+    let first = case.prepare(&case.claim).await?;
+    let second = case.prepare(&other).await?;
+    let page = |gateway: &GatewayTools<'_>| -> TestResult<Value> {
+        let catalog = gateway.catalog().map_err(|_| "catalog")?;
+        let page = patina_tools::mcp::discovery::search(
+            catalog.deferred(),
+            &json!({"limit":1}),
+            4096,
+            &std::collections::BTreeMap::new(),
+        )?;
+        Ok(serde_json::from_str(&page)?)
+    };
+    let a = page(&first)?;
+    let b = page(&second)?;
+    for result in [&a, &b] {
+        assert_eq!(result["tools"][0]["name"], "records.get");
+        assert!(result["next_cursor"].is_string());
+    }
+    assert_ne!(a["tools"][0]["description"], b["tools"][0]["description"]);
+    let mut declarations = Vec::new();
+    for (claim, gateway, own, foreign) in [(&case.claim, &first, &a, &b), (&other, &second, &b, &a)]
+    {
+        let provider = ProviderScript::new(
+            &Catalog::default().with_discovery(true)?,
+            [
+                Ok(turn(&[("browse", "search_tools", json!({"limit":1}))])),
+                Ok(turn(&[(
+                    "next",
+                    "search_tools",
+                    json!({"cursor":foreign["next_cursor"]}),
+                )])),
+                Ok(turn(&[(
+                    "call",
+                    "call_tool",
+                    json!({"ref":foreign["tools"][0]["ref"],"arguments_json":"{}"}),
+                )])),
+                Ok(Message::assistant().with_text("done")),
+            ],
+        );
+        case.run(claim, gateway, &provider).await?;
+        let replies = provider.responses.lock().unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&replies[0][0].2)?, *own);
+        assert!(replies[1][0].2.contains("Invalid or stale cursor"));
+        assert!(replies[2][0].2.contains("Tool unavailable"));
+        for prompt in provider.prompts.lock().unwrap().iter() {
+            let mut wire = serde_json::Deserializer::from_slice(&prompt.wire).into_iter::<Value>();
+            let tools = wire.next().ok_or("missing declarations")??;
+            assert!(tools.as_array().is_some_and(|t| !t.is_empty()));
+            declarations.push(prompt.wire[..wire.byte_offset()].to_vec());
+        }
+    }
+    assert!(declarations.windows(2).all(|pair| pair[0] == pair[1]));
+    assert!(case.script.lock().unwrap().calls.is_empty());
+    Ok(())
 }

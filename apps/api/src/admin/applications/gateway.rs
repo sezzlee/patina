@@ -112,6 +112,11 @@ async fn settings(
         CatalogOutcome::Found(value) => Ok(Json(value)),
         CatalogOutcome::Missing => Err(missing()),
         CatalogOutcome::Invalid => Err(ApiError::validation("policy.rules")),
+        CatalogOutcome::DrainRequired => Err(ApiError::new(
+            StatusCode::CONFLICT,
+            patina_contracts::v1::ErrorCode::GatewayCatalogDrainRequired,
+            "Drain open gateway executions before switching catalog modes.",
+        )),
         CatalogOutcome::Conflict => Err(ApiError::new(
             StatusCode::CONFLICT,
             patina_contracts::v1::ErrorCode::Conflict,

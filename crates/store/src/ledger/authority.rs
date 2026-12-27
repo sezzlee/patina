@@ -455,9 +455,8 @@ pub(crate) async fn resolve_root(
                     if target.allows_gateway(&tool.name, ceiling)
                         && (!tool.write || a.permissions.gateway_write_right().is_some())
                     {
-                        a.permissions.rights.insert(Right::Gateway {
+                        a.permissions.rights.insert(Right::UserGateway {
                             registration: grant.registration,
-                            tool: tool.name.clone(),
                             write: tool.write,
                             definition: tool.digest.clone(),
                         });

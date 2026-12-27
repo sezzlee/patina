@@ -82,8 +82,10 @@ fn deferred_page(text: String, private: &HashSet<&str>) -> Result<String, &'stat
         return Ok(text);
     }
     // Preserve the context reservation even though replay stores references only.
-    let stored = format!("{PRIVATE_PAGE}{page}");
-    Ok(format!("{stored:<width$}", width = text.len()))
+    let mut stored = format!("{PRIVATE_PAGE}{page}");
+    let padding = text.len().checked_sub(stored.len()).ok_or(UNAVAILABLE)?;
+    stored.extend(std::iter::repeat_n(' ', padding));
+    Ok(stored)
 }
 
 impl AgentRun<'_> {
@@ -97,17 +99,18 @@ impl AgentRun<'_> {
         if grant.catalog.is_none() {
             return Ok(Vec::new());
         }
-        let deadline =
-            crate::gateway::call_deadline(self.deadline, std::time::Duration::from_secs(10));
-        tokio::time::timeout_at(deadline, crate::gateway::confirmed(self.pool, run, &grant))
+        let inputs = catalog::inputs(self.pool, run).await?;
+        let seconds =
+            u64::try_from(inputs.timeout_seconds).map_err(|_| crate::gateway::unavailable())?;
+        self.gateways
+            .confirmed_tools(
+                self.pool,
+                run,
+                &grant,
+                self.deadline,
+                std::time::Duration::from_secs(seconds),
+            )
             .await
-            .map_err(|_| crate::gateway::unavailable())?
-            .map_err(|e| match e {
-                patina_tools::mcp::GatewayError::CatalogChanged => {
-                    crate::gateway::contract_changed()
-                }
-                _ => crate::gateway::unavailable(),
-            })
     }
 
     // Checkpoints, waits and session history keep the same opaque page. Only
@@ -116,10 +119,11 @@ impl AgentRun<'_> {
         &self,
         messages: &'a [Message],
         delegate: bool,
-    ) -> Result<std::borrow::Cow<'a, [Message]>, RunError> {
+    ) -> Result<(std::borrow::Cow<'a, [Message]>, bool), RunError> {
         let mut searches = HashSet::new();
         let mut outgoing = std::borrow::Cow::Borrowed(messages);
         let mut visible = None;
+        let mut disclosed = false;
         for (i, message) in messages.iter().enumerate() {
             for (j, block) in message.content.iter().enumerate() {
                 if let Some(request) = block.as_tool_request().filter(|r| is_search(r)) {
@@ -163,6 +167,7 @@ impl AgentRun<'_> {
                     } else {
                         &tool.description
                     };
+                    disclosed = true;
                     *entry = json!({
                         "server": tool.source_id, "name": tool.name, "ref": reference,
                         "description": description, "inputSchema": tool.input_schema, "effect": tool.effect
@@ -184,7 +189,7 @@ impl AgentRun<'_> {
                     .content[0] = rmcp::model::ContentBlock::text(page.to_string());
             }
         }
-        Ok(outgoing)
+        Ok((outgoing, disclosed))
     }
 
     fn workflow_caller_session(&self) -> Option<uuid::Uuid> {
@@ -372,6 +377,20 @@ mod tests {
     use patina_contracts::ApplicationId;
     use serde_json::json;
     use uuid::Uuid;
+
+    #[test]
+    fn user_catalog_mixed_page_preserves_the_byte_budget_and_replays() {
+        let text = json!({"tools":[{"ref":"a","description":"private".repeat(15)},
+            {"ref":"b","description":"İstanbul 東京"}]})
+        .to_string();
+        let budget = text.len();
+        let stored = super::deferred_page(text, &["a"].into()).unwrap();
+        assert_eq!(stored.len(), budget);
+        let replay: serde_json::Value =
+            serde_json::from_str(stored.strip_prefix(super::PRIVATE_PAGE).unwrap()).unwrap();
+        assert_eq!(replay["tools"][0], json!({"gatewayRef":"a"}));
+        assert_eq!(replay["tools"][1]["description"], "İstanbul 東京");
+    }
 
     #[test]
     fn sibling_steps_get_distinct_references_even_for_identical_pins() {

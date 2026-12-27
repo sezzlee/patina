@@ -404,9 +404,8 @@ pub(super) async fn allowed(
             row.registration,
             tool,
         )?;
-        if permissions.rights.contains(&Right::Gateway {
+        if permissions.rights.contains(&Right::UserGateway {
             registration: row.registration,
-            tool: bound.tool.name.clone(),
             write,
             definition: bound.digest.clone(),
         }) {
