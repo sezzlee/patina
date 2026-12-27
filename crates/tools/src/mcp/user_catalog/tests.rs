@@ -29,7 +29,10 @@ fn mcp_round_trip_keeps_gateway_identity_and_never_promotes_a_read_hint() {
     let result = serde_json::to_value(response).unwrap()["result"].take();
     let page: Page = serde_json::from_value(result).unwrap();
     let mut listing = Listing::default();
-    assert_eq!(listing.append(page, &digest, false), Ok(None));
+    assert_eq!(
+        listing.append(page, &digest, ListingMode::Admission),
+        Ok(None)
+    );
     let catalog = verify(listing.tools, &digest).unwrap();
     assert!(catalog.definitions()[0].write);
     assert_eq!(catalog.definitions()[0].digest, digest);
@@ -41,16 +44,43 @@ fn different_content_cannot_reuse_a_digest_or_confirm_a_stale_hit() {
     let mut confirmation = page(&digest, vec![], None);
     confirmation.meta["patina/gateway"]["confirmed"] = json!(true);
     assert_eq!(
-        Listing::default().append(confirmation, &digest, true),
+        Listing::default().append(confirmation, &digest, ListingMode::Confirm),
         Ok(None)
     );
+    for invalid in [
+        "f".repeat(63),
+        "0".repeat(65),
+        "A".repeat(64),
+        "g".repeat(64),
+    ] {
+        let mut confirmation = page(&invalid, vec![], None);
+        confirmation.meta["patina/gateway"]["confirmed"] = json!(true);
+        assert_eq!(
+            Listing::default().append(confirmation, &invalid, ListingMode::Confirm),
+            Err(Refusal::Mismatch)
+        );
+    }
+    for meta in [json!({}), json!({"patina/gateway":{"catalogDigest":"bad"}})] {
+        let invalid = || Page {
+            meta: meta.clone(),
+            ..page(&digest, vec![], None)
+        };
+        assert_eq!(
+            Listing::default().append(invalid(), &digest, ListingMode::Admission),
+            Err(Refusal::Mismatch)
+        );
+        assert_eq!(
+            Listing::default().append(invalid(), &digest, ListingMode::Refresh),
+            Err(Refusal::ListingFailed)
+        );
+    }
     let (changed, tools) = offer("two");
     assert!(matches!(verify(tools, &digest), Err(Refusal::Mismatch)));
     for (reported, tools) in [(&changed, vec![]), (&digest, vec![tool("two")])] {
         let mut confirmation = page(reported, tools, None);
         confirmation.meta["patina/gateway"]["confirmed"] = json!(true);
         assert_eq!(
-            Listing::default().append(confirmation, &digest, true),
+            Listing::default().append(confirmation, &digest, ListingMode::Confirm),
             Err(Refusal::Mismatch)
         );
     }
@@ -66,10 +96,14 @@ fn inconsistent_pages_duplicate_names_and_cursor_cycles_reject_the_listing() {
     ] {
         let mut listing = Listing::default();
         listing
-            .append(page("same", vec![tool("one")], Some("next")), "same", false)
+            .append(
+                page("same", vec![tool("one")], Some("next")),
+                "same",
+                ListingMode::Admission,
+            )
             .unwrap();
         assert_eq!(
-            listing.append(page(digest, tools, cursor), "same", false),
+            listing.append(page(digest, tools, cursor), "same", ListingMode::Admission),
             Err(reason)
         );
     }
@@ -109,14 +143,14 @@ fn discovery_rejects_overflow_instead_of_truncating() {
         vec![tool(&"x".repeat(EXTERNAL_TOOL_BYTES))],
     ] {
         assert_eq!(
-            Listing::default().append(page("v", tools, None), "v", false),
+            Listing::default().append(page("v", tools, None), "v", ListingMode::Admission),
             Err(Refusal::LimitExceeded)
         );
     }
     let mut listing = Listing::default();
     for i in 1..=8 {
         let next = i.to_string();
-        let result = listing.append(page("v", vec![], Some(&next)), "v", false);
+        let result = listing.append(page("v", vec![], Some(&next)), "v", ListingMode::Admission);
         assert_eq!(
             result,
             if i == 8 {

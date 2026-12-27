@@ -76,11 +76,14 @@ impl CatalogCache {
         self.get(key, |hit| discover(key, url, token, hit)).await
     }
 
-    async fn get<F: Future<Output = Result<(Arc<VerifiedCatalog>, Duration), Refusal>>>(
+    pub(super) async fn get<
+        E: From<Refusal>,
+        F: Future<Output = Result<(Arc<VerifiedCatalog>, Duration), E>>,
+    >(
         &self,
         key: &CatalogKey,
         fetch: impl FnOnce(Option<Arc<VerifiedCatalog>>) -> F,
-    ) -> Result<Arc<VerifiedCatalog>, Refusal> {
+    ) -> Result<Arc<VerifiedCatalog>, E> {
         timeout(BUDGET, async {
             let turn = self.turn(key)?;
             let _guard = turn.lock().await;
@@ -158,7 +161,7 @@ mod tests {
                 lists.fetch_add(1, Ordering::SeqCst);
                 verify(offer("private").1, &key.digest)?
             };
-            Ok((catalog, super::super::MAX_AGE))
+            Ok::<_, Refusal>((catalog, super::super::MAX_AGE))
         };
         let (a, b) = tokio::join!(cache.get(key, fetch), cache.get(key, fetch));
         assert_eq!(a.unwrap().encoded(), b.unwrap().encoded());
@@ -190,7 +193,7 @@ mod tests {
                     let expected = &key.digest;
                     async move {
                         tokio::task::yield_now().await;
-                        Ok((verify(tools, expected)?, Duration::from_secs(60)))
+                        Ok::<_, Refusal>((verify(tools, expected)?, Duration::from_secs(60)))
                     }
                 })
                 .await
@@ -208,7 +211,7 @@ mod tests {
         let populate = |hit: Option<Arc<VerifiedCatalog>>| async move {
             assert!(hit.is_none());
             let (digest, tools) = offer("private");
-            Ok((verify(tools, &digest)?, Duration::from_secs(60)))
+            Ok::<_, Refusal>((verify(tools, &digest)?, Duration::from_secs(60)))
         };
         for mut current in [
             CatalogKey {
@@ -240,7 +243,7 @@ mod tests {
             let own = isolated
                 .get(&current, |hit| async move {
                     assert!(hit.is_none());
-                    Ok((verify(tools, &digest)?, Duration::from_secs(60)))
+                    Ok::<_, Refusal>((verify(tools, &digest)?, Duration::from_secs(60)))
                 })
                 .await
                 .unwrap();

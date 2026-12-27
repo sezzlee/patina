@@ -160,7 +160,7 @@ These values appear in `failure.code` when `status` is `failed`. Reading the run
 | `attention_expired`         | Review the unresolved action even though the run has now ended.                                                     |
 | `unsupported_capability`    | Check the profile's `capabilities` against the requested features.                                                  |
 | `tool_gateway_unavailable`  | Check your application's tool gateway and any server supplying a required MCP prompt or resource.                   |
-| `tool_contract_changed`     | A gateway tool's definition changed after the run was accepted. Submit a new run to use the current definition.     |
+| `tool_contract_changed`     | Patina couldn't verify the gateway contract. Check the registration and catalog before submitting a new run.        |
 | `anomaly_detected`          | Check the anomaly kind and action in the event stream. A configured threshold or a continuing loop stopped the run. |
 | `internal`                  | Keep the run ID and report persistent failures to the service operator.                                             |
 

@@ -51,7 +51,7 @@ After MCP initialization, authenticate each `tools/list` request with its bearer
 
 For a full listing, put each definition's name, description and schemas on the MCP tool. Put `sourceId`, `connectionId`, `authorizationRevision` and `effect` inside that tool's `_meta["patina/gateway"]`. Set `result._meta["patina/gateway"].catalogDigest` to the complete offer digest on every page. Return `result.tools` and, if needed, a unique `nextCursor` for the next request's `params.cursor`. Optional `result.ttlMs` can shorten the five-minute cache lifetime.
 
-For `confirmOnly: true`, return an empty page without a cursor. The result for the example above is
+For `confirmOnly: true`, return the current digest and `confirmed: true`. Send an empty `tools` array and omit the cursor. Your gateway must also serve a full listing during a run. The result for the example above is
 
 ```json
 {
@@ -65,7 +65,9 @@ For `confirmOnly: true`, return an empty page without a cursor. The result for t
 }
 ```
 
-Refuse expired grants and unauthorized scopes. A changed digest prevents disclosure. Cache hits, search results, replayed provider requests and approval details require fresh confirmation. The run never acquires new tools from a subsequent listing.
+Refuse expired grants and unauthorized scopes. Patina checks access again before showing or calling tools, even on a cache hit. If the digest changes, Patina verifies the current catalog. Calls carry the current `catalogDigest`.
+
+The run continues with the tools that still match their original definitions. Removed, changed or revoked tools become unavailable immediately. Patina hides their search entries and pending approvals. It won't send an approved write if the tool is unavailable. A tool can return with its original definition and access. New tools are available on the next run.
 
 Keep the offer within eight pages, 128 unique names, 16 KiB per tool, and ten seconds total. Initialization and all listing pages share one cumulative 512 KiB response budget. The canonical offer has a separate 512 KiB limit. Operators can lower the tool, byte and time limits. Use self-contained schemas with an object input, no external references, nesting at most 32 levels and safe JSON integers. Keep names and identity fields nonblank and within 512 UTF-8 bytes each. Duplicate names across sources invalidate the offer. A third-party read hint alone cannot establish a read.
 
@@ -111,6 +113,8 @@ Keep sessions separate across users and access scopes. Start a new session when 
 | `tool_gateway_unavailable`       | Check registration, grant validity and gateway availability. Check the run state before retrying.             |
 
 ## Roll out and roll back
+
+When a catalog changes, older workers end the run and older API instances refuse approvals. Upgrade every worker and API instance or drain per-user runs before relying on mid-run changes.
 
 Apply migrations through 0191. Deploy execution and recovery workers, then the API and panel. Deploy the gateway and application support before switching an application. Stop every API, worker and other process without catalog support before enabling a per-user registration. Unregistering a process leaves it running. Confirm fleet readiness in the panel, drain existing gateway work, set the rules and limits, then switch modes and start sending digests. Empty rules deny everything.
 

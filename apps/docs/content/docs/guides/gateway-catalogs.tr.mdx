@@ -49,7 +49,7 @@ MCP başlatıldıktan sonra her `tools/list` isteğinin belirtecini doğrulayın
 
 Tam listede her aracın adını, açıklamasını ve şemalarını MCP aracına koyun. `sourceId`, `connectionId`, `authorizationRevision` ve `effect` alanlarını aracın `_meta["patina/gateway"]` nesnesinde gönderin. Her sayfada `result._meta["patina/gateway"].catalogDigest` kataloğun tamamının özeti olmalıdır. `result.tools` ile birlikte gerekirse sonraki `params.cursor` için benzersiz bir `nextCursor` döndürün. `result.ttlMs` beş dakikalık önbellek süresini kısaltabilir.
 
-`confirmOnly: true` için imleç göndermeden boş sayfa döndürün.
+`confirmOnly: true` için güncel özeti ve `confirmed: true` değerini döndürün. Boş bir `tools` dizisi gönderin ve imleci atlayın. Gateway, run sırasında da tam listeyi sunabilmelidir.
 
 ```json
 {
@@ -63,7 +63,9 @@ Tam listede her aracın adını, açıklamasını ve şemalarını MCP aracına 
 }
 ```
 
-Süresi dolmuş belirteçleri ve yetkisiz kapsamları reddedin. Özet değiştiğinde tanımlar gösterilmez. Önbellekten okumadan, arama sonuçlarını ve geçmişi modele göndermeden ve onay ayrıntılarını göstermeden önce erişim yeniden doğrulanır. Çalışan bir run’a araç eklenmez.
+Süresi dolmuş belirteçleri ve yetkisiz kapsamları reddedin. Patina, önbelleği kullansa bile araçları göstermeden veya çağırmadan önce erişimi yeniden denetler. Özet değişirse güncel kataloğu doğrular. Çağrılarda güncel `catalogDigest` değerini gönderir.
+
+Run, tanımı aynı kalan araçlarla devam eder. Kaldırılan, tanımı değişen veya erişimi iptal edilen araçlar hemen kullanıma kapanır. Patina bu araçları arama sonuçlarında göstermez ve bekleyen onayları gizler. Araç kullanılamıyorsa onaylanmış yazma işlemini de göndermez. İlk tanım ve erişim geri gelirse araç yeniden kullanılabilir. Yeni araçlar bir sonraki run’da kullanılabilir.
 
 En fazla sekiz sayfa, 128 benzersiz araç adı, araç başına 16 KiB ve toplam on saniye kullanın. Başlatma ve tüm listeleme sayfalarının yanıtları birlikte en fazla 512 KiB olabilir. Standart biçimde kodlanmış katalog için ayrıca 512 KiB sınırı vardır. Operatör araç, bayt ve süre sınırlarını düşürebilir. Girdi şeması nesne olmalıdır. Dış referans kullanmayın. İç içe yapıların derinliğini 32 ile sınırlayın ve güvenli JSON tam sayıları kullanın. Ad ve kimlik alanları boş olamaz ve 512 UTF-8 baytını aşamaz. Farklı kaynaklarda aynı ad tüm listeyi geçersiz kılar. Üçüncü tarafın okuma ipucu tek başına yeterli değildir.
 
@@ -109,6 +111,8 @@ Kullanıcı ve erişim kapsamlarını farklı oturumlarda tutun. Eski konuşma i
 | `tool_gateway_unavailable`       | Kaydı, yetkiyi ve gateway erişimini denetleyin. Tekrardan önce run durumuna bakın.                               |
 
 ## Dağıtım ve geri dönüş
+
+Katalog değiştiğinde eski işçiler run’ı sonlandırır, eski API örnekleri onayları reddeder. Run sırasında kataloğu değiştirmeden önce tüm işçileri ve API örneklerini güncelleyin veya kullanıcıya özel katalog kullanan run’ların bitmesini bekleyin.
 
 0191 dahil geçişleri uygulayın. Yürütme ve kurtarma işçilerini, ardından API ve paneli güncelleyin. Önce gateway ve uygulama desteğini dağıtın. Kullanıcıya özel kataloğu etkinleştirmeden önce katalog desteği olmayan tüm API, işçi ve diğer süreçleri durdurun. Kaydı silmek süreci durdurmaz. Panelde işçilerin hazır olduğunu doğrulayın. Mevcut işlerin bitmesini bekleyin, kuralları ve sınırları belirleyin, modu değiştirip özet göndermeye başlayın. Boş kurallar her şeyi engeller.
 

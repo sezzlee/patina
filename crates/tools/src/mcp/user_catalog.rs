@@ -85,7 +85,18 @@ impl From<GatewayError> for Refusal {
     fn from(error: GatewayError) -> Self {
         match error {
             GatewayError::Limit => Self::LimitExceeded,
+            GatewayError::CatalogChanged => Self::Mismatch,
             _ => Self::ListingFailed,
+        }
+    }
+}
+
+impl From<Refusal> for GatewayError {
+    fn from(error: Refusal) -> Self {
+        match error {
+            Refusal::LimitExceeded => Self::Limit,
+            Refusal::Mismatch => Self::CatalogChanged,
+            _ => Self::Protocol,
         }
     }
 }
@@ -93,7 +104,7 @@ impl From<GatewayError> for Refusal {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Page {
-    #[serde(rename = "_meta")]
+    #[serde(default, rename = "_meta")]
     meta: Value,
     tools: Vec<Value>,
     next_cursor: Option<String>,
@@ -206,24 +217,30 @@ impl Default for Listing {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ListingMode {
+    Admission,
+    Confirm,
+    Refresh,
+}
+
 impl Listing {
     fn append(
         &mut self,
         page: Page,
         expected: &str,
-        confirm: bool,
+        mode: ListingMode,
     ) -> Result<Option<String>, Refusal> {
+        if mode == ListingMode::Refresh && page.digest().is_none() {
+            return Err(Refusal::ListingFailed);
+        }
         if page.meta["patina/gateway"]["catalogDigest"].as_str() != Some(expected) {
             return Err(Refusal::Mismatch);
         }
         if let Some(ms) = page.ttl_ms {
             self.ttl = self.ttl.min(Duration::from_millis(ms));
         }
-        if confirm
-            && (page.meta["patina/gateway"]["confirmed"] != true
-                || !page.tools.is_empty()
-                || page.next_cursor.is_some())
-        {
+        if mode == ListingMode::Confirm && page.confirmed_digest().is_err() {
             return Err(Refusal::Mismatch);
         }
         if self.tools.len() + page.tools.len() > 128 {
@@ -260,14 +277,83 @@ fn params(key: &CatalogKey, confirm: bool) -> Value {
     }}})
 }
 
-/// A confirmation belongs to this authenticated session only. Never reuse it
-/// across searches, attempts or grant rotations.
-pub async fn confirm(session: &mut Session, key: &CatalogKey) -> Result<(), GatewayError> {
-    let page = session.rpc("tools/list", params(key, true)).await?;
-    Listing::default()
-        .append(page, &key.digest, true)
-        .map_err(|_| GatewayError::CatalogChanged)?;
-    Ok(())
+pub struct Confirmation {
+    pub digest: String,
+    pub current: Option<Arc<VerifiedCatalog>>,
+}
+
+impl Page {
+    fn confirmed_digest(&self) -> Result<&str, GatewayError> {
+        if self.meta["patina/gateway"]["confirmed"] != true
+            || !self.tools.is_empty()
+            || self.next_cursor.is_some()
+        {
+            return Err(GatewayError::CatalogChanged);
+        }
+        self.digest().ok_or(GatewayError::CatalogChanged)
+    }
+
+    fn digest(&self) -> Option<&str> {
+        self.meta["patina/gateway"]["catalogDigest"]
+            .as_str()
+            .filter(|s| {
+                s.len() == 64
+                    && s.bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            })
+    }
+}
+
+pub async fn confirm(
+    session: &mut Session,
+    pin: &CatalogKey,
+    cache: &CatalogCache,
+) -> Result<Confirmation, GatewayError> {
+    for _ in 0..3 {
+        let page: Page = session.rpc("tools/list", params(pin, true)).await?;
+        let digest = page.confirmed_digest()?.to_owned();
+        if digest == pin.digest {
+            return Ok(Confirmation {
+                digest,
+                current: None,
+            });
+        }
+        let key = CatalogKey {
+            digest,
+            ..pin.clone()
+        };
+        let ttl = page.ttl_ms.map_or(MAX_AGE, Duration::from_millis);
+        let result = cache
+            .get(&key, async |hit| {
+                if let Some(hit) = hit {
+                    return Ok((hit, ttl));
+                }
+                let listing = list_pages(session, &key, ListingMode::Refresh).await?;
+                let expected = key.digest.clone();
+                // Only a changed page digest can race confirmation. Incorrect content is final.
+                let catalog = validate(move || verify(listing.tools, &expected))
+                    .await
+                    .map_err(|e| {
+                        if e == Refusal::Mismatch {
+                            GatewayError::Protocol
+                        } else {
+                            e.into()
+                        }
+                    })?;
+                Ok((catalog, ttl.min(listing.ttl)))
+            })
+            .await;
+        match result {
+            Err(GatewayError::CatalogChanged) => {}
+            other => {
+                return Ok(Confirmation {
+                    digest: key.digest,
+                    current: Some(other?),
+                });
+            }
+        }
+    }
+    Err(GatewayError::Transport)
 }
 
 static VALIDATIONS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
@@ -288,6 +374,22 @@ async fn validate<T: Send + 'static>(
     .map_err(|_| Refusal::ListingFailed)?
 }
 
+async fn list_pages(
+    session: &mut Session,
+    key: &CatalogKey,
+    mode: ListingMode,
+) -> Result<Listing, GatewayError> {
+    let mut listing = Listing::default();
+    let mut params = params(key, mode == ListingMode::Confirm);
+    loop {
+        let page: Page = session.rpc("tools/list", params.clone()).await?;
+        let Some(cursor) = listing.append(page, &key.digest, mode)? else {
+            return Ok(listing);
+        };
+        params["cursor"] = Value::String(cursor);
+    }
+}
+
 async fn discover(
     key: &CatalogKey,
     url: &str,
@@ -297,15 +399,12 @@ async fn discover(
     let mut session =
         Session::connect(Endpoint::ApplicationGateway, url, token, DISCOVERY_BYTES).await?;
     session.initialize().await?;
-    let mut listing = Listing::default();
-    let mut params = params(key, cached.is_some());
-    loop {
-        let page = session.rpc("tools/list", params.clone()).await?;
-        let Some(cursor) = listing.append(page, &key.digest, cached.is_some())? else {
-            break;
-        };
-        params["cursor"] = Value::String(cursor);
-    }
+    let mode = if cached.is_some() {
+        ListingMode::Confirm
+    } else {
+        ListingMode::Admission
+    };
+    let listing = list_pages(&mut session, key, mode).await?;
     let _ = tokio::time::timeout(Duration::from_millis(100), session.close()).await;
     let catalog = if let Some(hit) = cached {
         hit

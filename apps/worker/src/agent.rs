@@ -57,6 +57,7 @@ mod context;
 mod control;
 mod delegation;
 mod discovery;
+pub(crate) use discovery::UNAVAILABLE;
 mod evidence;
 mod interruption;
 pub(crate) use interruption::Interrupted;

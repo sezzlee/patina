@@ -7,7 +7,7 @@ use patina_store::gateway::{
 };
 use patina_tools::{
     DispatchContext, DispatchOutcome,
-    mcp::{self, CallSigner, DiscoveredTool, Endpoint, GatewayError, Session},
+    mcp::{self, CallSigner, DiscoveredTool, GatewayError},
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -88,7 +88,7 @@ impl GatewayTools<'_> {
         match result {
             Ok(model) => fit_result(model, context, workspace).await,
             Err(_) if call.dispatched.load(Ordering::Acquire) => DispatchOutcome::Uncertain,
-            Err(error) => super::dispatch_failure(&error, context),
+            Err(error) => super::dispatch_failure(&error, context, tool),
         }
     }
 
@@ -99,19 +99,11 @@ impl GatewayTools<'_> {
         context: &DispatchContext<'_>,
         boxed: bool,
     ) -> Result<String, GatewayError> {
-        let initial = gateway::live_gateway(self.pool, self.run)
+        let mut initial = gateway::live_gateway(self.pool, self.run)
             .await
             .map_err(|_| GatewayError::Identity)?
             .ok_or(GatewayError::Policy)?;
-        let mut session = Session::connect(
-            Endpoint::ApplicationGateway,
-            &initial.url,
-            &initial.token,
-            mcp::DISCOVERY_BYTES,
-        )
-        .await?;
-        session.initialize().await?;
-        super::confirm(&mut session, &initial).await?;
+        let mut session = initial.connect(&self.catalogs).await?;
         // The authorization transaction can commit even if its reply is lost.
         call.dispatched.store(true, Ordering::Release);
         let Some(grant) =
@@ -132,7 +124,7 @@ impl GatewayTools<'_> {
             }
             return Err(GatewayError::Policy);
         }
-        let metadata = self.metadata(&grant, operation, tool);
+        let metadata = self.metadata(&initial, operation, tool);
         let claims = json!({
             "aud": grant.url, "jti": operation, "metadata": metadata,
             "registrationGeneration": grant.registration, "tool": tool.original_name,

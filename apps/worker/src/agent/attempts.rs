@@ -74,21 +74,54 @@ impl AgentRun<'_> {
         }
     }
 
+    async fn send(
+        &self,
+        source: &ModelSource<'_>,
+        live: Option<&crate::subscriptions::Live>,
+        request: &ModelRequest<'_>,
+    ) -> Option<Result<MessageStream, ProviderError>> {
+        tokio::select! {
+            biased;
+            () = self.cancellation.cancelled() => None,
+            result = async {
+                match (source, live) {
+                    (ModelSource::ApiKey(p), _) => p.stream(request.config, request.instructions, request.messages, request.tools).await,
+                    (_, Some(p)) => p.stream(request).await,
+                    _ => Err(ProviderError::NotConfigured),
+                }
+            } => Some(result)
+        }
+    }
+
+    async fn checkpoint(&self, input: Request<'_>) -> Result<Checkpoint, RunError> {
+        let run = self.run.fence;
+        let mut checkpoint = provider::checkpoint(self.pool, run, input).await?;
+        if matches!(checkpoint, Outcome::Busy)
+            && provider::recover_abandoned(self.pool, run.application_id, run.run_id).await? > 0
+        {
+            checkpoint = provider::checkpoint(self.pool, run, input).await?;
+        }
+        accepted(checkpoint)
+    }
+
     async fn retry(
         &self,
         prior: Receipt,
         input: Request<'_>,
         pages: Option<(&[super::Message], &[super::Message])>,
-    ) -> Result<Receipt, RunError> {
+    ) -> Result<Receipt, Option<RunError>> {
         finish(self.pool, prior, Observation::Rejected).await?;
         self.await_model_admission().await?;
-        let Checkpoint::Pending(decision) =
-            accepted(provider::checkpoint(self.pool, self.run.fence, input).await?)?
+        let Checkpoint::Pending(decision) = accepted(
+            provider::checkpoint(self.pool, self.run.fence, input)
+                .await
+                .map_err(RunError::from)?,
+        )?
         else {
-            return Err(RunError::FenceLost);
+            return Err(Some(RunError::FenceLost));
         };
-        // The adapter will resend the same bytes. Do not authorize it if the
-        // live projection has changed since the original send.
+        // Only the opaque page is checkpointed. Drop the suspended adapter
+        // and rebuild from that checkpoint if its outgoing bytes are stale.
         if let Some((stored, sent)) = pages
             && Box::pin(self.disclose(stored, input.delegation.is_some()))
                 .await?
@@ -96,9 +129,9 @@ impl AgentRun<'_> {
                 .as_ref()
                 != sent
         {
-            return Err(crate::gateway::contract_changed());
+            return Err(None);
         }
-        self.permission(&decision).await
+        self.permission(&decision).await.map_err(Some)
     }
 
     pub(super) async fn ledger_request(
@@ -131,16 +164,10 @@ impl AgentRun<'_> {
                 .and_then(|n| i64::try_from(n).ok()),
             recovery_input: i64::try_from(request.input_estimate).ok(),
         };
-        let run = self.run.fence;
         let mut rejected = None;
+        let mut replay = std::borrow::Cow::Borrowed(request.messages);
         loop {
-            let mut checkpoint = provider::checkpoint(self.pool, run, input).await?;
-            if matches!(checkpoint, Outcome::Busy)
-                && provider::recover_abandoned(self.pool, run.application_id, run.run_id).await? > 0
-            {
-                checkpoint = provider::checkpoint(self.pool, run, input).await?;
-            }
-            let decision = match accepted(checkpoint)? {
+            let decision = match self.checkpoint(input).await? {
                 Checkpoint::Completed(bytes) => {
                     return Ok(Started::Replay(
                         serde_json::from_slice(&bytes).map_err(|_| RunError::Store)?,
@@ -157,27 +184,16 @@ impl AgentRun<'_> {
                 ModelSource::ApiKey(_) => None,
             };
             let (messages, disclosed) =
-                Box::pin(self.disclose(request.messages, delegation.is_some())).await?;
+                Box::pin(self.disclose(&replay, delegation.is_some())).await?;
             let pages = matches!(messages, std::borrow::Cow::Owned(_))
-                .then_some((request.messages, messages.as_ref()));
+                .then_some((replay.as_ref(), messages.as_ref()));
             let request = &ModelRequest {
+                config: &config,
                 messages: &messages,
                 ..*request
             };
             let first = self.permission(&decision).await?;
-            let send = async {
-                tokio::select! {
-                    biased;
-                    ()=self.cancellation.cancelled()=>None,
-                    result=async{
-                        match (source,&live){
-                            (ModelSource::ApiKey(p),_)=>p.stream(&config,request.instructions,request.messages,request.tools).await,
-                            (_,Some(p))=>p.stream(request).await,
-                            _=>Err(ProviderError::NotConfigured),
-                        }
-                    }=>Some(result)
-                }
-            };
+            let send = self.send(source, live.as_ref(), request);
             let (guarded, prefix) = Box::pin(patina_providers::prefix::observe(
                 first.operator_call().previous_prefix_bytes,
                 patina_providers::fallback::guard(send, first, |prior| {
@@ -185,7 +201,24 @@ impl AgentRun<'_> {
                 }),
             ))
             .await;
-            let (receipt, result) = guarded?;
+            let (receipt, result) = match guarded {
+                Ok(response) => response,
+                Err(None) => {
+                    // The Responses adapters retry only after rejecting encrypted reasoning.
+                    if matches!(name, "openai" | "chatgpt_codex") {
+                        for message in replay.to_mut() {
+                            if let Some(output) = &mut message.metadata.responses_output {
+                                output.retain(|item| item["type"] != "reasoning");
+                            }
+                            message.content.retain(|block| {
+                                !matches!(block, super::MessageContentBlock::Thinking(_))
+                            });
+                        }
+                    }
+                    continue;
+                }
+                Err(Some(error)) => return Err(error),
+            };
             save_prefix(self.pool, receipt.operator_call(), prefix).await?;
             if let Some(Ok(stream)) = result {
                 return Ok(Started::Stream(receipt, stream, disclosed));

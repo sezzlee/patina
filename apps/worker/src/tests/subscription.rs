@@ -102,7 +102,7 @@ impl Server {
     }
 }
 
-fn success_response() -> Response<Full<Bytes>> {
+pub(super) fn success_response() -> Response<Full<Bytes>> {
     response(
         StatusCode::OK,
         "text/event-stream",
