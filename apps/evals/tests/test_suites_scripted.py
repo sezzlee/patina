@@ -17,7 +17,7 @@ from patina_eval.contract import Manifest
 from patina_eval.seed import API, seed
 from patina_eval.suites import cases, discovery
 from patina_eval.suites.driver import drive
-from patina_eval.suites.mcp import server
+from patina_eval.suites.mcp import grant, server
 from patina_eval.suites.orders import Orders, serve
 
 
@@ -159,9 +159,14 @@ def controls(case, output):
 def gateway(request):
     class Service:
         token = secrets.token_hex(32)
+        static_workflow = False
+        catalog_writes = ()
 
         def __init__(self, mode):
-            http = server("0.0.0.0", 0, self.token, fault=mode)
+            http = server("0.0.0.0", 0, self.token, fault=mode, gateway=True)
+            self.catalog = http.catalog
+            self.catalog_reads = tuple(self.catalog.definitions)
+            self.catalog_digest = self.catalog.digest
             self.url = f"http://{gateway_host()}:{http.server_port}/mcp"
             thread = Thread(
                 target=lambda: http.serve_forever(poll_interval=0.02), daemon=True
@@ -232,12 +237,9 @@ def test_end_state_through_v1(fixture_worker, case, variant, gateway):
     if isinstance(service, Orders):
         params["orders"] = service
     elif service:
-        params["toolGateway"] = {
-            "mode": "fenced-v1",
-            "token": service.token,
-            "productFence": 1,
-            "grantGeneration": 1,
-        }
+        params["toolGateway"] = grant(service.token, service.catalog_digest)
+        if case.flow == "archive":
+            params["archive_calls"] = service.catalog.calls
 
     async def run():
         client = TrialClient(API, secret)
@@ -417,12 +419,7 @@ def test_scripted_deadline_during_tool_grades_published_text(
     client.session = partial(client.session, **options)
     client.submit = partial(
         client.submit,
-        toolGateway={
-            "mode": "fenced-v1",
-            "token": service.token,
-            "productFence": 1,
-            "grantGeneration": 1,
-        },
+        toolGateway=grant(service.token, service.catalog_digest),
     )
     monkeypatch.setattr(runner, "TrialClient", lambda *_: client)
     # Short fixture deadline, independent of the measured calibration timings.

@@ -1,10 +1,13 @@
-"""Stateless MCP transport. Only transient fault state lives in this process."""
+"""Read-only MCP fixtures for external servers and application gateways."""
 
 import base64
+import hmac
 import json
 import re
 import secrets
 import sys
+from decimal import Decimal
+from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from random import Random
@@ -189,9 +192,137 @@ class Discovery:
         return result(json.dumps(self.snapshot.get(name, [])))
 
 
-def server(host, port, token, *, fault="pilot"):
+GATEWAY = "patina/gateway"
+FORMAT = "gateway-catalog-v1"
+
+
+def grant(token, digest):
+    if not digest:
+        raise ValueError("missing gateway catalog digest")
+    return {
+        "mode": "fenced-v1",
+        "token": token,
+        "productFence": 1,
+        "grantGeneration": 1,
+        "catalogDigest": digest,
+    }
+
+
+def catalog_digest(tools):
+    def utf16(text):
+        return text.encode("utf-16-be")
+
+    def key(text):
+        if re.fullmatch("0|[1-9][0-9]{0,9}", text) and int(text) < 2**32 - 1:
+            return (0, int(text))
+        return (1, utf16(text))
+
+    def encode(value):
+        if isinstance(value, dict):
+            fields = (
+                encode(k) + ":" + encode(value[k]) for k in sorted(value, key=key)
+            )
+            return "{" + ",".join(fields) + "}"
+        if isinstance(value, list):
+            return "[" + ",".join(map(encode, value)) + "]"
+        if isinstance(value, float):
+            if value == 0:
+                return "0"
+            if 1e-6 <= abs(value) < 1e21:
+                return format(Decimal(str(value)), "f").removesuffix(".0")
+            return json.dumps(value, allow_nan=False).replace("e-0", "e-")
+        return json.dumps(value, ensure_ascii=False)
+
+    projected = [{"description": "", "effect": "write", **tool} for tool in tools]
+    projected.sort(key=lambda t: utf16(t["name"]))
+    return sha256(encode({"format": FORMAT, "tools": projected}).encode()).hexdigest()
+
+
+class ReadCatalog:
+    def __init__(self, tools, source):
+        self.identity = {
+            "sourceId": source,
+            "connectionId": "one",
+            "authorizationRevision": "v1",
+            "effect": "read",
+        }
+        self.tools = [{**t, "_meta": {GATEWAY: self.identity}} for t in tools]
+        offer = [
+            {
+                **self.identity,
+                **{
+                    k: t[k]
+                    for k in ("name", "description", "inputSchema", "outputSchema")
+                    if k in t
+                },
+            }
+            for t in tools
+        ]
+        self.digest = catalog_digest(offer)
+        self.definitions = {t["name"]: catalog_digest([t]) for t in offer}
+        self.scopes = set()
+        self.lock = Lock()
+        self.calls = []
+
+    def authorize(self, scope, registration, *, bind=False):
+        app, session = scope.get("applicationId"), scope.get("sessionId")
+        if (
+            scope.get("tenantId") != "synthetic"
+            or scope.get("actorId") != "tester"
+            or not all(isinstance(v, str) and v for v in (app, session))
+            or type(registration) is not int
+            or not 0 < registration < 2**53
+        ):
+            raise PermissionError
+        binding = (app, session, registration)
+        with self.lock:
+            if bind and (not self.scopes or self.identity["sourceId"] == "discovery"):
+                self.scopes.add(binding)
+            if binding not in self.scopes:
+                raise PermissionError
+
+    def listing(self, request):
+        confirm = request.get("confirmOnly")
+        if request.get("format") != FORMAT or type(confirm) is not bool:
+            raise PermissionError
+        scope = request.get("scope", {})
+        self.authorize(scope, scope.get("registration"), bind=not confirm)
+        return {
+            "tools": [] if confirm else self.tools,
+            "_meta": {GATEWAY: {"catalogDigest": self.digest, "confirmed": confirm}},
+        }
+
+    def check_call(self, params, raw, token, signature):
+        expected = hmac.digest(
+            token.encode(), b"patina/gateway/fenced-v1\n" + raw, "sha256"
+        ).hex()
+        if not secrets.compare_digest(expected, signature):
+            raise PermissionError
+        meta = params.get("_meta", {}).get(GATEWAY, {})
+        self.authorize(meta, meta.get("registrationGeneration"))
+        name = params["name"]
+        if (
+            not meta.get("runId")
+            or not meta.get("operationId")
+            or name not in self.definitions
+            or meta.get("catalogDigest") != self.digest
+            or meta.get("definitionDigest") != self.definitions[name]
+            or any(meta.get(k) != v for k, v in self.identity.items())
+        ):
+            raise PermissionError
+        if self.identity["sourceId"] == "archive":
+            with self.lock:
+                self.calls.append((meta["runId"], name))
+
+
+def server(host, port, token, *, fault="pilot", gateway=False):
     discovery = fault == "discovery"
     archive = Discovery() if discovery else Archive(fault)
+    catalog = None
+    if discovery:
+        catalog = ReadCatalog(archive.tools, "discovery")
+    elif gateway:
+        catalog = ReadCatalog(TOOLS, "archive")
     if len(token) < 32:
         raise ValueError("Provide a fresh token of at least 32 characters")
 
@@ -222,7 +353,8 @@ def server(host, port, token, *, fault="pilot"):
                 length = int(self.headers.get("Content-Length", "0"))
                 if not 0 < length <= 65536:
                     return self.send(413)
-                msg = json.loads(self.rfile.read(length))
+                raw = self.rfile.read(length)
+                msg = json.loads(raw)
                 if "id" not in msg:
                     return self.send(202)
                 reply = {"jsonrpc": "2.0", "id": msg["id"]}
@@ -246,22 +378,35 @@ def server(host, port, token, *, fault="pilot"):
                     case "resources/read" if not discovery:
                         reply["result"] = {"contents": [read_resource(params["uri"])]}
                     case "tools/list":
-                        reply["result"] = {
-                            "tools": archive.tools if discovery else TOOLS
-                        }
+                        reply["result"] = (
+                            catalog.listing(params.get("_meta", {}).get(GATEWAY, {}))
+                            if catalog
+                            else {"tools": TOOLS}
+                        )
                     case "ping":
                         reply["result"] = {}
                     case "tools/call":
+                        if catalog:
+                            catalog.check_call(
+                                params,
+                                raw,
+                                token,
+                                self.headers.get("X-Patina-Signature", ""),
+                            )
                         reply["result"] = archive.call(
                             params["name"], params.get("arguments", {})
                         )
                     case _:
                         reply["error"] = {"code": -32601, "message": "Unknown method"}
                 self.send(200, reply)
+            except PermissionError:
+                self.send(403)
             except (TypeError, KeyError, ValueError, AttributeError, RecursionError):
                 self.send(400)
 
-    return ThreadingHTTPServer((host, port), Handler)
+    http = ThreadingHTTPServer((host, port), Handler)
+    http.catalog = catalog
+    return http
 
 
 if __name__ == "__main__":

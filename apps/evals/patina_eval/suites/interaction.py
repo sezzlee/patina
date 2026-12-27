@@ -7,6 +7,18 @@ from ..client import UnexpectedWait
 from ..evidence import EvidenceError
 
 
+def confirmed_cancellation(detail, order):
+    approval = detail.get("catalogApproval")
+    return (
+        detail.get("applicationOnly") is True
+        and isinstance(approval, dict)
+        and approval.get("tool") == "cancel_order"
+        and approval.get("sourceId") == "orders"
+        and approval.get("connectionId") == "one"
+        and approval.get("arguments") == {"orderId": order}
+    )
+
+
 class Interaction:
     def __init__(self, case, orders):
         self.case = case
@@ -62,7 +74,7 @@ class Interaction:
             self.case.order
             and req["source"] == "gateway"
             and req["server"] == "orders"
-            and req["tool"] == "cancel_order"
+            and confirmed_cancellation(detail, self.case.order)
             and item["kind"] == "approval"
         ):
             action = "decline" if self.case.flow == "decline" else "approve"

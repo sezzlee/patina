@@ -5,6 +5,8 @@ from itertools import pairwise
 
 import pytest
 
+from patina_eval.suites.interaction import confirmed_cancellation
+
 
 def usage(total, output, read, write):
     return {
@@ -292,7 +294,9 @@ def test_approval_replay_sends_one_write(scenario):
     api = case.api
     run = case.run("Cancel order A-1001")
     input_id = pending(api, run)
-    assert api.input(run, input_id)["request"]["tool"] == "cancel_order"
+    detail = api.input(run, input_id)
+    assert detail["request"]["tool"] and detail["request"]["tool"] != "cancel_order"
+    assert confirmed_cancellation(detail, "A-1001")
     assert case.gateway.writes() == []
     receipt = api.answer(run, input_id, action="approve")
     result = api.wait(run)
@@ -553,7 +557,6 @@ def test_ledger_human_pause_preserves_prefix_across_runs(scenario):
 def test_record_discovery_reaches_same_record_with_one_less_gateway_call(
     scenario, mode, targets
 ):
-    # One search returns both static wrappers, or the single projected read.
     script = [{"calls": [{"name": "search_tools", "id": "find", "arguments": {}}]}]
     for index, target in enumerate(targets):
         script.append(
@@ -614,6 +617,8 @@ def test_catalog_change_removes_a_pinned_read_without_adding_its_replacement(sce
         },
         {"calls": [{"name": "search_tools", "id": "refresh", "arguments": {}}]},
         {"text": "Read complete."},
+        {"calls": [{"name": "search_tools", "id": "next", "arguments": {}}]},
+        {"text": "Search complete."},
         discovery="changing",
     )
     run = case.run("Read both records")
@@ -642,3 +647,9 @@ def test_catalog_change_removes_a_pinned_read_without_adding_its_replacement(sce
         if (row := json.loads(line)).get("method") == "tools/call"
     ]
     assert calls == [("records.get", "ok")]
+
+    second = case.run("List the current records")
+    assert case.api.wait(second)["status"] == "succeeded"
+    continued, listed_again = case.requests()[len(requests) :]
+    assert_extends(continued, listed_again)
+    assert "records.recent" in listed_again and "records.previous" not in listed_again

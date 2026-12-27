@@ -13,6 +13,8 @@ import pytest
 
 from patina_eval.client import Patina
 from patina_eval.seed import API, require_fixture, seed
+from patina_eval.suites.mcp import grant
+from patina_eval.suites.orders import Orders
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -22,8 +24,16 @@ class Gateway:
     url: str
     token: str
     log: Path
-    catalog_digest: str | None = None
-    catalog_reads: tuple[str, ...] = ("records.get",)
+    catalog_reads: tuple[str, ...]
+    catalog_writes: tuple[str, ...]
+    static_workflow = False
+
+    @property
+    def catalog_digest(self):
+        for line in reversed(self.log.read_text().splitlines()):
+            if digest := json.loads(line).get("catalogDigest"):
+                return digest
+        raise RuntimeError("Gateway did not publish an offer")
 
     def writes(self):
         return [
@@ -52,14 +62,9 @@ class Scenario:
 
     def run(self, text: str, **options):
         if self.gateway:
-            options["toolGateway"] = {
-                "mode": "fenced-v1",
-                "token": self.gateway.token,
-                "productFence": 1,
-                "grantGeneration": 1,
-            }
-            if self.gateway.catalog_digest:
-                options["toolGateway"]["catalogDigest"] = self.gateway.catalog_digest
+            options["toolGateway"] = grant(
+                self.gateway.token, self.gateway.catalog_digest
+            )
         return self.api.submit(
             self.session, uuid4().hex, input={"kind": "text", "text": text}, **options
         )
@@ -73,16 +78,14 @@ def start_gateway(request, tmp_path, app_key, discovery=None):
         f"http://{gateway_host()}:18082/mcp",
         secrets.token_hex(24),
         tmp_path / "gateway.log",
+        {
+            None: Orders.catalog_reads,
+            "direct": ("records.get",),
+            "changing": ("records.get", "records.previous", "records.recent"),
+            "wrapper": ("find_records", "invoke_record"),
+        }[discovery],
+        () if discovery else Orders.catalog_writes,
     )
-    if discovery == "direct":
-        service.catalog_digest = (
-            "a173d2b3614eac5baa3d9d7c8170b6be80aaa179a286a95368e80f32692bc4b2"
-        )
-    elif discovery == "changing":
-        service.catalog_digest = (
-            "25411e0afb2aaea42ce7ee58e6134ea112b9f5a942c2312126b9b9ea579d9691"
-        )
-        service.catalog_reads = ("records.get", "records.previous", "records.recent")
     with service.log.open("w") as log:
         process = subprocess.Popen(
             ["node", ROOT / "deploy/test-gateway/server.mjs"],

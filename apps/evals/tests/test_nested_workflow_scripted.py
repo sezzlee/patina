@@ -419,7 +419,9 @@ def test_inner_question_belongs_to_the_visible_workflow_step(
 @resource_arms
 def test_lost_nested_write_receipt_stops_caller(fixture_worker, request, expanded):
     # The signed order fixture commits once, then drops the acknowledgement.
-    orders = Orders(next(c for c in cases() if c.flow == "uncertain"))
+    orders = Orders(
+        next(c for c in cases() if c.flow == "uncertain"), static_workflow=True
+    )
     stack = ExitStack()
     request.addfinalizer(stack.close)
 

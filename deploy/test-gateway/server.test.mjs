@@ -6,7 +6,7 @@ import { createServer } from 'node:http';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-async function fixture(t, mode) {
+async function fixture(t, mode, workflow = false) {
   const grant = {
     runId: randomUUID(),
     attemptId: randomUUID(),
@@ -26,6 +26,7 @@ async function fixture(t, mode) {
       env: {
         PORT: '0',
         PATINA_DISCOVERY_FIXTURE: mode,
+        PATINA_STATIC_WORKFLOW: workflow ? '1' : '',
         GATEWAY_TOKEN: token,
         ROUTER_APP_KEY: randomUUID(),
         ROUTER_API_URL: 'http://127.0.0.1:' + router.address().port,
@@ -36,7 +37,8 @@ async function fixture(t, mode) {
   const [line] = await once(child.stdout, 'data', {
     signal: AbortSignal.timeout(5000),
   });
-  const url = 'http://127.0.0.1:' + JSON.parse(line).listening + '/mcp';
+  const startup = JSON.parse(line);
+  const url = 'http://127.0.0.1:' + startup.listening + '/mcp';
   function rpc(method, meta, args = {}, name = 'records.get') {
     const body = JSON.stringify({
       jsonrpc: '2.0',
@@ -68,9 +70,15 @@ async function fixture(t, mode) {
     sessionId: randomUUID(),
     registration: 2,
   };
-  const list = await rpc('tools/list', { scope, confirmOnly: false });
+  if (workflow) return { rpc };
+  const list = await rpc('tools/list', {
+    format: 'gateway-catalog-v1',
+    scope,
+    confirmOnly: false,
+  });
   const { result } = await list.json();
   const digest = result._meta['patina/gateway'].catalogDigest;
+  assert.equal(startup.catalogDigest, digest);
   const { registration, ...subject } = scope;
   const meta = {
     ...subject,
@@ -92,7 +100,13 @@ test('direct listing and signed reads enforce the same scope and empty arguments
   for (const key of [...Object.keys(subject), 'registration']) {
     const changed = key === 'registration' ? 3 : randomUUID();
     assert.equal(
-      (await rpc('tools/list', { scope: { ...scope, [key]: changed } })).status,
+      (
+        await rpc('tools/list', {
+          format: 'gateway-catalog-v1',
+          confirmOnly: false,
+          scope: { ...scope, [key]: changed },
+        })
+      ).status,
       403,
     );
     assert.equal(
@@ -123,7 +137,11 @@ test('changing fixture replaces one read after the first call', async (t) => {
   const current =
     '6c53fdc84b8bc104073edbe251a7911986750d697985fedcf10886aa5e1b5983';
   for (const confirmOnly of [true, false]) {
-    const response = await rpc('tools/list', { scope, confirmOnly });
+    const response = await rpc('tools/list', {
+      format: 'gateway-catalog-v1',
+      scope,
+      confirmOnly,
+    });
     const { result } = await response.json();
     assert.deepEqual(result._meta['patina/gateway'], {
       confirmed: confirmOnly,
@@ -146,4 +164,84 @@ test('changing fixture replaces one read after the first call', async (t) => {
     403,
   );
   assert.equal((await rpc('tools/call', refreshed)).status, 200);
+});
+
+for (const [mode, sourceId, names, catalogDigest, definitionDigest, args] of [
+  [
+    'wrapper',
+    'records',
+    ['find_records', 'invoke_record'],
+    'bd9689e9bd2781f1c7783c813cf0c6997d3af313e3a5cd32e3c30236d5b4237c',
+    'e06d7a82d7637d473013868669773a7e26e2de0af62de9c524ff8dcf873154e3',
+    { name: 'records.get' },
+  ],
+  [
+    '',
+    'orders',
+    ['lookup_order', 'list_test_orders', 'cancel_order'],
+    '7f36df47dc855b5e9281b2c37416cb064a5ef509e4c7e74fc0309d5b6ceafe24',
+    '9b021f92a28550e5d0e8ec6322f5bf54ce94f03e6069866303762571ad4e5f8a',
+    { orderId: 'A-1001' },
+  ],
+]) {
+  test(
+    (mode || 'orders') + ' pins the offer, subject and individual definition',
+    async (t) => {
+      const { rpc, scope, meta, result } = await fixture(t, mode);
+      assert.equal(meta.catalogDigest, catalogDigest);
+      assert.deepEqual(
+        result.tools.map((tool) => tool.name),
+        names,
+      );
+      for (const tool of result.tools)
+        assert.deepEqual(tool._meta['patina/gateway'], {
+          sourceId,
+          connectionId: 'one',
+          authorizationRevision: 'v1',
+          effect: tool.name === 'cancel_order' ? 'write' : 'read',
+        });
+      assert.equal((await rpc('tools/list', {})).status, 403);
+      const confirmed = await rpc('tools/list', {
+        format: 'gateway-catalog-v1',
+        scope,
+        confirmOnly: true,
+      });
+      assert.deepEqual((await confirmed.json()).result, {
+        tools: [],
+        _meta: { 'patina/gateway': { catalogDigest, confirmed: true } },
+      });
+      const call = (changes) =>
+        rpc(
+          'tools/call',
+          { ...meta, definitionDigest, ...changes },
+          args,
+          names[0],
+        );
+      assert.equal((await call({})).status, 200);
+      for (const changes of [
+        { catalogDigest: definitionDigest },
+        { definitionDigest: catalogDigest },
+        { actorId: 'other' },
+        { sessionId: randomUUID() },
+        { registrationGeneration: 3 },
+        { sourceId: 'other' },
+        { connectionId: 'two' },
+        { authorizationRevision: 'v2' },
+        { effect: 'write' },
+        { routerFence: 2 },
+      ])
+        assert.equal((await call(changes)).status, 403);
+    },
+  );
+}
+
+test('workflow orders explicitly retain static discovery', async (t) => {
+  const { rpc } = await fixture(t, '', true);
+  const { result } = await (await rpc('tools/list', {})).json();
+  assert.equal(result._meta, undefined);
+  assert.equal(
+    result.tools.find((tool) => tool.name === 'cancel_order').annotations
+      .readOnlyHint,
+    false,
+  );
 });

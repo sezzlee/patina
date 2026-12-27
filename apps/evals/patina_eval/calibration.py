@@ -24,6 +24,7 @@ from .report import (
     timings,
 )
 from .suites.driver import drive, registration
+from .suites.mcp import Discovery, ReadCatalog, grant
 
 # Planning assumptions only. Input includes history replay on every generation.
 # (model requests, mean input per request, total output per task)
@@ -206,12 +207,7 @@ def fixture_options(m, *, preview=False):
         token = os.getenv("PATINA_FIXTURE_TOKEN_DISCOVERY", "")
         if not 32 <= len(token) <= 512 or not all("!" <= c <= "~" for c in token):
             raise ValueError("set PATINA_FIXTURE_TOKEN_DISCOVERY to the fixture bearer")
-        gateway = {
-            "mode": "fenced-v1",
-            "token": token,
-            "productFence": 1,
-            "grantGeneration": 1,
-        }
+        gateway = grant(token, ReadCatalog(Discovery().tools, "discovery").digest)
         return {c.id: {"toolGateway": gateway} for _, c, _ in m.trials()}
     if m.suite not in ("research", "recovery", "gateway") or (
         preview and m.suite == "gateway"

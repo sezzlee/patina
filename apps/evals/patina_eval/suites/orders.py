@@ -18,7 +18,11 @@ from .base import HOME
 
 
 class Orders:
-    def __init__(self, case):
+    catalog_reads = ("lookup_order", "list_test_orders")
+    catalog_writes = ("cancel_order",)
+
+    def __init__(self, case, *, static_workflow=False):
+        self.static_workflow = static_workflow
         self.case = case
         self.token = secrets.token_hex(32)
         self.lock = Lock()
@@ -161,13 +165,18 @@ def serve(services, api, key, host, port=0):
                         "ROUTER_APP_KEY": key,
                         "ROUTER_MCP_URL": service.url,
                         "GATEWAY_TOKEN": service.token,
+                        "PATINA_STATIC_WORKFLOW": "1"
+                        if service.static_workflow
+                        else "",
                     },
                     stdout=subprocess.PIPE,
                 )
             )
             stack.callback(process.terminate)
-            if not process.stdout.readline():
+            if not (line := process.stdout.readline()):
                 raise ValueError("order fixture did not start")
+            if not service.static_workflow:
+                service.catalog_digest = json.loads(line)["catalogDigest"]
             routes["Bearer " + service.token] = (service, backend)
         thread = Thread(target=http.serve_forever, args=(0.02,), daemon=True)
         thread.start()
