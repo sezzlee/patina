@@ -161,14 +161,22 @@ pub struct AdminWorkflowStep {
     pub path: String,
 }
 
+#[derive(Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct UnavailableToolCounts {
+    pub not_offered: u64,
+    pub not_permitted: u64,
+}
+
 #[derive(Serialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct AdminRunDetail {
-    /// Named per-user gateway tools unavailable at admission, sorted by name.
+    /// Counts of per-user gateway tools unavailable at admission.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
-    pub unavailable_tools: Option<Vec<crate::v1::UnavailableTool>>,
+    pub unavailable_tools: Option<UnavailableToolCounts>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub workflow_step: Option<AdminWorkflowStep>,

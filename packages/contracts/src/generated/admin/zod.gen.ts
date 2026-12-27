@@ -2278,6 +2278,11 @@ export const zPublishProfileRevisionRequest = z.strictObject({
     settings: zPublishSettings.optional()
 });
 
+export const zUnavailableToolCounts = z.object({
+    notOffered: z.int().gte(0),
+    notPermitted: z.int().gte(0)
+});
+
 export const zUnavailableToolReason = z.enum(['not_offered', 'not_permitted']);
 
 export const zUnavailableTool = z.object({
@@ -2803,7 +2808,7 @@ export const zAdminRunDetail = zAdminRun.and(z.object({
     snapshotId: z.uuid().nullish(),
     team: zAdminTeamRun.nullish(),
     tokenTotals: zModelCallUsage,
-    unavailableTools: z.array(zUnavailableTool).optional(),
+    unavailableTools: zUnavailableToolCounts.optional(),
     workflowStep: zAdminWorkflowStep.optional(),
     workspaceDrops: zWorkspaceDropReport.optional()
 }));

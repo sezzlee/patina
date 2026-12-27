@@ -182,9 +182,9 @@ export type AdminRunDetail = AdminRun & {
     team?: AdminTeamRun | null | undefined;
     tokenTotals: ModelCallUsage;
     /**
-     * Named per-user gateway tools unavailable at admission, sorted by name.
+     * Counts of per-user gateway tools unavailable at admission.
      */
-    unavailableTools?: Array<UnavailableTool> | undefined;
+    unavailableTools?: UnavailableToolCounts | undefined;
     workflowStep?: AdminWorkflowStep | undefined;
     /**
      * Most recent workspace export that dropped files.
@@ -2592,6 +2592,11 @@ export type TruncationRecovery = 'once' | 'off';
 export type UnavailableTool = {
     name: string;
     reason: UnavailableToolReason;
+};
+
+export type UnavailableToolCounts = {
+    notOffered: number;
+    notPermitted: number;
 };
 
 export type UnavailableToolReason = 'not_offered' | 'not_permitted';

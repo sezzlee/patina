@@ -438,11 +438,25 @@ async fn user_catalog_reports_only_intersected_names_and_replays_the_admitted_de
         .bind(json!({"read":[{"prefix":"records."}],"write":[{"exact":"records.set"}]}))
         .execute(&f.pool)
         .await?;
+    let agent_tools = [
+        "records.get",
+        "records.set",
+        "absent",
+        "other.get",
+        "agent.only",
+    ];
+    let session_tools = [
+        "other.get",
+        "records.set",
+        "absent",
+        "session.only",
+        "absent",
+    ];
     let session = call(&f.router, f.request("POST", "/v1/sessions"), Some(json!({
         "agent":{"type":"inline","definition":{"formatVersion":1,"profile":{"id":f.profile,"revision":1},
-            "tools":{"gateway":["records.get","records.set","absent","other.get","agent.only"]}}},
+            "tools":{"gateway":agent_tools}}},
         "policy":{"version":1,"approvals":"decline","tools":{"gateway":{"mode":"allowlist",
-            "tools":["other.get","records.set","absent","session.only","absent"]}}}
+            "tools":session_tools}}}
     }))).await?;
     let session = session.id("id");
     let body = user_submission(&gateway, OFFER)?;
@@ -455,6 +469,20 @@ async fn user_catalog_reports_only_intersected_names_and_replays_the_admitted_de
     assert_eq!(accepted.status, StatusCode::ACCEPTED, "{}", accepted.json);
     assert_eq!(accepted.json["unavailableTools"], missing);
     let run = accepted.id("runId");
+    let detail = super::admin::run_detail(&f, run).await?;
+    let contains_requested_name = |body: &Value| {
+        let text = body.to_string();
+        agent_tools
+            .iter()
+            .chain(&session_tools)
+            .any(|name| text.contains(*name))
+    };
+    assert!(contains_requested_name(&accepted.json));
+    assert!(!contains_requested_name(&detail));
+    assert_eq!(
+        detail["unavailableTools"],
+        json!({"notOffered":1,"notPermitted":2})
+    );
     let rights: Value = query_scalar(
         "SELECT jsonb_path_query_array(effective,'$.permissions.rights[*].user_gateway')
          FROM execution_authority WHERE application_id=$1 AND node_id=$2",
@@ -538,6 +566,8 @@ async fn user_catalog_strict_refusal_leaves_no_run_pin_or_charge_and_key_can_be_
     let run = snapshot(&f, accepted.id("runId")).await?;
     assert_eq!(run.status, StatusCode::OK);
     assert!(run.json.get("unavailableTools").is_none());
+    let detail = super::admin::run_detail(&f, accepted.id("runId")).await?;
+    assert!(detail.get("unavailableTools").is_none());
     body["requireGatewayTools"] = json!(false);
     let conflict = f.submit(session, "strict", "", body).await?;
     assert_eq!(conflict.json["code"], "idempotency_conflict");

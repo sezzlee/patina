@@ -19900,11 +19900,8 @@
                 "$ref": "#/components/schemas/ModelCallUsage"
               },
               "unavailableTools": {
-                "type": "array",
-                "items": {
-                  "$ref": "#/components/schemas/UnavailableTool"
-                },
-                "description": "Named per-user gateway tools unavailable at admission, sorted by name."
+                "$ref": "#/components/schemas/UnavailableToolCounts",
+                "description": "Counts of per-user gateway tools unavailable at admission."
               },
               "workflowStep": {
                 "$ref": "#/components/schemas/AdminWorkflowStep"
@@ -27745,6 +27742,22 @@
           },
           "reason": {
             "$ref": "#/components/schemas/UnavailableToolReason"
+          }
+        }
+      },
+      "UnavailableToolCounts": {
+        "type": "object",
+        "required": ["notOffered", "notPermitted"],
+        "properties": {
+          "notOffered": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "notPermitted": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           }
         }
       },
