@@ -26,7 +26,9 @@ use tokio::{
     signal::unix::{SignalKind, signal},
 };
 use tokio_util::sync::CancellationToken;
-use tracing_subscriber::{Layer, layer::SubscriberExt, util::SubscriberInitExt};
+use tracing_subscriber::{
+    filter::filter_fn, fmt::MakeWriter, layer::SubscriberExt, util::SubscriberInitExt,
+};
 use url::Url;
 use zeroize::Zeroizing;
 
@@ -153,18 +155,20 @@ fn firecrawl_config(
         })
 }
 
+fn worker_subscriber(
+    writer: impl for<'a> MakeWriter<'a> + Send + Sync + 'static,
+) -> impl tracing::Subscriber + Send + Sync {
+    tracing_subscriber::registry()
+        .with(tracing_subscriber::fmt::layer().with_writer(writer))
+        .with(filter_fn(|metadata| {
+            metadata.target().starts_with("patina_worker")
+                || metadata.target().starts_with("patina_store::execution")
+        }))
+}
+
 #[tokio::main]
 async fn main() -> Result<(), StartupError> {
-    tracing_subscriber::registry()
-        .with(
-            tracing_subscriber::fmt::layer().with_filter(tracing_subscriber::filter::filter_fn(
-                |metadata| {
-                    metadata.target().starts_with("patina_worker")
-                        || metadata.target().starts_with("patina_store::execution")
-                },
-            )),
-        )
-        .init();
+    worker_subscriber(std::io::stdout).init();
     // A fixture binary must never fall back to a live provider on a missing setting.
     #[cfg(feature = "eval-fixture")]
     let fixture_host = {
@@ -329,6 +333,32 @@ mod config_tests {
     use std::collections::HashMap;
 
     use super::*;
+
+    #[test]
+    fn worker_logs_survive_filtered_queries() -> std::io::Result<()> {
+        use sqlx::SqlSafeStr;
+        use sqlx_core::{connection::LogSettings, logger::QueryLogger};
+        use std::sync::Mutex;
+
+        let (reader, writer) = std::io::pipe()?;
+        {
+            let _guard = worker_subscriber(Mutex::new(writer)).set_default();
+            let query = || QueryLogger::new("SELECT 1".into_sql_str(), LogSettings::default());
+            drop(query());
+            tracing::warn!("maintenance warning");
+            drop(query());
+            tracing::debug!("worker run claimed");
+            tracing::warn!(target: "patina_store::execution", "execution warning");
+            tracing::warn!(target: "patina_providers", "provider payload");
+        }
+        let log = std::io::read_to_string(reader)?;
+        assert!(log.contains("maintenance warning"));
+        assert!(log.contains("worker run claimed"));
+        assert!(log.contains("execution warning"));
+        assert!(!log.contains("SELECT 1"));
+        assert!(!log.contains("provider payload"));
+        Ok(())
+    }
 
     fn lookup(
         values: &[(&str, &str)],
