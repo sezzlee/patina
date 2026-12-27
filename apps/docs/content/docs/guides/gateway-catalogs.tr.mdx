@@ -47,7 +47,7 @@ Başka bir dil kullanıyorsanız `{"format":"gateway-catalog-v1","tools":[...]}`
 
 [Bağımsız iş akışında](/tr/docs/guides/catalog#gateway-araçları) aynı yetkiyi `toolGateway` alanında, kapsamı yanında `gatewayScopeId` olarak gönderin. Uygulamanız bu UUID değerini belirtece bağlar. Her listeleme, doğrulama ve çağrıda kapsamı denetleyin. Sohbetten çağrılan iş akışları ilk `sessionId` değerini korur. Denemenin özel oturumuna geçmeyin. Çağrılar son doğrulanan özeti taşır.
 
-Belirteç onay bekleme süresi dahil tüm iş akışı boyunca geçerli olmalıdır. İş akışı yetkisi yenilenemez. Kimlik doğrulaması başarısız olursa adım çağrı gönderemez. Güncel doğrulama olmadan açık bir onay yazmaya izin vermez. İsteği reddedin veya süresinin dolmasını bekleyin. Yeni iş akışı başlatmadan önce belirsiz yazmaların sonucunu denetleyin.
+İnsan yanıtı beklemek, gateway belirtecinin süresini uzatmaz. Belirteci süresi dolmadan [kök üzerinden yenileyin](#yetki-yenileme). Kimlik doğrulaması başarısız olursa adım çağrı gönderemez. Yeni iş akışı başlatmadan önce belirsiz yazmaların sonucunu denetleyin.
 
 ## Listeleme ve doğrulama
 
@@ -111,7 +111,22 @@ Gateway her okuma ve yazma çağrısında yetkiyi yeniden denetlemelidir. Şu ko
 
 Gateway kendi onayını alıyorsa bu işlemi gateway yönetir. Hatırlanan izinler her iki modda da uygulamada kalır. Sonucu bilinmeyen bir yazma `needs_attention` durumuna yol açabilir. Tekrar denemeden önce işlemin sonucunu kontrol edin.
 
-Normal bir run çalışırken veya girdi beklerken `actor.getGatewayGrant(runId)` çağrısından dönen `attemptId`, `routerFence`, `productFence` ve `grantGeneration` alanlarını `expected` içine koyun. `actor.rotateGatewayGrant(runId, { expected, productFence, token })` ile farklı bir belirteç gönderin. Ürün sayacını düşürmeyin. Çakışmada güncel yetkiyi yeniden okuyun. Yenileme kataloğu değiştirmez ve bekleyen onayı geçersiz kılar. Yeni işlem için yeniden onay alın.
+## Yetki yenileme
+
+İş akışını doğrudan başlattıysanız aynı kiracı ve aktörle `GET /v1/workflows/{id}/gateway-grant` çağrısını yapın. Dönen `registration`, `productFence` ve `grantGeneration` alanlarını `expected` içinde aynı adrese POST ile gönderin. SDK örneği şöyledir.
+
+```ts
+const expected = await actor.getWorkflowGatewayGrant(workflowId);
+const renewed = await actor.rotateWorkflowGatewayGrant(workflowId, {
+  expected,
+  productFence: expected.productFence,
+  token: freshToken,
+});
+```
+
+Sohbetten çağrılan iş akışlarında çalışan veya bekleyen kök run üzerinden `actor.getGatewayGrant(runId)` ve `actor.rotateGatewayGrant(runId, { expected, productFence, token })` kullanın. Bu durumda `expected` içine `attemptId`, `routerFence`, `productFence` ve `grantGeneration` girer. Alt adımların yetkisini run üzerinden doğrulayabilirsiniz. Yalnızca kök yenilenebilir.
+
+Yeni bir belirteç kullanın ve ürün sayacını düşürmeyin. `404` alınırsa kökü ve aktörü denetleyin. `409` durumunda sürümü yeniden okuyun. Başarılı yenileme yetki sürümünü bir artırır. Katalog ve kapsam değişmez. Sıradaki, çalışan ve bekleyen tüm ilgili alt adımlar aynı anda yenilenir. Sorular açık kalır. Açık gateway onayları iptal edilir ve eski onayla henüz gönderilmemiş bir yazma gönderilemez. Yeni işlem için yeniden onay alın. Gönderilmiş olabilecek yazmayı tekrarlamayın. Yenilemeye güvenmeden önce tüm API örneklerini güncelleyin.
 
 Kullanıcı ve erişim kapsamlarını farklı oturumlarda tutun. Eski konuşma içeriği artık görünmemeliyse yeni oturum açın. Model veya araç özel bilgileri metinlerde ve sonuçlarda tekrarlayabilir. Olaylara ve geçmişe erişimi kısıtlayın. İstekleri, onayları ve yanıtları günlüğe yazmayın.
 

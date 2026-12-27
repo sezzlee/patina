@@ -1123,19 +1123,64 @@ pub struct RotateGatewayGrant {
     pub token: String,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkflowGatewayGrantVersion {
+    #[cfg_attr(feature = "openapi", schema(minimum = 1))]
+    pub registration: i64,
+    #[cfg_attr(feature = "openapi", schema(minimum = 1))]
+    #[serde(deserialize_with = "gateway_counter")]
+    pub product_fence: i32,
+    #[cfg_attr(feature = "openapi", schema(minimum = 1))]
+    #[serde(deserialize_with = "gateway_counter")]
+    pub grant_generation: i32,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RotateWorkflowGatewayGrant {
+    pub expected: WorkflowGatewayGrantVersion,
+    #[cfg_attr(feature = "openapi", schema(minimum = 1))]
+    #[serde(deserialize_with = "gateway_counter")]
+    pub product_fence: i32,
+    #[cfg_attr(feature = "openapi", schema(pattern = "^[!-~]{16,512}$"))]
+    pub token: String,
+}
+
+impl RotateWorkflowGatewayGrant {
+    pub fn validate(&self) -> Result<(), InvalidField> {
+        if self.expected.registration < 1
+            || self.expected.product_fence < 1
+            || self.expected.grant_generation < 1
+        {
+            return Err(InvalidField("gatewayGrant"));
+        }
+        validate_rotation(self.product_fence, &self.token)
+    }
+}
+
 impl RotateGatewayGrant {
     pub fn validate(&self) -> Result<(), InvalidField> {
         if self.expected.router_fence < 1
             || self.expected.product_fence < 1
             || self.expected.grant_generation < 1
-            || self.product_fence < 1
-            || !(16..=512).contains(&self.token.len())
-            || !self.token.bytes().all(|byte| byte.is_ascii_graphic())
         {
             return Err(InvalidField("gatewayGrant"));
         }
-        Ok(())
+        validate_rotation(self.product_fence, &self.token)
     }
+}
+
+fn validate_rotation(product_fence: i32, token: &str) -> Result<(), InvalidField> {
+    if product_fence < 1
+        || !(16..=512).contains(&token.len())
+        || !token.bytes().all(|byte| byte.is_ascii_graphic())
+    {
+        return Err(InvalidField("gatewayGrant"));
+    }
+    Ok(())
 }
 
 #[derive(Deserialize, Serialize)]
@@ -1171,6 +1216,22 @@ mod gateway_wire_tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn workflow_grant_rotation_requires_a_registration_and_no_attempt() {
+        let mut request = json!({"expected":{"registration":1,"productFence":2,"grantGeneration":3},
+            "productFence":2,"token":"0123456789abcdef"});
+        let rotation =
+            |value: &Value| serde_json::from_value::<RotateWorkflowGatewayGrant>(value.clone());
+        assert!(rotation(&request).unwrap().validate().is_ok());
+        for field in ["registration", "productFence", "grantGeneration"] {
+            let mut invalid = request.clone();
+            invalid["expected"][field] = json!(0);
+            assert!(!rotation(&invalid).is_ok_and(|v| v.validate().is_ok()));
+        }
+        request["expected"]["attemptId"] = json!(uuid::Uuid::now_v7());
+        assert!(rotation(&request).is_err());
+    }
 
     #[test]
     fn fenced_grants_and_rotation_require_authority() {

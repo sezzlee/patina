@@ -112,6 +112,7 @@ fn wire_schemas() -> Schemas {
         GatewayGrantAuthority,
         crate::jwks::Jwks,
         RotateGatewayGrant,
+        patina_contracts::v1::RotateWorkflowGatewayGrant,
         ReconcileSubmissionRequest,
         Reconciliation,
         patina_contracts::v1::ExecutionPlans,

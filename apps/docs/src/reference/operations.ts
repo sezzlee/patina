@@ -595,6 +595,30 @@ export const groups: Group[] = [
             "Workflow'un durumunu, sonucunu ya da hatasını, çağrı sayılarını ve kullanımını döndürür.",
         },
       },
+      getWorkflowGatewayGrant: {
+        en: {
+          title: 'Get a workflow gateway grant',
+          description:
+            'Returns the registration, product fence and grant generation for a standalone workflow. Only the submitting actor can read them.',
+        },
+        tr: {
+          title: 'İş akışının gateway yetkisini al',
+          description:
+            'Doğrudan başlatılan iş akışının kayıt sürümünü, ürün sayacını ve yetki sürümünü döndürür. Yalnızca iş akışını başlatan aktör okuyabilir.',
+        },
+      },
+      rotateWorkflowGatewayGrant: {
+        en: {
+          title: 'Renew a workflow gateway grant',
+          description:
+            'Renews the standalone root and every step that inherits its grant. Supply a fresh token and keep or raise the product fence. A stale version returns 409. Pending consent is revoked.',
+        },
+        tr: {
+          title: 'İş akışının gateway yetkisini yenile',
+          description:
+            'Doğrudan başlatılan iş akışının ve ondan yetki alan tüm adımların belirtecini yeniler. Yeni bir belirteç gönderin ve ürün sayacını düşürmeyin. Eski sürüm 409 döndürür. Bekleyen onaylar geçersiz olur.',
+        },
+      },
       listWorkflowEvents: {
         en: {
           title: 'List workflow events',
@@ -842,12 +866,12 @@ export const groups: Group[] = [
         en: {
           title: 'Rotate a gateway grant',
           description:
-            'actor.rotateGatewayGrant(runId, body) returns the updated grant. A missing run returns 404 not_found. A stale version in expected returns 409 conflict.',
+            'actor.rotateGatewayGrant(runId, body) renews a root run and all inheriting workflows and steps. A missing run returns 404 not_found. A stale version in expected returns 409 conflict.',
         },
         tr: {
           title: 'Gateway yetkisini yenile',
           description:
-            "actor.rotateGatewayGrant(runId, body) run'ın yenilenen gateway yetkisini döndürür. Run bulunamazsa 404 not_found, expected alanındaki sürüm güncel değilse 409 conflict döner.",
+            'actor.rotateGatewayGrant(runId, body) kök run ve ondan yetki alan tüm iş akışları ile adımlar için gateway yetkisini yeniler. Run bulunamazsa 404 not_found, expected alanındaki sürüm güncel değilse 409 conflict döner.',
         },
       },
     },

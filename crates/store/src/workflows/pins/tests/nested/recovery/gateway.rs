@@ -172,7 +172,10 @@ fn write_policy(owned: bool) -> serde_json::Value {
     policy
 }
 
-async fn nested_receipt_loss(owned: bool) -> TestResult {
+async fn nested_write(
+    owned: bool,
+    scenario: impl AsyncFnOnce(Tree, RunFence) -> TestResult + 'static,
+) -> TestResult {
     let (f, worker) = setup(3).await?;
     let server = super::super::workflow_gateway::Gateway::start().await?;
     enable_write(&f, owned, &server.url).await?;
@@ -187,7 +190,11 @@ async fn nested_receipt_loss(owned: bool) -> TestResult {
         "gatewayScopeId":Uuid::now_v7(),
         "toolGateway":{"catalogDigest":server.digest,"mode":"fenced-v1","token":"fixture-gateway-grant","productFence":7,"grantGeneration":2}
     }))?;
-    Tree::admit_request(f, worker, request, now, true, async move |tree, parent| {
+    Tree::admit_request(f, worker, request, now, true, scenario).await
+}
+
+async fn nested_receipt_loss(owned: bool) -> TestResult {
+    nested_write(owned, async move |tree, parent| {
         assert_eq!(tree.park(parent, 2).await?, Parked::Parked);
         tree.tick().await?;
         let inner = tree.called_workflow(parent).await?;
@@ -249,6 +256,24 @@ async fn nested_receipt_loss(owned: bool) -> TestResult {
             RotateOutcome::NotFound
         ));
 
+        let root = patina_contracts::WorkflowId(tree.root);
+        let expected = gateway::workflow_grant_authority(&f.pool, scope, root)
+            .await?
+            .ok_or("no root")?;
+        let change = patina_contracts::v1::RotateWorkflowGatewayGrant {
+            expected,
+            product_fence: 8,
+            token: rotation.token,
+        };
+        assert!(matches!(
+            gateway::rotate_workflow_grant(&f.pool, scope, root, &change).await?,
+            RotateOutcome::Rotated(_)
+        ));
+        assert!(
+            writes::authorize_write(&f.pool, leaf, write, pending, &live)
+                .await?
+                .is_none()
+        );
         tree.end(leaf, Finished::NeedsAttention).await?;
         tree.attention(leaf).await?;
         assert!(
@@ -263,6 +288,104 @@ async fn nested_receipt_loss(owned: bool) -> TestResult {
         tree.only_operation(leaf, pending.operation_id, "sent")
             .await?;
         tree.expire_attention(2).await?;
+        tree.close().await
+    })
+    .await
+}
+
+#[tokio::test]
+async fn nested_renewal_serializes_with_send_and_preserves_sent_operations() -> TestResult {
+    use patina_contracts::{WorkflowId, v1::RotateWorkflowGatewayGrant};
+    nested_write(false, async move |tree, parent| {
+        let f = &tree.f;
+        let root = WorkflowId(tree.root);
+        let scope = f.scope();
+        assert_eq!(tree.park(parent, 2).await?, Parked::Parked);
+        let inner = tree.called_workflow(parent).await?;
+        let expected = gateway::workflow_grant_authority(&f.pool, scope, root)
+            .await?
+            .ok_or("no root")?;
+        let change = RotateWorkflowGatewayGrant {
+            expected,
+            product_fence: 8,
+            token: "renewed-nested-grant".into(),
+        };
+        assert!(matches!(
+            gateway::rotate_workflow_grant(&f.pool, scope, inner, &change).await?,
+            RotateOutcome::NotFound
+        ));
+        let RotateOutcome::Rotated(expected) =
+            gateway::rotate_workflow_grant(&f.pool, scope, root, &change).await?
+        else {
+            return Err("rotation failed".into());
+        };
+        tree.tick().await?;
+        let run = tree.claim().await?;
+        let cache = patina_tools::mcp::user_catalog::CatalogCache::default();
+        let reference = write_reference(&tree, run, &cache).await?;
+        let write = writes::WriteRequest {
+            tool_call_id: Uuid::now_v7(),
+            tool_name: &reference,
+            arguments_sha256: Sha256::digest(b"{}").into(),
+        };
+        let (leaf, pending) = prepare_write(&tree, run, write, false).await?;
+        let mut live = gateway::live_gateway(&f.pool, leaf)
+            .await?
+            .ok_or("no leaf")?;
+        assert_eq!(live.token.as_str(), change.token);
+        assert_eq!(live.authority.grant_generation, 3);
+        live.confirm_catalog(&cache).await?;
+        let change = RotateWorkflowGatewayGrant {
+            expected,
+            product_fence: 8,
+            token: "third-nested-grant".into(),
+        };
+        let (sent, rotation) = tokio::join!(
+            writes::authorize_write(&f.pool, leaf, write, pending, &live),
+            gateway::rotate_workflow_grant(&f.pool, scope, root, &change)
+        );
+        assert!(matches!(rotation?, RotateOutcome::Rotated(_)));
+        assert!(
+            gateway::user_catalog::eligible(&f.pool, leaf, &live)
+                .await?
+                .is_none()
+        );
+        assert!(
+            writes::authorize_write(&f.pool, leaf, write, pending, &live)
+                .await?
+                .is_none()
+        );
+        let mut fresh = gateway::live_gateway(&f.pool, leaf)
+            .await?
+            .ok_or("no renewed leaf")?;
+        assert_eq!(fresh.token.as_str(), change.token);
+        fresh.confirm_catalog(&cache).await?;
+        assert!(
+            writes::authorize_write(&f.pool, leaf, write, pending, &fresh)
+                .await?
+                .is_none()
+        );
+        if let Some(sent) = sent? {
+            assert_eq!(sent.authority.grant_generation, 3);
+            tree.only_operation(leaf, pending.operation_id, "sent")
+                .await?;
+            tree.end(leaf, Finished::NeedsAttention).await?;
+            tree.tick().await?;
+            tree.abandoned(parent).await?;
+            tree.tick().await?;
+            tree.blocked_retry().await?;
+            tree.expire_attention(2).await?;
+        } else {
+            tree.only_operation(leaf, pending.operation_id, "failed")
+                .await?;
+            tree.finish(leaf).await?;
+            let resumed = tree.resume(parent).await?;
+            let renewed = gateway::live_gateway(&f.pool, resumed)
+                .await?
+                .ok_or("no resumed grant")?;
+            assert_eq!(renewed.token.as_str(), change.token);
+            tree.finish(resumed).await?;
+        }
         tree.close().await
     })
     .await

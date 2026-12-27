@@ -191,6 +191,11 @@ export const bodies: Record<string, object> = {
   confirmMcpConnection: { confirmation: '$MCP_CONFIRMATION' },
   connectMcpServer: { returnUri: 'https://<application-host>/mcp/return' },
   setMcpToolPermission: { permission: 'ask' },
+  rotateWorkflowGatewayGrant: {
+    expected: { registration: 1, productFence: 1, grantGeneration: 1 },
+    productFence: 2,
+    token: '$NEW_GATEWAY_TOKEN',
+  },
   rotateGatewayGrant: {
     expected: {
       attemptId,
@@ -277,6 +282,24 @@ export function examples(
     options.push(`body: JSON.stringify(${json})`);
   }
   const curl = command.join(' \\\n  ');
+  if (id === 'getWorkflowGatewayGrant' || id === 'rotateWorkflowGatewayGrant') {
+    const read = `const actor = client.forActor({
+  tenantId: "${parameters['Patina-Tenant']}",
+  actorId: "${parameters['Patina-Actor']}",
+});
+const workflowId = "${parameters.id}";
+const expected = await actor.getWorkflowGatewayGrant(workflowId);`;
+    if (id === 'getWorkflowGatewayGrant') return { curl, typescript: read };
+    return {
+      curl,
+      typescript: `${read}
+const updated = await actor.rotateWorkflowGatewayGrant(workflowId, {
+  expected,
+  productFence: expected.productFence,
+  token: newToken,
+});`,
+    };
+  }
   if (id === 'getGatewayGrant' || id === 'rotateGatewayGrant') {
     const read = `const actor = client.forActor({
   tenantId: "${parameters['Patina-Tenant']}",

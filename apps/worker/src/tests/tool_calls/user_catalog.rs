@@ -654,7 +654,7 @@ async fn waiting_grant_rotation_revokes_pending_consent_and_rejects_stale_cas() 
         gateway::RotateOutcome::Conflict
     ));
     let input = query_scalar(
-        "SELECT id FROM run_input WHERE application_id=$1 AND run_id=$2 AND state='open'",
+        "SELECT id FROM run_input WHERE application_id=$1 AND run_id=$2 AND state='closed' AND resolution='revoked'",
     )
     .bind(f.app.0)
     .bind(run.0)

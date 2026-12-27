@@ -324,6 +324,12 @@ pub async fn park_call_with_history(
     let workflow = matches!(destination, Destination::Workflow { .. });
     let member = matches!(destination, Destination::Member(_));
     let children = matches!(destination, Destination::Children { .. });
+    if matches!(
+        destination,
+        Destination::Input(InputWait::Write { server: None, .. })
+    ) {
+        crate::gateway::lock_registration(&mut tx, app).await?;
+    }
     if workflow || member {
         crate::sessions::lock_application_for_admission(
             &mut tx,

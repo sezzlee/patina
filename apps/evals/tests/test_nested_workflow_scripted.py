@@ -524,3 +524,48 @@ def test_workflow_catalog_change_between_direct_read_and_agent(scenario):
     assert_extends(listed, called)
     assert "records.get" in listed and "fixture-record-731" in called
     assert "records.previous" not in listed and "records.recent" not in listed
+
+
+def test_long_workflow_wait_renews_before_agent_resumes(scenario):
+    read = call("call_tool", "read")
+    read["calls"][0].update(refFrom="find", tool="records.get")
+    case = scenario(
+        ASK,
+        call("search_tools", "find"),
+        read,
+        {"text": "Read complete."},
+        discovery="direct",
+    )
+    api = case.api
+    flow, deadline = launch(
+        api,
+        case.agent,
+        "renew-after-expiry",
+        policy={"version": 1, "tools": {"gateway": {"mode": "all"}}},
+        gatewayScopeId=str(uuid4()),
+        toolGateway=catalog_grant(case.gateway.token, case.gateway.catalog_digest),
+    )
+    path = f"workflows/{flow['id']}/gateway-grant"
+    try:
+        first_invocation(api, flow["id"], deadline)
+        step = waiting(api, flow["id"], "input", deadline)
+        [question] = step["pendingInputs"]
+        expected = api.http.get(path).raise_for_status().json()
+        token = case.gateway.expire_bearer(deadline)
+        update = {"expected": expected, "productFence": 2, "token": token}
+        renewed = api.http.post(path, json=update).raise_for_status().json()
+        assert renewed == {**expected, "productFence": 2, "grantGeneration": 2}
+        assert api.http.post(path, json=update).status_code == 409
+        api.answer(
+            step["runId"], question["inputId"], action="answer", value="Dock 17"
+        )
+        assert finish(api, flow, deadline)["status"] == "succeeded"
+    finally:
+        path = f"workflows/{flow['id']}"
+        if api.http.get(path).raise_for_status().json()["status"] == "running":
+            api.http.post(path + "/cancel").raise_for_status()
+    first, resumed, listed, called = case.requests()
+    assert_extends(first, resumed)
+    assert_extends(resumed, listed)
+    assert_extends(listed, called)
+    assert "Dock 17" in resumed and "fixture-record-731" in called

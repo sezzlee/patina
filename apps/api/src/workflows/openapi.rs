@@ -47,8 +47,43 @@ fn page(name: &str) -> OperationBuilder {
         ))
 }
 
+fn grant(method: HttpMethod) -> Route {
+    use patina_contracts::v1::{RotateWorkflowGatewayGrant, WorkflowGatewayGrantVersion};
+    let operation = if method == HttpMethod::Get {
+        resource("getWorkflowGatewayGrant")
+    } else {
+        errors(
+            resource("rotateWorkflowGatewayGrant")
+                .request_body(Some(json_body::<RotateWorkflowGatewayGrant>())),
+            &[("409", "The expected grant does not match the live grant.")],
+        )
+    };
+    (
+        "/v1/workflows/{id}/gateway-grant",
+        PathItem::new(
+            method,
+            operation.response(
+                "200",
+                json::<WorkflowGatewayGrantVersion>("Live standalone workflow grant version.")
+                    .header(
+                        "Cache-Control",
+                        utoipa::openapi::header::HeaderBuilder::new()
+                            .schema(Some(
+                                utoipa::openapi::schema::ObjectBuilder::new()
+                                    .schema_type(utoipa::openapi::schema::Type::String),
+                            ))
+                            .description(Some("no-store"))
+                            .build(),
+                    ),
+            ),
+        ),
+    )
+}
+
 pub(crate) fn operations() -> Vec<Route> {
     vec![
+        grant(HttpMethod::Get),
+        grant(HttpMethod::Post),
         (
             "/v1/workflows",
             PathItem::new(

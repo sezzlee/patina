@@ -2,7 +2,7 @@ use aes_gcm::{Aes256Gcm, KeyInit, Nonce, Tag, aead::AeadInOut};
 use hmac::{Hmac, Mac};
 use patina_contracts::{
     ApplicationId, RunId, WorkflowId,
-    v1::{FencedGrant, GatewayGrantAuthority, RotateGatewayGrant},
+    v1::{FencedGrant, GatewayGrantAuthority},
 };
 use patina_tools::mcp::{
     self, GatewayError, Session,
@@ -350,75 +350,8 @@ pub async fn grant_authority(
     Ok(row.map(|row| row.authority()))
 }
 
-pub enum RotateOutcome {
-    Rotated(GatewayGrantAuthority),
-    NotFound,
-    Conflict,
-}
-
-pub async fn rotate_grant(
-    pool: &PgPool,
-    scope: ActorScope<'_>,
-    run: RunId,
-    request: &RotateGatewayGrant,
-) -> Result<RotateOutcome, StoreError> {
-    let mut tx = pool.begin().await?;
-    lock_registration(&mut tx, scope.application_id).await?;
-    let scoped: Option<Uuid> = query_scalar(
-        "SELECT r.id FROM run r JOIN session s ON (s.application_id, s.id) = (r.application_id, r.session_id)
-         WHERE r.application_id = $1 AND r.id = $2 AND s.tenant_id = $3 AND s.actor_id = $4
-           AND r.workflow_id IS NULL AND s.split_owner_node_id IS NULL
-         FOR NO KEY UPDATE OF r",
-    ).bind(scope.application_id.0).bind(run.0).bind(scope.tenant_id).bind(scope.actor_id)
-        .fetch_optional(&mut *tx).await?;
-    if scoped.is_none() {
-        return Ok(RotateOutcome::NotFound);
-    }
-    let Some(mut row): Option<GrantRow> = query_as(ROTATABLE_GRANT)
-        .bind(scope.application_id.0)
-        .bind(run.0)
-        .fetch_optional(&mut *tx)
-        .await?
-    else {
-        return Ok(RotateOutcome::Conflict);
-    };
-    let expected = request.expected;
-    let Some(generation) = row.grant_generation.checked_add(1) else {
-        return Ok(RotateOutcome::Conflict);
-    };
-    if expected.attempt_id != row.attempt_id
-        || expected.router_fence != row.router_fence
-        || expected.product_fence != row.product_fence
-        || expected.grant_generation != row.grant_generation
-        || request.product_fence < row.product_fence
-    {
-        return Ok(RotateOutcome::Conflict);
-    }
-    let key = GrantKey::configured()?.ok_or(StoreError::GatewaySecret)?;
-    let digest = key.digest(&request.token)?;
-    if bool::from(row.digest.ct_eq(&digest)) {
-        return Ok(RotateOutcome::Conflict);
-    }
-    let envelope = key.seal(
-        &request.token,
-        associated_data(scope.application_id, run, row.registration, generation).as_bytes(),
-    )?;
-    let updated = query(
-        "UPDATE run SET gateway_fenced_token = $3, gateway_token_digest = $4,
-             gateway_product_fence = $5, gateway_grant_generation = $6, updated_at = clock_timestamp()
-         WHERE application_id = $1 AND id = $2 AND (lease_expires_at > clock_timestamp()
-             OR (status='waiting_mcp_task' AND user_catalog_digest IS NOT NULL))",
-    ).bind(scope.application_id.0).bind(run.0).bind(envelope).bind(digest.as_slice())
-        .bind(request.product_fence).bind(generation).execute(&mut *tx).await?;
-    if updated.rows_affected() == 0 {
-        return Ok(RotateOutcome::Conflict);
-    }
-    tx.commit().await?;
-    row.product_fence = request.product_fence;
-    row.grant_generation = generation;
-    row.workflow_id = None;
-    Ok(RotateOutcome::Rotated(row.authority()))
-}
+mod renewal;
+pub use renewal::{RotateOutcome, rotate_grant, rotate_workflow_grant, workflow_grant_authority};
 
 pub struct LiveGateway {
     confirmed: Option<Confirmation>,
@@ -601,13 +534,14 @@ pub async fn authorize_read(
     initial: &LiveGateway,
 ) -> Result<Option<(LiveGateway, Uuid)>, StoreError> {
     let mut tx = pool.begin().await?;
+    lock_registration(&mut tx, run.application_id).await?;
     let Some(guard) = crate::ledger::Guard::for_fence(&mut tx, run).await? else {
         return Ok(None);
     };
     if !guard.permits(&mut tx, run).await? {
         return Ok(None);
     }
-    let Some(row) = lock_live_grant(&mut tx, run).await? else {
+    let Some(row) = locked_registration_grant(&mut tx, run).await? else {
         return Ok(None);
     };
     let permitted = if row.user_catalog_digest.is_some() {
@@ -688,7 +622,10 @@ async fn locked_registration_grant(
         .await?)
 }
 
-async fn lock_registration(tx: &mut PgConnection, app: ApplicationId) -> Result<(), StoreError> {
+pub(crate) async fn lock_registration(
+    tx: &mut PgConnection,
+    app: ApplicationId,
+) -> Result<(), StoreError> {
     // Registration edits take the application lock before invalidating runs.
     query("SELECT id FROM application WHERE id = $1 FOR SHARE")
         .bind(app.0)

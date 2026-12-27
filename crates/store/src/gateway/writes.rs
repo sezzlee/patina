@@ -121,13 +121,14 @@ pub async fn permitted(
     pending: Option<PendingWrite>,
 ) -> Result<Option<Permission>, StoreError> {
     let mut tx = pool.begin().await?;
+    super::lock_registration(&mut tx, run.application_id).await?;
     let Some(guard) = crate::ledger::Guard::for_fence(&mut tx, run).await? else {
         return Ok(None);
     };
     if !guard.permits(&mut tx, run).await? {
         return Ok(None);
     }
-    let Some(row) = lock_live_grant(&mut tx, run).await? else {
+    let Some(row) = super::locked_registration_grant(&mut tx, run).await? else {
         return Ok(None);
     };
     let Some((mode, schema, _)) = authorized(&mut tx, run, &row, request.tool_name, None).await?

@@ -18,6 +18,8 @@ export type {
   GatewayGrantAuthority,
   GatewayGrantVersion,
   RotateGatewayGrant,
+  RotateWorkflowGatewayGrant,
+  WorkflowGatewayGrantVersion,
   WaitReason,
 } from '@sezzlee/patina-contracts/v1';
 import * as wire from '@sezzlee/patina-contracts/v1';
@@ -531,6 +533,26 @@ export function createPatinaClient({
               query: page(options),
             }),
             wire.zListWorkflowEventsResponse,
+          );
+        },
+        getWorkflowGatewayGrant(id: string, options?: RequestOptions) {
+          return readResult(
+            sdk.getWorkflowGatewayGrant({ ...scoped(options), path: { id } }),
+            wire.zWorkflowGatewayGrantVersion,
+          );
+        },
+        rotateWorkflowGatewayGrant(
+          id: string,
+          body: wire.RotateWorkflowGatewayGrant,
+          options?: RequestOptions,
+        ) {
+          return readResult(
+            sdk.rotateWorkflowGatewayGrant({
+              ...scoped(options),
+              path: { id },
+              body,
+            }),
+            wire.zWorkflowGatewayGrantVersion,
           );
         },
         cancelWorkflow(id: string, options?: RequestOptions) {
