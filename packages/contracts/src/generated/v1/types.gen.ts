@@ -265,7 +265,7 @@ export type DigestVersion = 'limit-aware-v1';
 
 export type Enforcement = 'provider_enforced' | 'worker_enforced_bounded' | 'unsupported';
 
-export type ErrorCode = 'catalog_archived' | 'catalog_version_conflict' | 'invalid_request' | 'unauthenticated' | 'forbidden' | 'authority_exceeded' | 'call_cycle' | 'call_depth_exceeded' | 'allocation_exceeded' | 'plan_limit_exceeded' | 'execution_stopped' | 'not_found' | 'conflict' | 'owned_by_plugin' | 'cursor_expired' | 'idempotency_conflict' | 'session_busy' | 'unsupported_capability' | 'capacity_exceeded' | 'quota_exceeded' | 'application_budget_exhausted' | 'internal' | 'unavailable';
+export type ErrorCode = 'gateway_catalog_disabled' | 'gateway_catalog_digest_missing' | 'gateway_catalog_digest_invalid' | 'gateway_catalog_mismatch' | 'gateway_catalog_listing_failed' | 'gateway_catalog_limit_exceeded' | 'gateway_catalog_unsupported' | 'catalog_archived' | 'catalog_version_conflict' | 'invalid_request' | 'unauthenticated' | 'forbidden' | 'authority_exceeded' | 'call_cycle' | 'call_depth_exceeded' | 'allocation_exceeded' | 'plan_limit_exceeded' | 'execution_stopped' | 'not_found' | 'conflict' | 'owned_by_plugin' | 'cursor_expired' | 'idempotency_conflict' | 'session_busy' | 'unsupported_capability' | 'capacity_exceeded' | 'quota_exceeded' | 'application_budget_exhausted' | 'internal' | 'unavailable';
 
 export type ErrorResponse = {
     code: ErrorCode;
@@ -624,6 +624,11 @@ export type FailureCode = 'resource_exhausted' | 'execution_stopped' | 'image_ur
 export type FailureReason = 'usd' | 'model_attempts' | 'model_turns' | 'wall' | 'execution' | 'human_wait' | 'output_schema_mismatch' | 'deadline' | 'model_calls' | 'output_limit';
 
 export type FencedGrant = {
+    /**
+     * Lowercase SHA-256 of the gateway-catalog-v1 projection. Required for per-user
+     * registrations, omitted for static gateways. Workflows reject this mode.
+     */
+    catalogDigest?: string | undefined;
     grantGeneration: number;
     mode: FencedMode;
     productFence: number;
@@ -650,6 +655,26 @@ export type GatewayAllowlist = {
 };
 
 export type GatewayApprovalKind = 'gateway_tool';
+
+/**
+ * Projected MCP definition. The application gateway supplies the source fields
+ * and effect in each tool's `_meta["patina/gateway"]`. Names are unique across
+ * the offer. Third-party annotations never establish a read.
+ */
+export type GatewayCatalogTool = {
+    authorizationRevision: string;
+    connectionId: string;
+    description?: string | undefined;
+    effect?: GatewayEffect | undefined;
+    inputSchema: {
+        [key: string]: unknown;
+    };
+    name: string;
+    outputSchema?: {
+        [key: string]: unknown;
+    } | undefined;
+    sourceId: string;
+};
 
 export type GatewayEffect = 'read' | 'write';
 
@@ -5305,7 +5330,7 @@ export type SubmitRunErrors = {
      */
     404: ErrorResponse;
     /**
-     * The idempotency key conflicts or the session is busy.
+     * The idempotency key conflicts, the session is busy or the gateway catalog changed (gateway_catalog_mismatch).
      */
     409: ErrorResponse;
     /**
@@ -5313,7 +5338,7 @@ export type SubmitRunErrors = {
      */
     413: ErrorResponse;
     /**
-     * A requested model, limit or capability is unsupported.
+     * A requested model, limit or capability is unsupported. Per-user gateways can return gateway_catalog_disabled, gateway_catalog_digest_missing, gateway_catalog_digest_invalid or gateway_catalog_limit_exceeded.
      */
     422: ErrorResponse;
     /**
@@ -5325,7 +5350,7 @@ export type SubmitRunErrors = {
      */
     500: ErrorResponse;
     /**
-     * The policy requires compatible workers and resource limits, or the application tool gateway could not list its tools. No run was created.
+     * The policy requires compatible workers and resource limits, or the application tool gateway could not list its tools (gateway_catalog_listing_failed for per-user gateways). No run was created.
      */
     503: ErrorResponse;
 };
@@ -6252,7 +6277,7 @@ export type SubmitWorkflowErrors = {
      */
     413: ErrorResponse;
     /**
-     * Plan limit exceeded, unsupported definition or no registered gateway.
+     * Plan limit exceeded, unsupported definition or no registered gateway. Per-user gateways return gateway_catalog_unsupported.
      */
     422: ErrorResponse;
     /**

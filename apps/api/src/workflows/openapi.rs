@@ -68,7 +68,7 @@ pub(crate) fn operations() -> Vec<Route> {
                         ("413", "Request body too large."),
                         (
                             "422",
-                            "Plan limit exceeded, unsupported definition or no registered gateway.",
+                            "Plan limit exceeded, unsupported definition or no registered gateway. Per-user gateways return gateway_catalog_unsupported.",
                         ),
                         ("429", "The application reached its monthly USD budget."),
                         (

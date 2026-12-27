@@ -28,6 +28,7 @@ use patina_store::{
     skills::PinRefusal,
     submissions::{ReconcileSubmissionOutcome, SubmissionDigest, reconcile_submission},
 };
+use patina_tools::mcp::user_catalog::Refusal;
 use sqlx::PgPool;
 
 use crate::{
@@ -159,6 +160,7 @@ pub(crate) async fn submit(
         },
     };
     let requested = RequestedTools {
+        listed: None,
         gateway: request.tool_gateway.as_ref(),
         mcp_servers: request.mcp_servers.as_deref().unwrap_or_default(),
         skills: request.skills.as_deref(),
@@ -170,6 +172,28 @@ pub(crate) async fn submit(
             .refresh(&pool, scope.application_id, grant)
             .await?;
         outcome = accept_run_with_tools(&pool, &admission, requested).await?;
+    }
+    if let Some(grant) = requested.gateway
+        && let AcceptRunOutcome::CatalogRequired(pending) = outcome
+    {
+        // Enable only when execution and recovery workers understand per-user pins.
+        const USER_CATALOG_ADMISSION: bool = false;
+        if !USER_CATALOG_ADMISSION {
+            return Err(crate::gateway_discovery::catalog_error(Refusal::Disabled));
+        }
+        let listed = pending
+            .list(&discoveries.user_catalogs, grant)
+            .await
+            .map_err(crate::gateway_discovery::catalog_error)?;
+        outcome = accept_run_with_tools(
+            &pool,
+            &admission,
+            RequestedTools {
+                listed: Some(&listed),
+                ..requested
+            },
+        )
+        .await?;
     }
     let accepted = accepted(&pool, scope, outcome).await?;
     if let Some(wait) = wait
@@ -345,6 +369,12 @@ async fn accepted(
             )));
         }
         AcceptRunOutcome::PolicyRefused(refusal) => return Err(refusal.into()),
+        AcceptRunOutcome::CatalogRefused(reason) => {
+            return Err(crate::gateway_discovery::catalog_error(reason));
+        }
+        AcceptRunOutcome::CatalogRequired(_) => {
+            return Err(crate::gateway_discovery::catalog_error(Refusal::Mismatch));
+        }
         AcceptRunOutcome::GatewayUnavailable => {
             return Err(ApiError::unsupported(
                 "The application has no tool gateway registered.",

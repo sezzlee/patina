@@ -77,6 +77,7 @@ pub enum SubmitWorkflowOutcome {
     Invalid(InvalidWorkflow),
     GatewayUnavailable,
     GatewayDiscoveryRequired,
+    UserCatalogUnsupported,
     BudgetUnavailable,
     PolicyRefused(crate::PolicyRefusal),
     LedgerUnavailable,
@@ -161,6 +162,13 @@ pub async fn submit_workflow(
     if let Err(error) = request.validate() {
         return Ok(SubmitWorkflowOutcome::Invalid(error));
     }
+    if request
+        .tool_gateway
+        .as_ref()
+        .is_some_and(|grant| grant.catalog_digest().is_some())
+    {
+        return Ok(SubmitWorkflowOutcome::UserCatalogUnsupported);
+    }
     let digest = workflow_digest(request)?;
     let app = scope.application_id;
     let mut tx = pool.begin().await?;
@@ -169,6 +177,11 @@ pub async fn submit_workflow(
         .map_err(WorkflowStoreError::Admission)?;
     if let Some(found) = submission(&mut tx, scope, key).await? {
         return replay(&mut tx, scope, found, &digest).await;
+    }
+    if request.tool_gateway.is_some()
+        && crate::gateway::user_catalog::per_user(&mut tx, app).await?
+    {
+        return Ok(SubmitWorkflowOutcome::UserCatalogUnsupported);
     }
     let gateway_owns_writes: bool =
         query_scalar("SELECT gateway_owns_writes FROM application WHERE id=$1")

@@ -321,6 +321,13 @@ export const zDroppedFileReason = z.enum([
 export const zEffect = z.enum(['read', 'write']);
 
 export const zErrorCode = z.enum([
+    'gateway_catalog_disabled',
+    'gateway_catalog_digest_missing',
+    'gateway_catalog_digest_invalid',
+    'gateway_catalog_mismatch',
+    'gateway_catalog_listing_failed',
+    'gateway_catalog_limit_exceeded',
+    'gateway_catalog_unsupported',
     'catalog_archived',
     'catalog_version_conflict',
     'invalid_request',

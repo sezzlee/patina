@@ -217,6 +217,7 @@ async fn sync_server(tx: &mut PgConnection, app: ApplicationId) -> Result<bool, 
             .await?;
         query(
             "UPDATE mcp_server_policy SET registration_generation = $2,
+                   user_catalog_rules = CASE WHEN user_catalog_rules IS NOT NULL THEN '{}'::jsonb END,
                    discovery_revision = discovery_revision + 1, discovery_state = 'pending'
                WHERE application_id = $1",
         )
@@ -308,7 +309,7 @@ pub(crate) async fn discovery_required(
     Ok(query_scalar(
         "SELECT EXISTS (SELECT FROM application a LEFT JOIN mcp_server_policy s ON s.application_id = a.id
            WHERE a.id = $1 AND a.tool_gateway_url IS NOT NULL
-             AND (s.application_id IS NULL OR (s.enabled
+             AND (s.application_id IS NULL OR (s.user_catalog_rules IS NULL AND s.enabled
                AND (s.registration_generation <> a.gateway_registration_generation OR s.discovery_state <> 'succeeded'))))",
     )
     .bind(app.0)
@@ -328,7 +329,7 @@ pub async fn pending_discovery(
         "SELECT s.registration_generation AS registration, s.discovery_revision AS revision,
                 a.tool_gateway_name AS name, a.tool_gateway_url AS url
          FROM mcp_server_policy s JOIN application a ON a.id = s.application_id
-         WHERE s.application_id = $1 AND s.enabled AND s.discovery_state <> 'succeeded'",
+         WHERE s.application_id = $1 AND s.user_catalog_rules IS NULL AND s.enabled AND s.discovery_state <> 'succeeded'",
     )
     .bind(app.0)
     .fetch_optional(&mut *tx)
@@ -351,7 +352,7 @@ pub async fn record_discovery(
     let enabled: Option<bool> = query_scalar(
         "SELECT enable_new_tools FROM mcp_server_policy
          WHERE application_id = $1 AND registration_generation = $2 AND discovery_revision = $3
-           AND enabled AND discovery_state IN ('pending', 'failed')",
+           AND user_catalog_rules IS NULL AND enabled AND discovery_state IN ('pending', 'failed')",
     )
     .bind(app.0)
     .bind(registration)

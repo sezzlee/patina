@@ -26,6 +26,7 @@ pub mod external_writes;
 pub mod oauth;
 pub mod revocation;
 pub mod tool_permissions;
+pub mod user_catalog;
 pub mod writes;
 
 macro_rules! grant_query { ($suffix:literal)=>{concat!("

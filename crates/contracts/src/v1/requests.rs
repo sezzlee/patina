@@ -1042,9 +1042,34 @@ pub struct FencedGrant {
     product_fence: PositiveInt,
     #[cfg_attr(feature = "openapi", schema(value_type = i32, minimum = 1))]
     grant_generation: PositiveInt,
+    /// Lowercase SHA-256 of the gateway-catalog-v1 projection. Required for per-user
+    /// registrations, omitted for static gateways. Workflows reject this mode.
+    #[serde(default, deserialize_with = "catalog_digest")]
+    #[cfg_attr(
+        feature = "openapi",
+        schema(nullable = false, pattern = "^[a-f0-9]{64}$")
+    )]
+    catalog_digest: Option<String>,
+}
+
+fn catalog_digest<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let digest = String::deserialize(d)?;
+    if digest.len() != 64
+        || !digest
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err(D::Error::custom("invalid catalog digest"));
+    }
+    Ok(Some(digest))
 }
 
 impl FencedGrant {
+    #[must_use]
+    pub fn catalog_digest(&self) -> Option<&str> {
+        self.catalog_digest.as_deref()
+    }
+
     #[must_use]
     pub fn token(&self) -> &str {
         &self.token
@@ -1344,6 +1369,13 @@ impl SubmitRunRequest {
                 },
             ),
         ]);
+        if let Some(digest) = self
+            .tool_gateway
+            .as_ref()
+            .and_then(|g| g.catalog_digest.as_ref())
+        {
+            object.insert("catalogDigest".into(), Value::String(digest.clone()));
+        }
         // Preserve limit-aware-v1 receipts for submissions without an instruction override.
         object.insert("instructions".into(), Value::Null);
         object.insert("input".into(), serde_json::to_value(&self.input)?);

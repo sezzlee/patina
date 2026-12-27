@@ -91,6 +91,8 @@ pub enum AcceptRunOutcome {
     SessionBusy(RunId),
     GatewayUnavailable,
     GatewayDiscoveryRequired,
+    CatalogRequired(Box<crate::gateway::user_catalog::Pending>),
+    CatalogRefused(patina_tools::mcp::user_catalog::Refusal),
     McpServerRefused(SelectionRefusal),
     SkillRefused(crate::skills::PinRefusal),
     PolicyRefused(PolicyRefusal),
@@ -167,6 +169,7 @@ impl AdmissionState {
 #[derive(Clone, Copy, Default)]
 pub struct RequestedTools<'a> {
     pub gateway: Option<&'a patina_contracts::v1::FencedGrant>,
+    pub listed: Option<&'a crate::gateway::user_catalog::Listed<'a>>,
     pub mcp_servers: &'a [patina_contracts::v1::McpServerSelection],
     pub skills: Option<&'a [String]>,
 }
@@ -286,6 +289,11 @@ async fn check_and_accept_run(
         }
         let prepared = crate::gateway::prepare_grant(tx, admission.application_id, grant).await?;
         let Some(grant) = prepared else {
+            if grant.catalog_digest().is_some() {
+                return Ok(AcceptRunOutcome::CatalogRefused(
+                    patina_tools::mcp::user_catalog::Refusal::Disabled,
+                ));
+            }
             return Ok(AcceptRunOutcome::GatewayUnavailable);
         };
         Some(grant)
@@ -338,7 +346,7 @@ async fn check_and_accept_run(
         admission,
         &state,
         gateway.as_ref(),
-        requested.mcp_servers,
+        requested,
         member.as_ref(),
     ))
     .await?
@@ -347,6 +355,9 @@ async fn check_and_accept_run(
         Err(outcome) => return Ok(outcome),
     };
     let run_id = insert_run(tx, admission, gateway.as_ref(), None, id, None).await?;
+    if let Some(listed) = requested.listed {
+        listed.pin(tx, run_id).await?;
+    }
     if let Some(member) = member {
         crate::teams::attach(tx, scope, admission, run_id, &member).await?;
     }
@@ -371,7 +382,7 @@ async fn fund_run(
     admission: &RunAdmission<'_>,
     state: &AdmissionState,
     gateway: Option<&crate::gateway::PreparedGrant>,
-    external: &[patina_contracts::v1::McpServerSelection],
+    requested: RequestedTools<'_>,
     member: Option<&crate::teams::Membership>,
 ) -> Result<Result<Uuid, AcceptRunOutcome>, StoreError> {
     use crate::ledger::{Limits, Outcome, RootAdmission, authority as binding};
@@ -424,10 +435,16 @@ async fn fund_run(
     if !profile.valid() || !request.valid() {
         return Ok(Err(unavailable()));
     }
-    let mut a = match binding::resolve_root(tx, scope, admission, gateway, external).await {
+    let mut a = match binding::resolve_root(tx, scope, admission, gateway, requested).await {
         Ok(binding::RootAuthority::Resolved(a)) => *a,
         Ok(binding::RootAuthority::Exceeded) => {
             return Ok(Err(AcceptRunOutcome::AuthorityExceeded));
+        }
+        Ok(binding::RootAuthority::CatalogRequired(pending)) => {
+            return Ok(Err(AcceptRunOutcome::CatalogRequired(pending)));
+        }
+        Ok(binding::RootAuthority::CatalogRefused(reason)) => {
+            return Ok(Err(AcceptRunOutcome::CatalogRefused(reason)));
         }
         Ok(binding::RootAuthority::GatewayDiscoveryRequired) => {
             return Ok(Err(AcceptRunOutcome::GatewayDiscoveryRequired));

@@ -6,6 +6,7 @@ export * from './generated/v1/types.gen.js';
 export * from './generated/v1/zod.gen.js';
 export { isTerminalRunEvent, isTerminalRunStatus } from './terminal.js';
 export * from './builtin-tools.js';
+export * from './gateway-catalog.js';
 export {
   canonicalizeSubmissionDigest,
   serializeSubmissionDigest,

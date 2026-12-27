@@ -7,6 +7,7 @@ pub mod oauth;
 pub mod probe;
 mod signing;
 mod tasks;
+pub mod user_catalog;
 pub use signing::CallSigner;
 
 use std::collections::{HashMap, HashSet};

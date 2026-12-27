@@ -1,0 +1,125 @@
+[
+  {
+    "tools": [],
+    "canonical": "{\"format\":\"gateway-catalog-v1\",\"tools\":[]}",
+    "digest": "da23bd47c0d14802ad66f6fe88e63dd5f37e34c7e448f8cf0f3c6ae543bb6ba7"
+  },
+  {
+    "tools": [
+      {
+        "name": "",
+        "sourceId": "α",
+        "connectionId": "c",
+        "authorizationRevision": "1",
+        "inputSchema": {
+          "type": "object"
+        }
+      }
+    ],
+    "canonical": "{\"format\":\"gateway-catalog-v1\",\"tools\":[{\"authorizationRevision\":\"1\",\"connectionId\":\"c\",\"description\":\"\",\"effect\":\"write\",\"inputSchema\":{\"type\":\"object\"},\"name\":\"\",\"sourceId\":\"α\"}]}",
+    "digest": "5bb6e3a57193cd2ebbc5fb78999f5075536332616274719ae4ea8c99c670ad8d"
+  },
+  {
+    "tools": [
+      {
+        "name": "",
+        "sourceId": "α",
+        "connectionId": "c",
+        "authorizationRevision": "1",
+        "inputSchema": {
+          "type": "object"
+        },
+        "description": "",
+        "effect": "write"
+      }
+    ],
+    "canonical": "{\"format\":\"gateway-catalog-v1\",\"tools\":[{\"authorizationRevision\":\"1\",\"connectionId\":\"c\",\"description\":\"\",\"effect\":\"write\",\"inputSchema\":{\"type\":\"object\"},\"name\":\"\",\"sourceId\":\"α\"}]}",
+    "digest": "5bb6e3a57193cd2ebbc5fb78999f5075536332616274719ae4ea8c99c670ad8d"
+  },
+  {
+    "tools": [
+      {
+        "name": "",
+        "sourceId": "α",
+        "connectionId": "c",
+        "authorizationRevision": "1",
+        "inputSchema": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "𐀀",
+        "sourceId": "α",
+        "connectionId": "c",
+        "authorizationRevision": "1",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "2": {},
+            "10": {},
+            "": {},
+            "𐀀": {},
+            "a": {
+              "enum": [
+                -0.0,
+                1.0e0,
+                1e-7,
+                0.000001,
+                1e+21,
+                0.12345678901234568
+              ]
+            }
+          }
+        },
+        "effect": "read",
+        "description": "Café é\n\"🧭\"",
+        "outputSchema": {}
+      }
+    ],
+    "canonical": "{\"format\":\"gateway-catalog-v1\",\"tools\":[{\"authorizationRevision\":\"1\",\"connectionId\":\"c\",\"description\":\"Café é\\n\\\"🧭\\\"\",\"effect\":\"read\",\"inputSchema\":{\"properties\":{\"2\":{},\"10\":{},\"a\":{\"enum\":[0,1,1e-7,0.000001,1e+21,0.12345678901234568]},\"𐀀\":{},\"\":{}},\"type\":\"object\"},\"name\":\"𐀀\",\"outputSchema\":{},\"sourceId\":\"α\"},{\"authorizationRevision\":\"1\",\"connectionId\":\"c\",\"description\":\"\",\"effect\":\"write\",\"inputSchema\":{\"type\":\"object\"},\"name\":\"\",\"sourceId\":\"α\"}]}",
+    "digest": "32240c57986a7d196aa58eba8d4eb7c9b3b0df0116187d099f1423e8da687532"
+  },
+  {
+    "tools": [
+      {
+        "name": "𐀀",
+        "sourceId": "α",
+        "connectionId": "c",
+        "authorizationRevision": "1",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "2": {},
+            "10": {},
+            "": {},
+            "𐀀": {},
+            "a": {
+              "enum": [
+                0,
+                1,
+                1e-7,
+                0.000001,
+                1e+21,
+                0.12345678901234568
+              ]
+            }
+          }
+        },
+        "effect": "read",
+        "description": "Café é\n\"🧭\"",
+        "outputSchema": {}
+      },
+      {
+        "name": "",
+        "sourceId": "α",
+        "connectionId": "c",
+        "authorizationRevision": "1",
+        "inputSchema": {
+          "type": "object"
+        }
+      }
+    ],
+    "canonical": "{\"format\":\"gateway-catalog-v1\",\"tools\":[{\"authorizationRevision\":\"1\",\"connectionId\":\"c\",\"description\":\"Café é\\n\\\"🧭\\\"\",\"effect\":\"read\",\"inputSchema\":{\"properties\":{\"2\":{},\"10\":{},\"a\":{\"enum\":[0,1,1e-7,0.000001,1e+21,0.12345678901234568]},\"𐀀\":{},\"\":{}},\"type\":\"object\"},\"name\":\"𐀀\",\"outputSchema\":{},\"sourceId\":\"α\"},{\"authorizationRevision\":\"1\",\"connectionId\":\"c\",\"description\":\"\",\"effect\":\"write\",\"inputSchema\":{\"type\":\"object\"},\"name\":\"\",\"sourceId\":\"α\"}]}",
+    "digest": "32240c57986a7d196aa58eba8d4eb7c9b3b0df0116187d099f1423e8da687532"
+  }
+]

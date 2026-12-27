@@ -26,6 +26,7 @@ struct Script {
     description: String,
     down: bool,
     listed: usize,
+    catalog: Option<Value>,
 }
 
 struct Gateway {
@@ -66,9 +67,24 @@ async fn reply(
         Some("notifications/initialized") => return StatusCode::ACCEPTED.into_response(),
         Some("tools/list") => {
             script.listed += 1;
-            json!({"tools":[{"name":"Read-Record","description":script.description,
+            if let Some(mut page) = script.catalog.clone() {
+                let meta = &message["params"]["_meta"]["patina/gateway"];
+                if meta["scope"]["actorId"] != super::ACTOR
+                    || meta["scope"]["tenantId"] != super::TENANT
+                    || meta["scope"].get("digest").is_some()
+                {
+                    return StatusCode::FORBIDDEN.into_response();
+                }
+                if meta["confirmOnly"] == true {
+                    page["tools"] = json!([]);
+                    page["_meta"]["patina/gateway"]["confirmed"] = json!(true);
+                }
+                page
+            } else {
+                json!({"tools":[{"name":"Read-Record","description":script.description,
                 "inputSchema":{"type":"object","additionalProperties":false},
                 "annotations":{"readOnlyHint":true}}]})
+            }
         }
         _ => return StatusCode::BAD_REQUEST.into_response(),
     };
@@ -147,6 +163,13 @@ async fn first_run_after_registration_may_use_the_discovered_tools() -> TestResu
     let f = Fixture::new().await?;
     let _gateway = registered_gateway(&f).await?;
     let accepted = submit_run(&f, "first").await?;
+    let definition:Value=query_scalar("SELECT definition FROM mcp_tool_policy WHERE application_id=$1 AND original_name='Read-Record'")
+        .bind(f.app).fetch_one(&f.pool).await?;
+    assert_eq!(
+        definition,
+        json!({"description":"Read a record","inputSchema":{"type":"object","additionalProperties":false},
+        "outputSchema":null,"readOnly":true})
+    );
     assert_eq!(accepted.status, StatusCode::ACCEPTED, "{}", accepted.json);
     assert_eq!(
         authorized_tools(&f, Uuid::parse_str(accepted.id("runId"))?).await?,
@@ -276,5 +299,236 @@ async fn first_workflow_after_registration_gives_its_agent_the_discovered_tools(
         authorized_tools(&f, step).await?,
         [("Read-Record".into(), "Read a record".into())]
     );
+    Ok(())
+}
+
+async fn rotate_catalog(f: &Fixture) -> TestResult {
+    let mut tx = f.pool.begin().await?;
+    let generation: i64 = query_scalar(
+        "UPDATE application SET gateway_registration_generation=gateway_registration_generation+1
+        WHERE id=$1 RETURNING gateway_registration_generation",
+    )
+    .bind(f.app)
+    .fetch_one(&mut *tx)
+    .await?;
+    query("UPDATE mcp_server_policy SET registration_generation=$2,user_catalog_rules=$3 WHERE application_id=$1")
+        .bind(f.app).bind(generation).bind(json!({"read":[{"prefix":"records."}]})).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn user_catalog_stage_one_refuses_before_listing_and_never_falls_back_to_static() -> TestResult
+{
+    let f = Fixture::new().await?;
+    let gateway = registered_gateway(&f).await?;
+    let session = f.new_session().await?;
+    let mut body = json!({"input":{"kind":"text","text":"read"},"toolGateway":grant()});
+    body["toolGateway"]["catalogDigest"] = json!("a".repeat(64));
+    let disabled = |reply: Reply| {
+        reply.assert_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "gateway_catalog_disabled",
+            "Per-user gateway catalogs are disabled.",
+        );
+    };
+    disabled(f.submit(session.id("id"), "key", "", body.clone()).await?);
+    rotate_catalog(&f).await?;
+    disabled(f.submit(session.id("id"), "key", "", body.clone()).await?);
+    for invalid in [json!("A".repeat(64)), json!("a"), json!(null), json!(4)] {
+        body["toolGateway"]["catalogDigest"] = invalid;
+        f.submit(session.id("id"), "key", "", body.clone())
+            .await?
+            .assert_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "gateway_catalog_digest_invalid",
+                "toolGateway.catalogDigest must be 64 lowercase hexadecimal digits.",
+            );
+    }
+    body["toolGateway"] = grant();
+    f.submit(session.id("id"), "key", "", body)
+        .await?
+        .assert_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "gateway_catalog_digest_missing",
+            "This gateway requires toolGateway.catalogDigest.",
+        );
+    submit_workflow(&f,json!({"kind":"tool","id":"lookup","target":{"source":"gateway","name":"Read-Record"},
+            "arguments":{"kind":"input","path":[]},"outputSchema":{},"timeoutMs":5000,"maxOutputBytes":1024})).await?
+        .assert_error(StatusCode::UNPROCESSABLE_ENTITY,"gateway_catalog_unsupported","Workflows do not support per-user gateway catalogs.");
+    assert!(
+        patina_store::gateway::catalog::pending_discovery(&f.pool, ApplicationId(f.app))
+            .await?
+            .is_none()
+    );
+    assert_eq!(gateway.script.lock().unwrap().listed, 0);
+    Ok(())
+}
+
+fn offer() -> TestResult<(String, Value)> {
+    use patina_contracts::v1::{GatewayCatalogTool, gateway_catalog_digest};
+    let mut tools = Vec::<GatewayCatalogTool>::new();
+    let mut wire = Vec::new();
+    for name in ["records.get", "records.set", "other.get"] {
+        let mut identity = json!({"sourceId":"s","connectionId":"c","authorizationRevision":"1"});
+        if name != "records.set" {
+            identity["effect"] = json!("read");
+        }
+        let mut item =
+            json!({"name":name,"description":"private fixture","inputSchema":{"type":"object"}});
+        for (key, value) in identity.as_object().ok_or("expected identity fields")? {
+            item[key] = value.clone();
+        }
+        tools.push(serde_json::from_value(item)?);
+        wire.push(
+            json!({"name":name,"description":"private fixture","inputSchema":{"type":"object"},
+            "_meta":{"patina/gateway":identity},"annotations":{"readOnlyHint":true}}),
+        );
+    }
+    let digest = gateway_catalog_digest(&tools)?;
+    let page = json!({"_meta":{"patina/gateway":{"catalogDigest":digest}},"tools":wire});
+    Ok((digest, page))
+}
+
+#[tokio::test]
+async fn user_catalog_rechecks_registration_pins_exact_rights_and_replays_without_discovery()
+-> TestResult {
+    use patina_contracts::{ProfileId, SessionId, v1::SubmitRunRequest};
+    use patina_store::runs::{
+        AcceptRunOutcome, RequestedTools, RunAdmission, accept_run_with_tools,
+    };
+    use patina_tools::mcp::user_catalog::{CatalogCache, Refusal};
+    let f = Fixture::new().await?;
+    let gateway = registered_gateway(&f).await?;
+    rotate_catalog(&f).await?;
+    let session = f.new_session().await?;
+    let (digest, page) = offer()?;
+    let mut body = json!({"input":{"kind":"text","text":"read"},"toolGateway":grant()});
+    body["toolGateway"]["catalogDigest"] = json!(digest);
+    let request: SubmitRunRequest = serde_json::from_value(body.clone())?;
+    let receipt = request.digest(&ProfileId(f.profile.clone()), 1)?;
+    let grant = request.tool_gateway.as_ref().ok_or("missing grant")?;
+    let admission = RunAdmission {
+        application_id: ApplicationId(f.app),
+        session_id: SessionId(Uuid::parse_str(session.id("id"))?),
+        idempotency_key: "key",
+        request_digest: &receipt,
+        include_receipt: true,
+        input: &body["input"],
+        instructions: None,
+        output_schema: None,
+        deadline_ms: None,
+        max_output_tokens: 128,
+        model: None,
+        weight: 1,
+        unsupported_limit: None,
+        options: patina_store::runs::RunOptions::default(),
+    };
+    let accept = |listed| {
+        accept_run_with_tools(
+            &f.pool,
+            &admission,
+            RequestedTools {
+                gateway: Some(grant),
+                listed,
+                ..Default::default()
+            },
+        )
+    };
+    let cache = CatalogCache::default();
+    let list = || async {
+        let AcceptRunOutcome::CatalogRequired(pending) = accept(None).await.unwrap() else {
+            panic!("expected catalog discovery")
+        };
+        pending.list(&cache, grant).await
+    };
+    let mut changed = page.clone();
+    changed["tools"][0]["description"] = json!("changed");
+    gateway.script.lock().unwrap().catalog = Some(changed);
+    assert!(matches!(list().await, Err(Refusal::Mismatch)));
+    gateway.script.lock().unwrap().catalog = Some(page.clone());
+    let before_policy = list().await?;
+    query("UPDATE mcp_server_policy SET user_catalog_rules='{}' WHERE application_id=$1")
+        .bind(f.app)
+        .execute(&f.pool)
+        .await?;
+    assert!(matches!(
+        accept(Some(&before_policy)).await?,
+        AcceptRunOutcome::CatalogRefused(Refusal::Mismatch)
+    ));
+    let _ = list().await?;
+    rotate_catalog(&f).await?;
+    let stale = list().await?;
+    rotate_catalog(&f).await?;
+    assert!(matches!(
+        accept(Some(&stale)).await?,
+        AcceptRunOutcome::CatalogRefused(Refusal::Mismatch)
+    ));
+    let count: i64 = query_scalar("SELECT count(*) FROM run WHERE application_id=$1")
+        .bind(f.app)
+        .fetch_one(&f.pool)
+        .await?;
+    assert_eq!(count, 0);
+    let _ = list().await?;
+    let mut replaced = page.clone();
+    replaced["_meta"]["patina/gateway"]["catalogDigest"] = json!("0".repeat(64));
+    gateway.script.lock().unwrap().catalog = Some(replaced);
+    assert!(matches!(list().await, Err(Refusal::Mismatch)));
+    gateway.script.lock().unwrap().catalog = Some(page);
+    let listed = list().await?;
+    let AcceptRunOutcome::Accepted(accepted) = accept(Some(&listed)).await? else {
+        return Err("catalog admission failed".into());
+    };
+    let run = accepted.run.id;
+    check_user_pin(&f, run).await?;
+    gateway.script.lock().unwrap().down = true;
+    let replay = f.submit(session.id("id"), "key", "", body.clone()).await?;
+    assert_eq!(replay.id("runId"), run.0.to_string());
+    body["toolGateway"]["catalogDigest"] = json!("f".repeat(64));
+    assert_eq!(
+        f.submit(session.id("id"), "key", "", body).await?.status,
+        StatusCode::CONFLICT
+    );
+    Ok(())
+}
+
+async fn check_user_pin(f: &Fixture, run: patina_contracts::RunId) -> TestResult {
+    use patina_store::{gateway::user_catalog::pinned, sessions::ActorScope};
+    let scope = ActorScope {
+        application_id: ApplicationId(f.app),
+        tenant_id: super::TENANT,
+        actor_id: super::ACTOR,
+    };
+    let encoded = pinned(&f.pool, scope, run).await?.ok_or("missing pin")?;
+    assert!(encoded.contains("private fixture"));
+    for foreign in [
+        ActorScope {
+            tenant_id: "other",
+            ..scope
+        },
+        ActorScope {
+            actor_id: "other",
+            ..scope
+        },
+        ActorScope {
+            application_id: ApplicationId(Uuid::now_v7()),
+            ..scope
+        },
+    ] {
+        assert!(pinned(&f.pool, foreign, run).await?.is_none());
+    }
+    let rights: Vec<(String, bool)> = query_as(
+        "SELECT g->>'tool',(g->>'write')::boolean FROM execution_authority a
+        JOIN run_user_gateway_catalog c ON (c.application_id,c.run_id)=(a.application_id,a.node_id),
+        jsonb_path_query(a.effective,'$.permissions.rights[*].gateway') g
+        WHERE a.application_id=$1 AND a.node_id=$2 AND c.tenant_id=$3 AND c.actor_id=$4",
+    )
+    .bind(f.app)
+    .bind(run.0)
+    .bind(super::TENANT)
+    .bind(super::ACTOR)
+    .fetch_all(&f.pool)
+    .await?;
+    assert_eq!(rights, [("records.get".to_owned(), false)]);
     Ok(())
 }
