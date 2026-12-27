@@ -3,7 +3,7 @@ use Dimension::ModelTurns;
 use patina_contracts::admin::ModelCallUsage;
 use patina_store::{
     costs::{Completion, Purpose, WebSearchUsage},
-    execution::RunFence,
+    execution::{RunFence, recover_expired_runs},
     ledger::{Transition, provider::*, transition},
 };
 
@@ -128,7 +128,7 @@ async fn authorization_survives_reclaim_and_only_one_fence_can_dispatch() -> Tes
         patina_store::run_steps::AppendStep::Committed
     ));
     patina_store::execution::release_for_recovery(&f.pool, run).await?;
-    patina_store::execution::recover_expired_runs(&f.pool, Some(f.id)).await?;
+    recover_expired_runs(&f.pool, Some(f.id)).await?;
     let next = crate::run_messages::claim(&f).await?;
     assert_eq!(next.run_id, run.run_id);
     assert_eq!(next.fence, run.fence + 2);
@@ -202,6 +202,42 @@ async fn abandoned_send_is_estimated_once_and_blocks_close_until_corrected() -> 
         Outcome::Replayed(Settlement { estimated: false })
     );
     conserved(&f, root).await
+}
+
+#[tokio::test]
+async fn unreadable_root_does_not_keep_later_roots_open() -> TestResult {
+    let (f, first) = running().await?;
+    let session = f.session("tenant").await?;
+    let input = serde_json::json!({"kind":"text", "text":"process"});
+    let admission = f.admission(session, "later", &[9; 32], &input);
+    patina_store::runs::accept_run(&f.pool, &admission).await?;
+    let later = crate::run_messages::claim(&f).await?;
+    assert!(first.run_id.0 < later.run_id.0);
+    for run in [first, later] {
+        finish_slot(&f, run).await?;
+    }
+    query("INSERT INTO execution_allocation(application_id,root_id,node_id,dimension,mode,ceiling,granted,free)
+           VALUES ($1,$2,$2,'credit','finite',5,5,5)")
+        .bind(f.id.0).bind(first.run_id.0).execute(&f.pool).await?;
+    let states = || {
+        query_scalar::<_, String>(
+            "SELECT state FROM execution_root WHERE application_id=$1 ORDER BY id",
+        )
+        .bind(f.id.0)
+        .fetch_all(&f.pool)
+    };
+
+    recover_expired_runs(&f.pool, Some(f.id)).await?;
+    assert_eq!(states().await?, ["open", "closed"]);
+
+    sqlx::raw_sql(include_str!(
+        "../../migrations/0192_drop_open_credit_allocations.sql"
+    ))
+    .execute(&f.pool)
+    .await?;
+    recover_expired_runs(&f.pool, Some(f.id)).await?;
+    assert_eq!(states().await?, ["closed", "closed"]);
+    Ok(())
 }
 
 #[tokio::test]
