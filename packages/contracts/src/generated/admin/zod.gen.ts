@@ -779,6 +779,12 @@ export const zModelCallUsage = z.object({
     reasoningTokens: z.int().gte(0).nullable()
 });
 
+export const zModelContextSource = z.enum([
+    'provider',
+    'catalog',
+    'estimate'
+]);
+
 export const zModelCostStatus = z.enum([
     'priced',
     'subscription',
@@ -819,6 +825,22 @@ export const zModelQuota = z.object({
     remainingPercent: z.number(),
     resetsAt: z.iso.datetime({ offset: true }).nullable()
 });
+
+export const zModelThinkingMode = z.enum([
+    'disabled',
+    'budget',
+    'adaptive',
+    'always_on_adaptive',
+    'level',
+    'variant'
+]);
+
+export const zModelWarning = z.enum([
+    'context_unknown',
+    'thinking_unknown',
+    'model_not_listed',
+    'price_missing'
+]);
 
 export const zMonthlySpend = z.object({
     monthlyBudgetUsd: z.number(),
@@ -1437,13 +1459,18 @@ export const zReasoningEffort = z.enum([
 
 export const zAdminModel = z.object({
     catalogMatch: zCatalogMatch,
+    contextSource: zModelContextSource.optional(),
     contextWindow: z.int().gte(0).optional(),
     displayName: z.string().optional(),
     id: z.string(),
     imageInput: z.boolean().optional(),
+    inputTokenLimit: z.int().gte(0).optional(),
     maxOutputTokens: z.int().gte(0).optional(),
     pricing: zAdminModelPricing.optional(),
-    reasoningEfforts: z.array(zReasoningEffort).optional()
+    reasoningEfforts: z.array(zReasoningEffort).optional(),
+    thinkingMode: zModelThinkingMode.optional(),
+    thinkingSupported: z.boolean().optional(),
+    warnings: z.array(zModelWarning).optional()
 });
 
 export const zAdminProfile = z.object({
@@ -1468,11 +1495,23 @@ export const zAdminProfile = z.object({
 });
 
 export const zListAdminModelsResponse = z.object({
-    models: z.array(zAdminModel)
+    models: z.array(zAdminModel),
+    modelsRefreshedAt: z.iso.datetime({ offset: true }).optional(),
+    resolvedModel: zAdminModel.optional()
 });
 
 export const zListAdminProfilesResponse = z.object({
     profiles: z.array(zAdminProfile)
+});
+
+export const zModelCapabilities = z.object({
+    contextWindow: z.int().gte(0).optional(),
+    inputTokenLimit: z.int().gte(0).optional(),
+    maxContextWindow: z.int().gte(0).optional(),
+    maxOutputTokens: z.int().gte(0).optional(),
+    reasoningEfforts: z.array(zReasoningEffort).optional(),
+    thinkingMode: zModelThinkingMode.optional(),
+    thinkingSupported: z.boolean().optional()
 });
 
 export const zReplaceProviderKeySecretRequest = z.strictObject({});
@@ -2067,6 +2106,7 @@ export const zSubscriptionLogin = z.object({
 });
 
 export const zSubscriptionModel = z.object({
+    capabilities: zModelCapabilities.optional(),
     displayName: z.string().nullable(),
     efforts: z.array(z.string()),
     id: z.string(),
@@ -3777,7 +3817,8 @@ export const zGetLiveBoardResponse = zLiveBoard;
 export const zStreamLiveBoardResponse = z.string();
 
 export const zListAdminModelsQuery = z.strictObject({
-    credentialRef: z.string()
+    credentialRef: z.string(),
+    modelId: z.string().optional()
 });
 
 /**

@@ -128,7 +128,7 @@ async fn model_list_reads_the_anthropic_catalog_with_the_subscription_credential
             &json!({
                 "data": [
                     {"type": "model", "id": "claude-opus-4-5", "display_name": "Claude Opus 4.5",
-                     "created_at": "2025-11-24T00:00:00Z",
+                     "created_at": "2025-11-24T00:00:00Z", "max_input_tokens":1_000_000, "max_tokens":128_000,
                      "capabilities": {
                          "effort": {"supported": true, "low": {"supported": true},
                                     "medium": {"supported": true}, "high": {"supported": true},
@@ -162,6 +162,14 @@ async fn model_list_reads_the_anthropic_catalog_with_the_subscription_credential
             ClaudeModel {
                 id: "claude-opus-4-5".into(),
                 display_name: Some("Claude Opus 4.5".into()),
+                capabilities: Some(
+                    serde_json::from_value(json!({
+                        "contextWindow":1_000_000, "maxOutputTokens":128_000,
+                    "thinkingSupported":true, "thinkingMode":"adaptive",
+                        "reasoningEfforts":["none","low","medium","high","xhigh"]
+                    }))
+                    .unwrap()
+                ),
                 efforts: ["none", "low", "medium", "high", "xhigh"]
                     .map(Into::into)
                     .into(),
@@ -170,11 +178,13 @@ async fn model_list_reads_the_anthropic_catalog_with_the_subscription_credential
                 id: "claude-sonnet-4-5".into(),
                 display_name: Some("Sonnet".into()),
                 efforts: Vec::new(),
+                capabilities: None,
             },
             ClaudeModel {
                 id: "claude-haiku-4-5".into(),
                 display_name: None,
                 efforts: Vec::new(),
+                capabilities: None,
             },
         ]
     );

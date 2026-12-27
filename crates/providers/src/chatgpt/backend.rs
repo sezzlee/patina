@@ -1,19 +1,23 @@
 use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, Utc};
+use patina_contracts::{
+    admin::{ModelCapabilities, ModelThinkingMode},
+    v1::ReasoningEffort,
+};
 use reqwest::{
     Client, Method, RequestBuilder, Response,
     header::{ACCEPT, AUTHORIZATION, HeaderValue, USER_AGENT},
 };
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize};
 
 use super::{ChatGptAccess, ChatGptError, base_url, http_client};
+use crate::key_check::{read_metadata, token_limit, valid_id};
 use crate::rate_limits::{SubscriptionRateLimitWindow, SubscriptionRateLimits, iso_timestamp};
 
 pub const DEFAULT_BACKEND_URL: &str = "https://chatgpt.com/backend-api/codex";
 const CODEX_VERSION: &str = "0.169.0";
 const ORIGINATOR: &str = "codex_cli_rs";
-const MAX_MODELS: usize = 100;
 const METADATA_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Clone)]
@@ -47,31 +51,28 @@ impl ChatGptBackend {
         let request = self
             .request(Method::GET, &url, access)?
             .header("version", CODEX_VERSION);
-        let ModelsResponse { mut models } = metadata_json(request).await?;
+        let response = metadata_response(request).await?;
+        if response.status() != reqwest::StatusCode::OK {
+            return Err(ChatGptError::InvalidMetadata);
+        }
+        let ModelsResponse { mut models } = read_metadata(response)
+            .await
+            .ok_or(ChatGptError::InvalidMetadata)?;
         models.sort_by_key(|model| model.priority.unwrap_or(i32::MAX));
-        Ok(models
+        models
             .into_iter()
             .filter(|model| model.visibility.as_deref() == Some("list"))
-            .filter_map(|model| {
-                let id = model.slug.filter(|id| !id.trim().is_empty())?;
-                Some(ProviderModel {
-                    id,
-                    display_name: model.display_name,
-                    efforts: model
-                        .supported_reasoning_levels
-                        .unwrap_or_default()
-                        .into_iter()
-                        .filter_map(|level| level.effort)
-                        .collect(),
-                })
-            })
-            .take(MAX_MODELS)
-            .collect())
+            .map(ModelInfo::normalize)
+            .collect()
     }
 
     pub async fn read_usage(&self, access: &ChatGptAccess) -> Result<ChatGptUsage, ChatGptError> {
         let request = self.request(Method::GET, &self.usage_url, access)?;
-        let usage: UsageResponse = metadata_json(request).await?;
+        let usage: UsageResponse = metadata_response(request)
+            .await?
+            .json()
+            .await
+            .map_err(|_| ChatGptError::InvalidMetadata)?;
         Ok(ChatGptUsage {
             plan_type: usage.plan_type.filter(|plan| !plan.trim().is_empty()),
             rate_limits: usage.rate_limit.and_then(|limit| {
@@ -142,7 +143,7 @@ impl ChatGptBackend {
     }
 }
 
-async fn metadata_json<T: DeserializeOwned>(request: RequestBuilder) -> Result<T, ChatGptError> {
+async fn metadata_response(request: RequestBuilder) -> Result<Response, ChatGptError> {
     let response: Response = request
         .header(ACCEPT, "application/json")
         .timeout(METADATA_TIMEOUT)
@@ -152,10 +153,7 @@ async fn metadata_json<T: DeserializeOwned>(request: RequestBuilder) -> Result<T
     if !response.status().is_success() {
         return Err(ChatGptError::BackendStatus(response.status()));
     }
-    response
-        .json()
-        .await
-        .map_err(|_| ChatGptError::InvalidMetadata)
+    Ok(response)
 }
 
 #[derive(Debug, Serialize)]
@@ -164,6 +162,8 @@ pub struct ProviderModel {
     pub id: String,
     pub display_name: Option<String>,
     pub efforts: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<ModelCapabilities>,
 }
 
 #[derive(Debug)]
@@ -179,16 +179,57 @@ struct ModelsResponse {
 
 #[derive(Deserialize)]
 struct ModelInfo {
-    slug: Option<String>,
+    slug: String,
+    #[serde(default)]
+    context_window: serde_json::Value,
+    #[serde(default)]
+    max_context_window: serde_json::Value,
     display_name: Option<String>,
     visibility: Option<String>,
-    supported_reasoning_levels: Option<Vec<ReasoningLevel>>,
+    #[serde(default)]
+    supported_reasoning_levels: serde_json::Value,
     priority: Option<i32>,
 }
 
-#[derive(Deserialize)]
-struct ReasoningLevel {
-    effort: Option<String>,
+impl ModelInfo {
+    fn normalize(self) -> Result<ProviderModel, ChatGptError> {
+        if !valid_id(&self.slug) {
+            return Err(ChatGptError::InvalidMetadata);
+        }
+        let reasoning_efforts = self
+            .supported_reasoning_levels
+            .as_array()
+            .and_then(|levels| {
+                let recognized: Vec<ReasoningEffort> = levels
+                    .iter()
+                    .filter_map(|level| ReasoningEffort::deserialize(&level["effort"]).ok())
+                    .collect();
+                (levels.is_empty() || !recognized.is_empty()).then_some(recognized)
+            });
+        let thinking_supported = reasoning_efforts
+            .as_ref()
+            .map(|levels| levels.iter().any(|level| *level != ReasoningEffort::None));
+        let capabilities = ModelCapabilities {
+            context_window: token_limit(&self.context_window, 16_000_000),
+            max_context_window: token_limit(&self.max_context_window, 16_000_000),
+            thinking_supported,
+            thinking_mode: thinking_supported.map(|yes| {
+                if yes {
+                    ModelThinkingMode::Level
+                } else {
+                    ModelThinkingMode::Disabled
+                }
+            }),
+            reasoning_efforts,
+            ..ModelCapabilities::default()
+        };
+        Ok(ProviderModel {
+            id: self.slug,
+            display_name: self.display_name,
+            efforts: capabilities.effort_names(),
+            capabilities: capabilities.into_option(),
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -235,5 +276,30 @@ impl UsageWindow {
                 .and_then(|seconds| DateTime::from_timestamp(seconds, 0))
                 .map(iso_timestamp),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ModelInfo;
+    use serde_json::json;
+
+    #[test]
+    fn codex_limits_and_recognized_levels_survive_independent_bad_fields() {
+        let model: ModelInfo = serde_json::from_value(json!({
+            "slug":"future", "visibility":"list", "context_window":0,
+            "max_context_window":872_000, "supported_reasoning_levels":[
+                {"effort":"high"}, {"effort":"future"}, {"effort":1}
+            ]
+        }))
+        .unwrap();
+        let normalized = model.normalize().unwrap();
+        assert_eq!(normalized.efforts, ["high"]);
+        assert_eq!(
+            serde_json::to_value(normalized.capabilities).unwrap(),
+            json!({
+                "maxContextWindow":872_000,"thinkingSupported":true,"thinkingMode":"level","reasoningEfforts":["high"]
+            })
+        );
     }
 }

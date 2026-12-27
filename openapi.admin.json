@@ -12776,6 +12776,14 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "modelId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -19335,6 +19343,9 @@
           "catalogMatch": {
             "$ref": "#/components/schemas/CatalogMatch"
           },
+          "contextSource": {
+            "$ref": "#/components/schemas/ModelContextSource"
+          },
           "contextWindow": {
             "type": "integer",
             "minimum": 0
@@ -19348,6 +19359,10 @@
           "imageInput": {
             "type": "boolean"
           },
+          "inputTokenLimit": {
+            "type": "integer",
+            "minimum": 0
+          },
           "maxOutputTokens": {
             "type": "integer",
             "minimum": 0
@@ -19359,6 +19374,18 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/ReasoningEffort"
+            }
+          },
+          "thinkingMode": {
+            "$ref": "#/components/schemas/ModelThinkingMode"
+          },
+          "thinkingSupported": {
+            "type": "boolean"
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ModelWarning"
             }
           }
         }
@@ -22910,6 +22937,13 @@
             "items": {
               "$ref": "#/components/schemas/AdminModel"
             }
+          },
+          "modelsRefreshedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "resolvedModel": {
+            "$ref": "#/components/schemas/AdminModel"
           }
         }
       },
@@ -24082,6 +24116,43 @@
           }
         }
       },
+      "ModelCapabilities": {
+        "type": "object",
+        "properties": {
+          "contextWindow": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "inputTokenLimit": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "maxContextWindow": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "maxOutputTokens": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "reasoningEfforts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReasoningEffort"
+            }
+          },
+          "thinkingMode": {
+            "$ref": "#/components/schemas/ModelThinkingMode"
+          },
+          "thinkingSupported": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ModelContextSource": {
+        "type": "string",
+        "enum": ["provider", "catalog", "estimate"]
+      },
       "ModelCostStatus": {
         "type": "string",
         "enum": [
@@ -24188,6 +24259,17 @@
           }
         }
       },
+      "ModelThinkingMode": {
+        "type": "string",
+        "enum": [
+          "disabled",
+          "budget",
+          "adaptive",
+          "always_on_adaptive",
+          "level",
+          "variant"
+        ]
+      },
       "ModelTokenPrices": {
         "type": "object",
         "required": ["uncachedInput", "cacheRead", "cacheWrite", "output"],
@@ -24217,6 +24299,15 @@
           }
         },
         "additionalProperties": false
+      },
+      "ModelWarning": {
+        "type": "string",
+        "enum": [
+          "context_unknown",
+          "thinking_unknown",
+          "model_not_listed",
+          "price_missing"
+        ]
       },
       "MonthlySpend": {
         "type": "object",
@@ -27390,6 +27481,9 @@
         "type": "object",
         "required": ["id", "displayName", "efforts", "quota"],
         "properties": {
+          "capabilities": {
+            "$ref": "#/components/schemas/ModelCapabilities"
+          },
           "displayName": {
             "type": ["string", "null"]
           },

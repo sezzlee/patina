@@ -1,88 +1,63 @@
-use serde::Deserialize;
+use patina_contracts::{
+    admin::{ModelCapabilities, ModelThinkingMode},
+    v1::ReasoningEffort,
+};
+use serde_json::Value;
 
-/// The `capabilities` object of an Anthropic `GET /v1/models` entry, reduced to what decides which
-/// reasoning efforts a model takes.
-#[derive(Debug, Default, Deserialize)]
-pub(crate) struct ModelCapabilities {
-    effort: Option<EffortCapability>,
-    thinking: Option<ThinkingCapability>,
-}
+use crate::key_check::token_limit;
 
-#[derive(Debug, Default, Deserialize)]
-struct EffortCapability {
-    #[serde(default)]
-    supported: bool,
-    low: Option<Support>,
-    medium: Option<Support>,
-    high: Option<Support>,
-    max: Option<Support>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-struct ThinkingCapability {
-    #[serde(default)]
-    supported: bool,
-    types: Option<ThinkingTypes>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-struct ThinkingTypes {
-    disabled: Option<Support>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-struct Support {
-    #[serde(default)]
-    supported: bool,
-}
-
-fn supports(capability: Option<&Support>) -> bool {
-    capability.is_some_and(|support| support.supported)
-}
-
-impl ModelCapabilities {
-    /// One model with an unexpected `capabilities` shape must not fail the whole list, so a
-    /// shape that does not parse is the same as none.
-    pub(crate) fn efforts_of(capabilities: Option<serde_json::Value>) -> Vec<String> {
-        capabilities
-            .and_then(|value| serde_json::from_value::<Self>(value).ok())
-            .map(|capabilities| capabilities.efforts())
-            .unwrap_or_default()
+pub(crate) fn anthropic(model: &Value) -> ModelCapabilities {
+    use ModelThinkingMode::{Adaptive, AlwaysOnAdaptive, Budget, Disabled};
+    use ReasoningEffort::{High, Low, Medium, Xhigh};
+    let thinking = &model["capabilities"]["thinking"];
+    let types = &thinking["types"];
+    let disabled = types["disabled"]["supported"].as_bool();
+    let adaptive = types["adaptive"]["supported"].as_bool();
+    let enabled = types["enabled"]["supported"].as_bool();
+    let supported = thinking["supported"].as_bool();
+    let mode = match (supported, adaptive, disabled) {
+        (Some(false), _, _) => Some(Disabled),
+        (_, Some(true), Some(true)) => Some(Adaptive),
+        (_, Some(true), Some(false)) => Some(AlwaysOnAdaptive),
+        (_, Some(true), None) => None,
+        _ if enabled == Some(true) => Some(Budget),
+        _ => None,
+    };
+    let effort = &model["capabilities"]["effort"];
+    let mut levels = Vec::new();
+    if disabled == Some(true) {
+        levels.push(ReasoningEffort::None);
     }
-
-    /// Patina's effort names this model accepts, or an empty list when Anthropic says too little
-    /// to decide (the caller then falls back to the bundled catalog).
-    ///
-    /// Patina sends `xhigh` as Anthropic's `max` (`ThinkingEffort::Max`), so `xhigh` needs
-    /// `effort.max`; Anthropic's own `xhigh` level has no Patina name that reaches it. `minimal`
-    /// is sent as `low` and is not listed separately. `none` means thinking can be turned off.
-    /// Models with effort levels off are not listed: their thinking budgets are not described per
-    /// model.
-    pub(crate) fn efforts(&self) -> Vec<String> {
-        let Some(thinking) = &self.thinking else {
-            return Vec::new();
-        };
-        if !thinking.supported {
-            return vec!["none".to_owned()];
+    // Patina sends xhigh as Anthropic max, never as Anthropic xhigh.
+    let mut reported = false;
+    for (key, level) in [
+        ("low", Low),
+        ("medium", Medium),
+        ("high", High),
+        ("max", Xhigh),
+    ] {
+        if let Some(accepted) = effort[key]["supported"].as_bool() {
+            reported = true;
+            if accepted {
+                levels.push(level);
+            }
         }
-        let Some(effort) = self.effort.as_ref().filter(|effort| effort.supported) else {
-            return Vec::new();
-        };
-        let can_disable = thinking
-            .types
-            .as_ref()
-            .is_some_and(|types| supports(types.disabled.as_ref()));
-        [
-            ("none", can_disable),
-            ("low", supports(effort.low.as_ref())),
-            ("medium", supports(effort.medium.as_ref())),
-            ("high", supports(effort.high.as_ref())),
-            ("xhigh", supports(effort.max.as_ref())),
-        ]
-        .into_iter()
-        .filter(|&(_, accepted)| accepted)
-        .map(|(name, _)| name.to_owned())
-        .collect()
+    }
+    let reasoning_efforts = if supported == Some(false) {
+        Some(vec![ReasoningEffort::None])
+    } else {
+        // Without effort levels Patina's levels become thinking budgets, which the list does not
+        // describe, so they stay unknown instead of unsupported.
+        (reported && effort["supported"] != false).then_some(levels)
+    };
+    ModelCapabilities {
+        context_window: token_limit(&model["max_input_tokens"], 16_000_000),
+        max_output_tokens: token_limit(&model["max_tokens"], 2_000_000),
+        thinking_supported: supported
+            .or_else(|| (adaptive == Some(true) || enabled == Some(true)).then_some(true)),
+        thinking_mode: mode,
+        reasoning_efforts,
+        ..ModelCapabilities::default()
     }
 }
 
@@ -93,9 +68,7 @@ mod tests {
     use super::*;
 
     fn efforts(capabilities: &serde_json::Value) -> Vec<String> {
-        serde_json::from_value::<ModelCapabilities>(capabilities.clone())
-            .unwrap()
-            .efforts()
+        anthropic(&json!({"capabilities": capabilities})).effort_names()
     }
 
     #[test]
@@ -136,6 +109,10 @@ mod tests {
         });
 
         assert_eq!(efforts(&reported), ["low"]);
+        assert_eq!(
+            anthropic(&json!({"capabilities": reported})).thinking_mode,
+            Some(ModelThinkingMode::AlwaysOnAdaptive)
+        );
     }
 
     #[test]
@@ -149,13 +126,17 @@ mod tests {
     }
 
     #[test]
-    fn missing_or_budget_only_capabilities_decide_nothing() {
+    fn missing_or_budget_only_efforts_are_unknown() {
         assert!(efforts(&json!({})).is_empty());
         assert!(efforts(&json!({"effort": {"supported": true}})).is_empty());
         let budget_only = json!({
-            "effort": {"supported": false},
-            "thinking": {"supported": true, "types": {"enabled": {"supported": true}}},
+            "effort": {"supported": false, "low": {"supported": false}},
+            "thinking": {"supported": true, "types": {
+                "enabled": {"supported": true}, "disabled": {"supported": true}
+            }},
         });
-        assert!(efforts(&budget_only).is_empty());
+        let caps = anthropic(&json!({"capabilities": budget_only}));
+        assert_eq!(caps.thinking_mode, Some(ModelThinkingMode::Budget));
+        assert_eq!(caps.reasoning_efforts, None);
     }
 }

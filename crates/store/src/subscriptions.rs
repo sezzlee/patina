@@ -286,6 +286,8 @@ pub async fn complete_subscription_login(
     query(
         "UPDATE subscription_account SET status = 'active',
                 sealed_auth = $3, access_expires_at = $4, provider_account_id = NULLIF($5, ''),
+                models = CASE WHEN provider_account_id = NULLIF($5, '') THEN models ELSE '[]'::jsonb END,
+                models_refreshed_at = CASE WHEN provider_account_id = NULLIF($5, '') THEN models_refreshed_at END,
                 plan_type = $6, login_user_code = NULL, login_url = NULL,
                 login_expires_at = NULL, login_kind = NULL, login_sealed_pending = NULL,
                 login_callback = NULL, refreshed_at = NULL, refresh_requested_at = NULL,
@@ -314,7 +316,11 @@ pub async fn record_subscription_refresh(
     let updated = query(
         "UPDATE subscription_account SET sealed_auth = $3, access_expires_at = $4,
                 provider_account_id = NULLIF($5, ''), plan_type = COALESCE($6, plan_type),
-                rate_limits = COALESCE($7, rate_limits), models = COALESCE($8, models),
+                rate_limits = COALESCE($7, rate_limits),
+                models = COALESCE($8, CASE WHEN provider_account_id IS DISTINCT FROM NULLIF($5, '')
+                                           THEN '[]'::jsonb ELSE models END),
+                models_refreshed_at = CASE WHEN $8 IS NOT NULL THEN statement_timestamp()
+                    WHEN provider_account_id IS NOT DISTINCT FROM NULLIF($5, '') THEN models_refreshed_at END,
                 refreshed_at = clock_timestamp(),
                 refresh_requested_at = NULL, keeper_lease = NULL, keeper_until = NULL
          WHERE id = $1 AND keeper_lease = $2 AND keeper_until > clock_timestamp()
@@ -327,7 +333,7 @@ pub async fn record_subscription_refresh(
     .bind(sign_in.account_id)
     .bind(sign_in.plan_type)
     .bind(metadata.rate_limits)
-    .bind(metadata.models)
+    .bind(metadata.models.filter(|list| crate::admin::models::complete(list)))
     .execute(&mut *tx)
     .await?
     .rows_affected();

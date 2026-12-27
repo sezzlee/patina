@@ -140,12 +140,26 @@ async fn a_key_is_claimed_once_while_it_is_due_unleased_and_not_revoked() -> Tes
 #[tokio::test]
 async fn each_outcome_records_only_what_it_proves_and_releases_the_key() -> TestResult {
     let models = json!([{"id": "new", "displayName": null, "efforts": []}]);
+    let empty = json!([]);
+    let malformed = json!([{"id":"bad"}]);
     for (outcome, expected) in [
         (
             KeyCheckOutcome::Valid {
                 models: Some(&models),
             },
             row(models.clone(), &["verified_now", "checked"]),
+        ),
+        (
+            KeyCheckOutcome::Valid {
+                models: Some(&empty),
+            },
+            row(json!([{"id":"old"}]), &["verified_now", "checked"]),
+        ),
+        (
+            KeyCheckOutcome::Valid {
+                models: Some(&malformed),
+            },
+            row(json!([{"id":"old"}]), &["verified_now", "checked"]),
         ),
         (
             KeyCheckOutcome::Rejected,
@@ -160,7 +174,7 @@ async fn each_outcome_records_only_what_it_proves_and_releases_the_key() -> Test
         ),
     ] {
         let key = KeyFixture::new(Some("7 hours")).await?;
-        query("UPDATE provider_key SET verified_at = now() - interval '2 days', check_requested_at = now() WHERE id = $1")
+        query("UPDATE provider_key SET verified_at = now() - interval '2 days', check_requested_at = now(), models_refreshed_at = '2020-01-01T00:00:00Z'  WHERE id = $1")
             .bind(key.id)
             .execute(&key.pool)
             .await?;
@@ -170,6 +184,13 @@ async fn each_outcome_records_only_what_it_proves_and_releases_the_key() -> Test
             RecordedKeyCheck::Recorded
         );
         assert_eq!(key.row().await?, expected);
+        let changed: bool = query_scalar(
+            "SELECT models_refreshed_at > '2020-01-01T00:00:00Z' FROM provider_key WHERE id = $1",
+        )
+        .bind(key.id)
+        .fetch_one(&key.pool)
+        .await?;
+        assert_eq!(changed, expected.models == models);
     }
     Ok(())
 }
@@ -202,7 +223,14 @@ async fn a_lost_lease_records_nothing() -> TestResult {
     let before = key.row().await?;
 
     assert_eq!(
-        record_key_check(&key.pool, &slow, KeyCheckOutcome::Rejected).await?,
+        record_key_check(
+            &key.pool,
+            &slow,
+            KeyCheckOutcome::Valid {
+                models: Some(&json!([{"id":"stale","displayName":null,"efforts":[]}]))
+            }
+        )
+        .await?,
         RecordedKeyCheck::LeaseLost
     );
     assert_eq!(key.row().await?, before);

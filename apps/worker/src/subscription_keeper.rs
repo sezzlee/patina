@@ -658,6 +658,7 @@ fn antigravity_catalog(
         .map(|model| SubscriptionModel {
             id: model.id,
             display_name: model.display_name,
+            capabilities: model.capabilities,
             efforts: model.efforts,
             quota: model.quota.and_then(|quota| {
                 Some(ModelQuota {
@@ -680,6 +681,7 @@ fn claude_catalog(models: Vec<ClaudeModel>) -> Option<serde_json::Value> {
             id: model.id,
             display_name: model.display_name,
             efforts: model.efforts,
+            capabilities: model.capabilities,
             quota: None,
         })
         .collect();
@@ -699,6 +701,7 @@ mod catalog_tests {
                 id: "gemini-3-pro".to_owned(),
                 display_name: Some("Gemini 3 Pro".to_owned()),
                 efforts: Vec::new(),
+                capabilities: None,
                 quota: Some(AntigravityQuota {
                     remaining_percent: 62.5,
                     resets_at: Some("2026-12-16T20:00:00.000Z".to_owned()),
@@ -708,6 +711,11 @@ mod catalog_tests {
                 id: "gemini-4-neon".to_owned(),
                 display_name: None,
                 efforts: vec!["low".to_owned(), "high".to_owned()],
+                capabilities: Some(patina_contracts::admin::ModelCapabilities {
+                    thinking_supported: Some(true),
+                    thinking_mode: Some(patina_contracts::admin::ModelThinkingMode::Variant),
+                    ..Default::default()
+                }),
                 quota: None,
             },
         ])
@@ -723,5 +731,10 @@ mod catalog_tests {
         );
         assert_eq!(stored[1]["quota"], json!(null));
         assert_eq!(read[1].efforts, ["low", "high"]);
+        assert_eq!(
+            stored[1]["capabilities"],
+            json!({"thinkingSupported":true,"thinkingMode":"variant"})
+        );
+        assert!(read[0].capabilities.is_none());
     }
 }

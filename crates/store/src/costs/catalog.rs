@@ -152,7 +152,14 @@ fn claude_dotted_version(model: &str) -> Option<String> {
 
 pub(crate) fn reasoning_efforts(model: &CanonicalModel) -> Option<Vec<ReasoningEffort>> {
     if let Some(efforts) = &model.reasoning_efforts {
-        return Some(known_efforts(efforts));
+        let mut known = known_efforts(efforts);
+        if model.id.starts_with("anthropic/") {
+            known.retain(|level| *level != ReasoningEffort::Xhigh);
+            if efforts.iter().any(|level| level == "max") {
+                known.push(ReasoningEffort::Xhigh);
+            }
+        }
+        return Some(known);
     }
     (model.reasoning == Some(false)).then(Vec::new)
 }

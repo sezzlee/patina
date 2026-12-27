@@ -87,10 +87,11 @@ pub async fn create(
 ) -> Result<CreateProviderKey, StoreError> {
     let mut tx = pool.begin().await?;
     let record: Option<ProviderKeyRecord> = query_as(concat!(
-        "INSERT INTO provider_key (name, provider, sealed_secret, key_id, hint, models,
+        "INSERT INTO provider_key (name, provider, sealed_secret, key_id, hint, models, models_refreshed_at,
                                   verified_at, checked_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, statement_timestamp(), statement_timestamp(),
-                 statement_timestamp())
+         VALUES ($1, $2, $3, $4, $5, $6,
+                 CASE WHEN $6 <> '[]'::jsonb THEN statement_timestamp() END,
+                 statement_timestamp(), statement_timestamp(), statement_timestamp())
          ON CONFLICT (name) DO NOTHING RETURNING ",
         columns!()
     ))
@@ -125,6 +126,7 @@ pub async fn replace(
     Ok(query_as(with_last_used!(concat!(
         "UPDATE provider_key
          SET sealed_secret = $2, key_id = $3, hint = $4, models = $5, revoked_at = NULL,
+             models_refreshed_at = CASE WHEN $5 <> '[]'::jsonb THEN statement_timestamp() END,
              verified_at = statement_timestamp(), checked_at = statement_timestamp(),
              rejected_at = NULL, check_requested_at = NULL,
              keeper_lease = NULL, keeper_until = NULL, updated_at = statement_timestamp()

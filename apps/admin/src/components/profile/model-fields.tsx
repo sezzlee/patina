@@ -1,11 +1,12 @@
 import { m } from '@/paraglide/messages';
 import {
   type AdminModel,
+  type ModelWarning,
   type ProviderModel,
   type SubscriptionProvider,
 } from '@sezzlee/patina-contracts/admin';
 import { profileModelNameSchema } from '@/lib/form-contracts';
-import { useQuery } from '@tanstack/react-query';
+import { useQueries, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { CircleAlertIcon, ImageIcon } from 'lucide-react';
 import { useCallback, useMemo, type ReactNode } from 'react';
@@ -30,6 +31,7 @@ import { toMessages, type Choice } from '@/components/form/fields';
 import { MultiSelectCombobox } from '@/components/multi-select-combobox';
 import { ManualModelBadge } from '@/components/profile/manual-model-badge';
 import {
+  effortLabel,
   findMinMaxOutput,
   findUnsupportedEfforts,
   formatCompactTokenCount,
@@ -51,7 +53,7 @@ import {
 import { Badge } from '@/components/ui/badge';
 import { Separator } from '@/components/ui/separator';
 import { Spinner } from '@/components/ui/spinner';
-import { formatNumber } from '@/lib/format';
+import { formatNumber, formatTimestamp } from '@/lib/format';
 import { credentialModelsQuery } from '@/queries';
 
 export type CredentialOption =
@@ -97,17 +99,27 @@ function modelFamilyGroup(modelId: string): string {
   return m.profiles_other();
 }
 
-function renderCatalogMetadata(model: AdminModel): ReactNode {
-  if (model.catalogMatch === 'none') {
-    return m.profiles_no_info();
-  }
-
+function renderCatalogMetadata(model: AdminModel, exact = false): ReactNode {
+  const count = exact ? formatNumber : formatCompactTokenCount;
   const parts: ReactNode[] = [];
-  if (model.contextWindow !== undefined && model.contextWindow > 0) {
+  if (model.inputTokenLimit !== undefined) {
+    parts.push(
+      <span key="input">
+        {m.profiles_input_limit({
+          count: count(model.inputTokenLimit),
+        })}
+      </span>,
+    );
+  }
+  if (
+    model.contextSource !== 'estimate' &&
+    model.contextWindow !== undefined &&
+    model.contextWindow > 0
+  ) {
     parts.push(
       <span key="context" className="tabular-nums">
         {m.profiles_context({
-          count: formatCompactTokenCount(model.contextWindow),
+          count: count(model.contextWindow),
         })}
       </span>,
     );
@@ -116,7 +128,7 @@ function renderCatalogMetadata(model: AdminModel): ReactNode {
     parts.push(
       <span key="output" className="tabular-nums">
         {m.profiles_output({
-          count: formatCompactTokenCount(model.maxOutputTokens),
+          count: count(model.maxOutputTokens),
         })}
       </span>,
     );
@@ -146,7 +158,7 @@ function renderCatalogMetadata(model: AdminModel): ReactNode {
   }
 
   if (parts.length === 0) {
-    return m.profiles_no_info();
+    return exact ? null : (thinkingLabel(model) ?? m.profiles_no_info());
   }
   return parts;
 }
@@ -178,7 +190,7 @@ function buildCatalogComboboxOptions({
     }
 
     const chipMeta =
-      model.catalogMatch !== 'none' &&
+      model.contextSource !== 'estimate' &&
       model.contextWindow !== undefined &&
       model.contextWindow > 0
         ? formatCompactTokenCount(model.contextWindow)
@@ -248,7 +260,10 @@ function CompactSection({
   );
 }
 
-export function useModelCatalog(credentialRef: string) {
+export function useModelCatalog(
+  credentialRef: string,
+  selected: readonly string[],
+) {
   const modelsQuery = useQuery({
     ...credentialModelsQuery(credentialRef),
     enabled: credentialRef !== '',
@@ -259,12 +274,99 @@ export function useModelCatalog(credentialRef: string) {
     [modelsQuery.data],
   );
 
-  const catalogById = useMemo(
-    () => new Map(catalogModels.map((item) => [item.id, item])),
-    [catalogModels],
-  );
-
+  const catalogById = new Map(catalogModels.map((item) => [item.id, item]));
+  const missing = useQueries({
+    queries:
+      modelsQuery.data?.kind === 'found'
+        ? selected
+            .filter((id) => !catalogById.has(id))
+            .map((id) => credentialModelsQuery(credentialRef, id))
+        : [],
+  });
+  for (const { data } of missing) {
+    if (data?.kind === 'found' && data.resolvedModel) {
+      catalogById.set(data.resolvedModel.id, data.resolvedModel);
+    }
+  }
   return { credentialRef, modelsQuery, catalogModels, catalogById };
+}
+
+function modelWarning(code: ModelWarning, model: AdminModel) {
+  switch (code) {
+    case 'context_unknown':
+      return m.profiles_unknown_context({
+        count: formatNumber(model.contextWindow ?? 128_000),
+      });
+    case 'thinking_unknown':
+      return m.profiles_unknown_thinking();
+    case 'model_not_listed':
+      return m.profiles_not_listed();
+    case 'price_missing':
+      return m.profiles_missing_price();
+  }
+}
+
+function thinkingLabel(model: AdminModel) {
+  switch (model.thinkingMode) {
+    case 'disabled':
+      return m.profiles_thinking_disabled();
+    case 'budget':
+      return m.profiles_thinking_budget();
+    case 'adaptive':
+      return m.profiles_thinking_adaptive();
+    case 'always_on_adaptive':
+      return m.profiles_thinking_always();
+    case 'level':
+      return m.profiles_thinking_level();
+    case 'variant':
+      return m.profiles_thinking_variant();
+    default:
+      return model.thinkingSupported
+        ? m.profiles_thinking_supported()
+        : undefined;
+  }
+}
+
+export function ModelDetails({
+  model,
+  warningsOnly = false,
+}: {
+  model: AdminModel;
+  warningsOnly?: boolean;
+}) {
+  if (warningsOnly && !model.warnings?.length) return null;
+  return (
+    <div className="flex flex-col gap-1 text-xs">
+      {warningsOnly ? null : (
+        <div className="flex flex-wrap gap-x-3 gap-y-1 text-muted-foreground">
+          <span className="font-mono-literal break-all text-foreground">
+            {model.id}
+          </span>
+          {renderCatalogMetadata(model, true)}
+          {model.contextSource === 'provider'
+            ? m.profiles_provider_context()
+            : model.contextSource === 'catalog'
+              ? m.profiles_bundled_context()
+              : null}
+          {thinkingLabel(model)}
+          {model.reasoningEfforts?.length
+            ? m.profiles_model_levels({
+                levels: model.reasoningEfforts.map(effortLabel).join(', '),
+              })
+            : null}
+        </div>
+      )}
+      {model.warnings?.map((code) => (
+        <div key={code} className="flex items-start gap-1.5">
+          <CircleAlertIcon aria-hidden className="size-3.5 shrink-0" />
+          <span className="break-words">
+            {warningsOnly ? model.id + ' · ' : null}
+            {modelWarning(code, model)}
+          </span>
+        </div>
+      ))}
+    </div>
+  );
 }
 
 type ModelProps = {
@@ -683,6 +785,18 @@ export function ModelFields({
                     );
                   }}
                 </form.Field>
+                {selectedModels.map((id) => {
+                  const item = catalogById.get(id);
+                  return item ? <ModelDetails key={id} model={item} /> : null;
+                })}
+                {modelsQuery.data?.kind === 'found' &&
+                modelsQuery.data.modelsRefreshedAt ? (
+                  <FieldDescription>
+                    {m.profiles_models_refreshed({
+                      time: formatTimestamp(modelsQuery.data.modelsRefreshedAt),
+                    })}
+                  </FieldDescription>
+                ) : null}
               </Section>
 
               {creationLimit !== undefined ? (

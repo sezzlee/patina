@@ -152,14 +152,17 @@ export function findUnsupportedEfforts(
 ): UnsupportedEffortViolation[] {
   const violations: UnsupportedEffortViolation[] = [];
   for (const modelId of models) {
-    const supported = catalogById.get(modelId)?.reasoningEfforts;
-    if (supported === undefined) continue;
+    const model = catalogById.get(modelId);
+    if (!model) continue;
     const requested =
       reasoningEffortsByModel[modelId] ?? allowedReasoningEfforts;
-    const supportedSet = new Set<string>(supported);
-    const unsupported = requested.filter((effort) => !supportedSet.has(effort));
+    const ruledOut = (effort: string) =>
+      (model.thinkingMode === 'always_on_adaptive' && effort === 'none') ||
+      (model.reasoningEfforts !== undefined &&
+        !model.reasoningEfforts.some((level) => level === effort));
+    const unsupported = requested.filter(ruledOut);
     const unsupportedDefault =
-      typeof defaultEffort === 'string' && !supportedSet.has(defaultEffort)
+      typeof defaultEffort === 'string' && ruledOut(defaultEffort)
         ? defaultEffort
         : undefined;
     if (unsupported.length > 0 || unsupportedDefault !== undefined) {

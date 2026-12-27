@@ -226,6 +226,10 @@ pub struct SubscriptionModel {
     #[cfg_attr(feature = "openapi", schema(required = true))]
     pub display_name: Option<String>,
     pub efforts: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub capabilities: Option<super::ModelCapabilities>,
+
     #[serde(default, deserialize_with = "nullable")]
     #[cfg_attr(feature = "openapi", schema(required = true))]
     pub quota: Option<ModelQuota>,

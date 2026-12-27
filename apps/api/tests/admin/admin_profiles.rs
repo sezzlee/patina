@@ -107,6 +107,23 @@ async fn model_catalog_profile_publish_validates_efforts_and_output_limits() -> 
     );
 
     input["limits"]["maxOutputTokens"] = json!(16_384);
+    let name = format!("efforts-{}", Uuid::now_v7());
+    query("INSERT INTO subscription_account (name, provider, models) VALUES ($1, 'chatgpt', $2)")
+        .bind(&name)
+        .bind(
+            json!([{"id":"unknown-model", "displayName":null, "efforts":["low"],
+                     "capabilities":{"thinkingSupported":true,"reasoningEfforts":["low"]}}]),
+        )
+        .execute(&fixture.pool)
+        .await?;
+    input["credentialRef"] = json!(format!("chatgpt:{name}"));
+    let restricted = publish(input.clone()).await?;
+    assert_eq!(restricted.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        restricted.json["message"],
+        "The request is not valid: settings.reasoningEffortsByModel.unknown-model.0."
+    );
+    input["credentialRef"] = json!("chatgpt:catalog-test");
     let published = publish(input.clone()).await?;
     assert_eq!(published.status, StatusCode::CREATED, "{}", published.json);
     let profiles = call(&router, authorized(Request::get(PROFILES)), None).await?;

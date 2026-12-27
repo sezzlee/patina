@@ -67,6 +67,7 @@ pub async fn record_key_check(
     let recorded: Option<bool> = query_scalar(
         "UPDATE provider_key
          SET models = coalesce($4, models),
+             models_refreshed_at = CASE WHEN $4 IS NOT NULL THEN statement_timestamp() ELSE models_refreshed_at END,
              verified_at = CASE WHEN $2 THEN clock_timestamp() ELSE verified_at END,
              rejected_at = CASE WHEN $2 THEN NULL WHEN $3 THEN clock_timestamp() ELSE rejected_at END,
              checked_at = clock_timestamp(),
@@ -78,7 +79,7 @@ pub async fn record_key_check(
     .bind(claimed.id)
     .bind(accepted)
     .bind(rejected)
-    .bind(models)
+    .bind(models.filter(|list| crate::admin::models::complete(list)))
     .bind(claimed.token)
     .fetch_optional(pool)
     .await?;
