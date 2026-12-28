@@ -484,6 +484,26 @@ def test_lost_nested_write_receipt_stops_caller(fixture_worker, request, expande
     assert ("Direct children available here 1." in first) == expanded
 
 
+def test_gateway_step_without_tool_capability_is_refused_before_model_work(scenario):
+    case = scenario(
+        {"text": "Unexpected model call"},
+        discovery="direct",
+        supports_tools=False,
+        gateway_owns_writes=None,
+    )
+    with pytest.raises(httpx.HTTPStatusError) as refused:
+        launch(
+            case.api,
+            case.agent,
+            "gateway-without-tools",
+            gatewayScopeId=str(uuid4()),
+            toolGateway=catalog_grant(case.gateway.token, case.gateway.catalog_digest),
+        )
+    assert refused.value.response.status_code == 422
+    assert refused.value.response.json()["code"] == "unsupported_capability"
+    assert not case.requests()
+
+
 def test_workflow_catalog_change_between_direct_read_and_agent(scenario):
     read = call("call_tool", "second")
     read["calls"][0].update(refFrom="find", tool="records.get")

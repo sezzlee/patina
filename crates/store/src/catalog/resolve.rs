@@ -573,7 +573,7 @@ impl<'a> Compiler<'a> {
         let completed = serde_json::to_value(&body)?;
         let digest = self.retain("workflow", &completed).await?;
         for (path, node) in leaves(&mut body.root, base) {
-            if let Leaf::Agent(id, selector, output, limits, _) = node {
+            if let Leaf::Agent(id, selector, output, limits, gateway) = node {
                 let location = format!("{path}/agent");
                 let loaded = self.load_agent(selector).await;
                 let Some((mut agent, named)) = self.dependency(loaded, &location)? else {
@@ -605,6 +605,13 @@ impl<'a> Compiler<'a> {
                 let Some((agent, pin, _, profile)) = self.dependency(result, &path_agent)? else {
                     continue;
                 };
+                if gateway && profile.capabilities["tools"] != true {
+                    self.issue(
+                        &format!("{path}/gateway"),
+                        Refusal::Unsupported,
+                        "The pinned profile cannot use tools.",
+                    )?;
+                }
                 if output.is_some() && !profile.supports_structured_output() {
                     self.issue(
                         &format!("{path}/outputSchema"),

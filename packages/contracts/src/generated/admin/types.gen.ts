@@ -1016,6 +1016,10 @@ export type GatewayCatalogSettings = {
     recentRuns: number;
     recentWaiting: number;
     revision: string;
+    /**
+     * Worker support for per-user catalogs in workflows.
+     */
+    workflowFleet: CatalogFleet;
 };
 
 export type GatewayEffect = 'read' | 'write';
@@ -2728,6 +2732,9 @@ export type WebSearch = 'off' | 'cached' | 'live';
 export type WorkflowAgentNode = {
     agent: AgentSelector;
     catch?: Array<WorkflowCatch> | undefined;
+    /**
+     * Requires a per-user catalog and a profile with tools enabled.
+     */
     gateway?: boolean | undefined;
     id: string;
     label?: Array<WorkflowTemplatePart> | undefined;
@@ -2854,6 +2861,9 @@ export type WorkflowLimits = {
 export type WorkflowNode = {
     agent: AgentSelector;
     catch?: Array<WorkflowCatch> | undefined;
+    /**
+     * Requires a per-user catalog and a profile with tools enabled.
+     */
     gateway?: boolean | undefined;
     id: string;
     kind: 'agent';
@@ -2878,6 +2888,11 @@ export type WorkflowNode = {
     };
     retry?: WorkflowRetry | undefined;
     target: GatewayTarget;
+    /**
+     * Maximum gateway call time in milliseconds.
+     * Time before the step’s run starts and time spent waiting for approval do not count.
+     * Waiting for a free gateway slot or a rate-limit cooldown counts.
+     */
     timeoutMs: PositiveInt;
 } | {
     id: string;
@@ -2945,6 +2960,11 @@ export type WorkflowToolNode = {
     };
     retry?: WorkflowRetry | undefined;
     target: GatewayTarget;
+    /**
+     * Maximum gateway call time in milliseconds.
+     * Time before the step’s run starts and time spent waiting for approval do not count.
+     * Waiting for a free gateway slot or a rate-limit cooldown counts.
+     */
     timeoutMs: PositiveInt;
 };
 

@@ -1351,7 +1351,9 @@ fn child_outcome<T>(
         Outcome::UnpricedModel => {
             "The API key model has no operator or catalog price for USD budget enforcement."
         }
-        Outcome::Unavailable | Outcome::Unconfigured => "Child execution is unavailable.",
+        Outcome::Unavailable | Outcome::GatewayUnavailable | Outcome::Unconfigured => {
+            "Child execution is unavailable."
+        }
         Outcome::Conflict => "This group key already names a different split.",
         Outcome::InvalidLimits => "Invalid child limits or answer byte offset.",
         Outcome::AllocationExceeded(Dimension::Children) => {

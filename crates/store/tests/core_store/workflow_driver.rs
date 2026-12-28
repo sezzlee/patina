@@ -63,6 +63,7 @@ impl Scenario {
         let server;
         if grant || agent["gateway"] == true {
             server = super::super::workflow_gateway::Gateway::start().await?;
+            super::super::enable_tools(&fixture).await?;
             super::super::register_gateway(&fixture, &server.url).await?;
             wire["gatewayScopeId"] = json!(uuid::Uuid::now_v7());
             wire["toolGateway"] = json!({"mode":"fenced-v1","token":"workflow-test-only-bearer","productFence":7,"grantGeneration":2,"catalogDigest":server.digest});
@@ -411,6 +412,10 @@ async fn rotation_drains_non_gateway_child_before_failure() -> TestResult {
         .await?;
     assert!(query_scalar::<_,bool>("SELECT gateway_fenced_token IS NULL AND gateway_token_digest IS NULL AND cancel_requested_at IS NOT NULL AND status = 'running' FROM workflow WHERE application_id=$1 AND id=$2")
         .bind(fixture.id.0).bind(scenario.id.0).fetch_one(&fixture.pool).await?);
+    // Rotation sets due_at from the database clock, which can overtake the simulated ticks.
+    scenario.now = scenario
+        .now
+        .max(patina_store::workflows::database_now(&fixture.pool).await?);
     scenario.tick().await?;
     assert!(query_scalar::<_,bool>("SELECT cancel_requested_at IS NOT NULL AND gateway_fenced_token IS NULL FROM run WHERE application_id=$1 AND id=$2")
         .bind(scenario.fixture.id.0).bind(run.fence.run_id.0).fetch_one(&scenario.fixture.pool).await?);
@@ -1009,6 +1014,21 @@ async fn incompatible_profile_fails_without_leaking_the_attempt_session() -> Tes
         .bind(scenario.id.0)
         .fetch_one(&scenario.fixture.pool)
         .await?
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn pinned_gateway_agent_cannot_start_after_tools_are_revoked() -> TestResult {
+    let mut root = agent();
+    root["gateway"] = json!(true);
+    let mut scenario = Scenario::new(root).await?;
+    query("UPDATE profile_revision SET capabilities=capabilities||'{\"tools\":false}' WHERE profile_id=$1")
+        .bind(&scenario.fixture.profile.0).execute(&scenario.fixture.pool).await?;
+    scenario.tick().await?;
+    assert!(
+        matches!(scenario.terminal(0).await?.status,WorkflowStatus::Failed{failure}
+        if failure.code == WorkflowFailureCode::InvocationFailed && failure.message == "The invocation profile is unavailable.")
     );
     Ok(())
 }

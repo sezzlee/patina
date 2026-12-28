@@ -1461,6 +1461,22 @@ async fn gateway_catalog_switch_rotates_once_and_rejects_stale_or_invalid_rules(
     let initial = read().await?.json;
     assert_eq!(initial["policy"], json!({"mode":"static"}));
     assert_eq!(initial["recentRuns"], 0);
+    let worker = patina_store::execution::WorkerRegistration {
+        instance_id: Uuid::now_v7(),
+        slots: 1,
+        provider_key_id: None,
+        subscriptions_resolved: false,
+    };
+    worker.heartbeat(&f.pool, 60_000).await?;
+    let mut tx = split_fleet::registration(&f.pool, f.app).await?;
+    sqlx::query("UPDATE worker_registration SET adapters=adapters #- '{patina,maintenanceWorkflowUserCatalogVersion}' WHERE instance_id=$1")
+        .bind(worker.instance_id).execute(&mut *tx).await?;
+    tx.commit().await?;
+    let mixed = read().await?.json;
+    worker.heartbeat(&f.pool, 60_000).await?;
+    assert_eq!(mixed["fleet"], "ready");
+    assert_eq!(mixed["workflowFleet"], "incompatible");
+    assert_eq!(read().await?.json["workflowFleet"], "ready");
     let version = || {
         query_scalar::<_, i64>(
             "SELECT gateway_registration_generation FROM application WHERE id=$1",

@@ -12,7 +12,7 @@ leak-timeout = "10s"
 # These read every worker registration, so another test's worker changes their answer.
 [[profile.default.overrides]]
 filter = '''
-    (package(patina-api) & (test(requires_ready_fleet) | test(admin_live) | test(profiles_follow_live_worker_availability) | test(rolling_worker_upgrade))) |
+    (package(patina-api) & (test(gateway_catalog_switch_rotates_once) | test(pinned_chat_gateway) | test(requires_ready_fleet) | test(admin_live) | test(profiles_follow_live_worker_availability) | test(rolling_worker_upgrade))) |
     (package(patina-worker) & (test(direct_reads_stay_visible) | test(box_run_longer_than_every_launcher) |
                                test(box_run_needing_named_hosts_fails_when_no_launcher_allows_them)))
 '''

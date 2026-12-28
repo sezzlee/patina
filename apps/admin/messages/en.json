@@ -249,6 +249,8 @@
   "gateway_static": "Static",
   "gateway_per_user": "Per user",
   "gateway_use_per_user": "Use a separate catalog for each user",
+  "gateway_fleet_runs": "Runs",
+  "gateway_fleet_workflows": "Workflows",
   "gateway_fleet_ready": "Workers ready for per-user catalogs",
   "gateway_fleet_empty": "Per-user mode unavailable. No active workers.",
   "gateway_fleet_draining": "Per-user mode unavailable. All workers are draining.",

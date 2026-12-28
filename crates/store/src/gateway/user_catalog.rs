@@ -348,8 +348,15 @@ impl WorkflowOffer {
     }
 }
 
+pub(crate) async fn requires_digest(
+    conn: &mut PgConnection,
+    app: patina_contracts::ApplicationId,
+) -> Result<bool, StoreError> {
+    Ok(query_scalar("SELECT user_catalog_rules IS NOT NULL FROM mcp_server_policy WHERE application_id=$1 FOR SHARE")
+        .bind(app.0).fetch_optional(conn).await?.unwrap_or(false))
+}
+
 pub(crate) enum Registration {
-    Static,
     Dynamic(Box<Pending>),
     Refused(Refusal),
 }
@@ -360,25 +367,18 @@ pub(crate) async fn registration(
     catalog_scope: CatalogScope,
     submission: &str,
     registration: i64,
-    digest: Option<&str>,
+    digest: &str,
 ) -> Result<Registration, StoreError> {
-    let row = query_as::<_, (i64, bool, Value, Option<Value>, String)>(
+    let row = query_as::<_, (i64, bool, Value, Value, String)>(
         "SELECT s.registration_generation,s.enabled,s.tool_ceiling,s.user_catalog_rules,a.tool_gateway_url
          FROM mcp_server_policy s JOIN application a ON a.id=s.application_id
-         WHERE s.application_id=$1 FOR SHARE OF s",
+         WHERE s.application_id=$1 AND s.user_catalog_rules IS NOT NULL FOR SHARE OF s",
     )
     .bind(scope.application_id.0)
     .fetch_optional(&mut *conn)
     .await?;
-    let Some((generation, enabled, ceiling, Some(rules), url)) = row else {
-        return Ok(if digest.is_some() {
-            Registration::Refused(Refusal::Disabled)
-        } else {
-            Registration::Static
-        });
-    };
-    let Some(digest) = digest else {
-        return Ok(Registration::Refused(Refusal::MissingDigest));
+    let Some((generation, enabled, ceiling, rules, url)) = row else {
+        return Ok(Registration::Refused(Refusal::Disabled));
     };
     if !enabled || generation != registration {
         return Ok(Registration::Refused(Refusal::Disabled));

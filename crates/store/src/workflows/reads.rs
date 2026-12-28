@@ -268,15 +268,15 @@ pub async fn list_workflow_invocations(
         return Ok(None);
     };
     let mut rows = query_as::<_, InvocationRow>(
-        concat!("SELECT target_identity,path, to_jsonb(inv.ordinal) AS ordinal, node_id, profile_id,
-                to_jsonb(profile_revision) AS profile_revision, to_jsonb(status) AS status,
-                attempts, label, phase, run_id,
+        concat!("SELECT inv.target_identity,inv.path, to_jsonb(inv.ordinal) AS ordinal, inv.node_id, inv.profile_id,
+                to_jsonb(inv.profile_revision) AS profile_revision, to_jsonb(inv.status) AS status,
+                inv.attempts, inv.label, inv.phase, inv.run_id,
                 wait.wait_reason, wait.waiting_workflow_id,
-                coalesce((SELECT r.unavailable_tools FROM run r
-                    WHERE (r.application_id,r.workflow_id,r.id)=(inv.application_id,inv.workflow_id,inv.run_id)), '[]'::jsonb) AS unavailable_tools,
-                visible_pending_inputs(inv.application_id,inv.run_id) AS pending_inputs, CASE WHEN failure_code IS NOT NULL THEN
-                  jsonb_build_object('code', failure_code, 'message', failure_message) END AS failure
+                coalesce(w.user_catalog_agent_rights->inv.node_id->'unavailableTools','[]'::jsonb) AS unavailable_tools,
+                visible_pending_inputs(inv.application_id,inv.run_id) AS pending_inputs, CASE WHEN inv.failure_code IS NOT NULL THEN
+                  jsonb_build_object('code', inv.failure_code, 'message', inv.failure_message) END AS failure
          FROM workflow_invocation inv
+         JOIN workflow w ON (w.application_id,w.id)=(inv.application_id,inv.workflow_id)
          LEFT JOIN LATERAL (
             SELECT to_jsonb(CASE WHEN r.limit_wait IS NOT NULL THEN 'limit' WHEN r.box_wait_tool_call_id IS NOT NULL THEN 'box'
                     WHEN pending_inputs(r.application_id,r.id) <> '[]'::jsonb THEN 'input'

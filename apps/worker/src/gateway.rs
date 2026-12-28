@@ -167,6 +167,12 @@ impl Gateways {
                 })
                 .collect::<Result<_, RunError>>()?
         };
+        let timeout = match inputs.step_timeout_ms {
+            Some(ms) => timeout.min(Duration::from_millis(
+                u64::try_from(ms).map_err(|_| unavailable())?,
+            )),
+            None => timeout,
+        };
         Ok(Some(GatewayTools {
             catalogs: Arc::clone(&self.catalogs),
             scope: grant.catalog.map(|k| k.scope),
@@ -477,7 +483,7 @@ impl GatewayTools<'_> {
                 .await
         };
         close(session).await;
-        if (grant.authority.workflow_id.is_some() || grant.catalog.is_some())
+        if grant.catalog.is_some()
             && !gateway::complete_read(self.pool, self.run, operation, result.is_ok())
                 .await
                 .map_err(|_| GatewayError::Identity)?

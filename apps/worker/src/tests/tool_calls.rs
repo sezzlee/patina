@@ -54,6 +54,7 @@ pub(super) struct WorkflowGate {
     pub entered: Notify,
     pub release: Notify,
     pub drift: std::sync::atomic::AtomicBool,
+    pub hold_call: std::sync::atomic::AtomicBool,
 }
 
 pub(super) fn workflow_offer(changed: bool) -> TestResult<(String, Value)> {
@@ -137,6 +138,9 @@ pub(super) async fn gateway_script(
                         format!("Bearer {ECHO_TOKEN}")
                     );
                     calls.fetch_add(1, Ordering::Relaxed);
+                    if gate.is_some_and(|g| g.hold_call.load(Ordering::SeqCst)) {
+                        pending::<()>().await;
+                    }
                     let text = match message["params"]["name"].as_str() {
                         Some("Read-Record") => "record found",
                         Some("Write-Record") => write_reply,

@@ -318,6 +318,9 @@ pub struct WorkflowToolNode {
     pub target: GatewayTarget,
     pub arguments: super::WorkflowExpression,
     pub output_schema: Map<String, Value>,
+    /// Maximum gateway call time in milliseconds.
+    /// Time before the step’s run starts and time spent waiting for approval do not count.
+    /// Waiting for a free gateway slot or a rate-limit cooldown counts.
     pub timeout_ms: PositiveInt,
     pub max_output_bytes: PositiveInt,
     #[serde(

@@ -249,6 +249,8 @@
   "gateway_static": "Sabit",
   "gateway_per_user": "Kullanıcıya özel",
   "gateway_use_per_user": "Her kullanıcı için ayrı katalog kullan",
+  "gateway_fleet_runs": "Çalıştırmalar",
+  "gateway_fleet_workflows": "İş akışları",
   "gateway_fleet_ready": "İşçiler kullanıcıya özel kataloglar için hazır",
   "gateway_fleet_empty": "Kullanıcıya özel mod kullanılamıyor. Etkin işçi yok.",
   "gateway_fleet_draining": "Kullanıcıya özel mod kullanılamıyor. Tüm işçiler mevcut işlerini tamamlıyor.",

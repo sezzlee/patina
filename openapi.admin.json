@@ -22563,6 +22563,7 @@
           "revision",
           "policy",
           "fleet",
+          "workflowFleet",
           "recentRuns",
           "recentFailed",
           "recentWaiting",
@@ -22594,6 +22595,10 @@
           },
           "revision": {
             "type": "string"
+          },
+          "workflowFleet": {
+            "$ref": "#/components/schemas/CatalogFleet",
+            "description": "Worker support for per-user catalogs in workflows."
           }
         }
       },
@@ -28229,7 +28234,8 @@
             }
           },
           "gateway": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Requires a per-user catalog and a profile with tools enabled."
           },
           "id": {
             "type": "string"
@@ -28753,7 +28759,8 @@
                 }
               },
               "gateway": {
-                "type": "boolean"
+                "type": "boolean",
+                "description": "Requires a per-user catalog and a profile with tools enabled."
               },
               "id": {
                 "type": "string"
@@ -28846,7 +28853,8 @@
                 "$ref": "#/components/schemas/GatewayTarget"
               },
               "timeoutMs": {
-                "$ref": "#/components/schemas/PositiveInt"
+                "$ref": "#/components/schemas/PositiveInt",
+                "description": "Maximum gateway call time in milliseconds.\nTime before the step’s run starts and time spent waiting for approval do not count.\nWaiting for a free gateway slot or a rate-limit cooldown counts."
               }
             },
             "additionalProperties": false
@@ -29116,7 +29124,8 @@
             "$ref": "#/components/schemas/GatewayTarget"
           },
           "timeoutMs": {
-            "$ref": "#/components/schemas/PositiveInt"
+            "$ref": "#/components/schemas/PositiveInt",
+            "description": "Maximum gateway call time in milliseconds.\nTime before the step’s run starts and time spent waiting for approval do not count.\nWaiting for a free gateway slot or a rate-limit cooldown counts."
           }
         },
         "additionalProperties": false

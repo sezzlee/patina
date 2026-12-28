@@ -33,6 +33,23 @@ const fleetLabels = {
   incompatible: m.gateway_fleet_incompatible,
 };
 
+function FleetStatus({
+  label,
+  status,
+}: {
+  label: string;
+  status: GatewayCatalogSettings['fleet'];
+}) {
+  return (
+    <Badge
+      className="whitespace-normal"
+      variant={status === 'ready' ? 'secondary' : 'destructive'}
+    >
+      {label} · {fleetLabels[status]()}
+    </Badge>
+  );
+}
+
 const groups = [
   ['deny', m.gateway_deny],
   ['read', m.applications_gateway_read],
@@ -86,12 +103,11 @@ export function GatewayCatalog({
         <Badge variant="outline">
           {active ? m.gateway_per_user() : m.gateway_static()}
         </Badge>
-        <Badge
-          className="whitespace-normal"
-          variant={catalog.fleet === 'ready' ? 'secondary' : 'destructive'}
-        >
-          {fleetLabels[catalog.fleet]()}
-        </Badge>
+        <FleetStatus label={m.gateway_fleet_runs()} status={catalog.fleet} />
+        <FleetStatus
+          label={m.gateway_fleet_workflows()}
+          status={catalog.workflowFleet}
+        />
       </div>
       <p className="text-sm text-muted-foreground">
         {m.gateway_recent({

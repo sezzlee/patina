@@ -35,8 +35,6 @@ pub enum CallRefusal {
     Authority,
     #[error(transparent)]
     PlanLimitExceeded(patina_contracts::v1::PlanLimitExceeded),
-    #[error("This workflow requires an available gateway grant.")]
-    GatewayUnavailable,
     #[error("The execution budget is unavailable.")]
     Budget,
 }

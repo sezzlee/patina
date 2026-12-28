@@ -317,14 +317,15 @@ async fn admit_resolved(
             CatalogScope::Workflow(id),
             &format!("{key}:{}", hex::encode(digest)),
             prepared.registration,
-            grant.catalog_digest(),
+            grant
+                .catalog_digest()
+                .ok_or(WorkflowStoreError::InvalidState)?,
         )
         .await?
         {
             Registration::Refused(error) => {
                 return Ok(SubmitWorkflowOutcome::CatalogRefused(error));
             }
-            Registration::Static => return Ok(SubmitWorkflowOutcome::AuthorityExceeded),
             Registration::Dynamic(p) => p,
         };
         if let Some(listed) = listed {

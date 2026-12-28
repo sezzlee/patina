@@ -745,7 +745,7 @@ async fn a_direct_gateway_attempt_without_a_live_grant_rolls_back_its_agent_sibl
     };
     assert_eq!(
         t.submit(t.parent, &[t.request(0), direct]).await?,
-        Outcome::AuthorityExceeded
+        Outcome::GatewayUnavailable
     );
     assert_eq!(before, t.state().await?);
     Ok(())

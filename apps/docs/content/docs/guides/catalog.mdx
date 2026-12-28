@@ -182,7 +182,11 @@ Submit a [per-user grant](/docs/guides/gateway-catalogs) with the full `toolGate
 
 Every direct target is required, including unvisited branches and catch handlers. A missing, disallowed or wrong-source tool returns `403 authority_exceeded`. An authorized tool with a different effect or schema returns `422 unsupported_capability`. Patina checks a separately callable workflow when invoked, before parking the caller.
 
-An agent step with `gateway: true` receives its permitted subset. Read `unavailableTools` on its invocation for named tools missing at admission. Subsequent changes leave that report unchanged. Retries and nested calls share the original offer and can only narrow access. A changed direct definition fails with `tool_contract_changed`. Agents keep unchanged tools and gain no new ones.
+For an agent step with `gateway: true`, the pinned profile needs `capabilities.tools: true`. Otherwise validation reports `unsupported_capability`, and publication and submission return HTTP 422 with that code. This also applies when you submit a published version.
+
+A direct tool step needs no agent profile. Its gateway call uses the shorter of `timeoutMs` and the existing gateway timeout. Time before the step’s run starts and time spent waiting for approval do not count. Waiting for a free gateway slot or a rate-limit cooldown counts. If the gateway is disabled or the catalog pin is unavailable when Patina schedules the step, the workflow fails with `tool_gateway_unavailable`.
+
+An agent step receives its permitted subset. Read `unavailableTools` on its invocation for named tools missing at admission. The report stays the same before the first attempt, during retry delays and after completion. Retries and nested calls share the original offer and can only narrow access. A changed direct definition fails with `tool_contract_changed`. Agents keep unchanged tools and gain no new ones.
 
 With `gatewayOwnsWrites` enabled, the registered gateway authorizes writes by default. Set `approvals: "forward"` for an approval input or `"decline"` to block writes. Patina never automatically repeats an uncertain write. For forwarded writes, read and answer the private approval on the asking run.
 

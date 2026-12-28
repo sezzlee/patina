@@ -79,6 +79,7 @@ impl Item<'_> {
                         definition,
                         &targets[node]["agent"],
                         policy,
+                        gateway,
                     )
                     .await?
                     else {
@@ -435,7 +436,7 @@ impl Item<'_> {
     ) -> ResultOf<Uuid> {
         let app = self.batch.scope.application_id;
         let Some(grant) = gateway::workflow_grant(tx, app, workflow).await? else {
-            return Ok(Outcome::AuthorityExceeded);
+            return Ok(Outcome::GatewayUnavailable);
         };
         let Some((text, digest)) = query_as::<_,(String,String)>(
             "SELECT c.catalog,c.digest FROM workflow_gateway_catalog_pin c JOIN workflow_invocation i
@@ -446,16 +447,18 @@ impl Item<'_> {
                AND i.request#>>'{target,contract,sourceId}'=i.target_identity->>'sourceId'
                AND i.request#>>'{target,contract,effect}'=i.target_identity->>'effect'
                AND i.request#>>'{target,contract,schemaDigest}'=i.target_identity->>'schemaDigest'")
-            .bind(app.0).bind(workflow.0).bind(attempt.ordinal).fetch_optional(&mut **tx).await? else {return Ok(Outcome::AuthorityExceeded)};
-        let tools = patina_tools::mcp::user_catalog::CatalogTools::decode(&text, &digest)
-            .map_err(|_| StoreError::LedgerInvariant)?;
+            .bind(app.0).bind(workflow.0).bind(attempt.ordinal).fetch_optional(&mut **tx).await? else {return Ok(Outcome::GatewayUnavailable)};
+        let Ok(tools) = patina_tools::mcp::user_catalog::CatalogTools::decode(&text, &digest)
+        else {
+            return Ok(Outcome::GatewayUnavailable);
+        };
         let contract: patina_contracts::v1::GatewayTarget =
             serde_json::from_value(self.request.input["target"]["contract"].clone())?;
         let Some(tool) = tools.find(&contract.source_id, &contract.name) else {
-            return Ok(Outcome::AuthorityExceeded);
+            return Ok(Outcome::GatewayUnavailable);
         };
         if contract.effect != tool.effect || contract.input_schema != tool.input_schema {
-            return Ok(Outcome::AuthorityExceeded);
+            return Ok(Outcome::GatewayUnavailable);
         }
         let definition = patina_contracts::v1::gateway_catalog_digest(std::slice::from_ref(tool))?;
         let write = tool.effect == patina_contracts::v1::GatewayEffect::Write;
@@ -497,7 +500,8 @@ impl Item<'_> {
             idempotency_key: self.request.key,
             request_digest: self.digest,
             include_receipt: false,
-            input: &json!({"kind":"gateway","target":request["target"],"arguments":arguments}),
+            input: &json!({"kind":"gateway","target":request["target"],"arguments":arguments,
+                "timeoutMs":request["limits"]["deadlineMs"]}),
             instructions: None,
             output_schema: request.get("outputSchema"),
             deadline_ms: None,
