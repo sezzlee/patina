@@ -31,7 +31,6 @@ use patina_store::{
         WorkerRegistration, append_run_event, claim_run, expire_queued_runs,
         fail_unhostable_box_runs, finish_run, recover_expired_runs, renew_lease,
     },
-    migrate,
     runs::{AcceptRunOutcome, RunAdmission, accept_run, request_run_cancel},
     sessions::{ActorScope, CreateSessionOutcome, create_session},
 };
@@ -129,11 +128,9 @@ pub(crate) struct Fixture {
 
 impl Fixture {
     pub(crate) async fn new(credential: Option<&str>) -> TestResult<Self> {
-        let url = env::var("TEST_DATABASE_URL").map_err(|_| "TEST_DATABASE_URL is required")?;
-        let pool = connect(&url)
+        let pool = connect(patina_store::test_database::url().await?)
             .await
             .map_err(|_| "worker test database connection failed")?;
-        migrate(&pool).await?;
         patina_store::execution::WorkerRegistration {
             instance_id: Uuid::nil(),
             slots: 1,

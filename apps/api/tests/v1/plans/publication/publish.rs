@@ -292,7 +292,7 @@ async fn rollback(f: Fixture) -> TestResult {
                     (LIKE public.catalog_publication_receipt INCLUDING ALL, CONSTRAINT fail_receipt CHECK(false))")
                     .execute(conn).await?;
                 Ok(())
-            })).connect(&env::var("TEST_DATABASE_URL")?).await?;
+            })).connect(patina_store::test_database::url().await?).await?;
     let result = patina_store::catalog::publication::publish(
         &pool,
         scope(&f),

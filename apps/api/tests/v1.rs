@@ -29,7 +29,7 @@ use axum::{
 };
 use patina_api::router;
 use patina_contracts::ApplicationId;
-use patina_store::{connect, migrate};
+use patina_store::connect;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use sqlx::{PgPool, query, query_scalar};
@@ -56,12 +56,9 @@ impl Fixture {
     }
 
     async fn with_profile(adapter: &str, kind: &str, deadline_ms: Option<i32>) -> TestResult<Self> {
-        let url = env::var("TEST_DATABASE_URL")
-            .map_err(|_| "set TEST_DATABASE_URL to run PostgreSQL integration tests")?;
-        let pool = connect(&url)
+        let pool = connect(patina_store::test_database::url().await?)
             .await
             .map_err(|_| "test database connection failed")?;
-        migrate(&pool).await?;
         patina_store::execution::WorkerRegistration {
             instance_id: Uuid::nil(),
             slots: 1,

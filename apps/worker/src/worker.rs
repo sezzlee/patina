@@ -1622,7 +1622,7 @@ mod notification_tests {
         use serde_json::json;
 
         let fixture = Fixture::new(None).await?;
-        let url = Zeroizing::new(std::env::var("TEST_DATABASE_URL")?);
+        let url = Zeroizing::new(patina_store::test_database::url().await?.to_owned());
         let mut worker = fixture
             .worker()
             .for_application(fixture.app)
@@ -1692,7 +1692,7 @@ mod notification_tests {
     #[tokio::test]
     async fn postgres_notifications_wake_dispatch_and_cancel_before_lease_renewal() -> TestResult {
         let fixture = Fixture::new(None).await?;
-        let url = Zeroizing::new(std::env::var("TEST_DATABASE_URL")?);
+        let url = Zeroizing::new(patina_store::test_database::url().await?.to_owned());
         let mut worker = fixture.worker().with_listen_url(Some(url));
         worker.timing.lease_ms = 60_000;
         let dispatch = Arc::new(Notify::new());

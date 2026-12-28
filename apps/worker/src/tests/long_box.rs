@@ -293,7 +293,7 @@ async fn long_profiles_keep_the_box_and_notify_capacity_on_create_and_release() 
         .execute(&fixture.pool)
         .await?;
     let mut notifications =
-        sqlx::postgres::PgListener::connect(&env::var("TEST_DATABASE_URL")?).await?;
+        sqlx::postgres::PgListener::connect(patina_store::test_database::url().await?).await?;
     notifications
         .listen(patina_store::notifications::BOX_CAPACITY)
         .await?;
