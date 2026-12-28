@@ -20,14 +20,13 @@ use oi_kit_provider_types::{
     thinking::ThinkingEffort,
 };
 use patina_contracts::{
-    admin::{ModelCallUsage, ProviderFailureDetail, SandboxMode},
+    admin::{ModelCallUsage, SandboxMode},
     v1::{
         ContextCompactionPhase, ContextTrimmed, FailureCode, FailureReason, LimitReason,
         RunFailure, RunResult, WebCitation,
     },
 };
 use patina_store::{
-    StoreError,
     costs::{Completion, ModelCallId, Purpose},
     execution::{
         ADAPTER, ClaimedRun, EffectiveSearchMode, EffectiveWebSearch, Finished, LeaseState,
@@ -48,8 +47,11 @@ use sqlx::PgPool;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
+use crate::model_request::ModelRequest;
 use crate::parked_results::{ParkedResults, SavedResult};
-
+use crate::run_error::{
+    PendingPark, RunError, SANDBOX_LOST, deadline_exceeded, failure, rate_limited_failure,
+};
 use crate::subscriptions::SubscriptionSource;
 
 mod attempts;
@@ -58,7 +60,6 @@ mod context;
 mod control;
 mod delegation;
 mod discovery;
-pub(crate) use discovery::UNAVAILABLE;
 mod evidence;
 mod interruption;
 pub(crate) use interruption::Interrupted;
@@ -99,174 +100,6 @@ pub(crate) async fn save_prefix(
     Ok(())
 }
 
-pub(crate) struct ModelRequest<'a> {
-    context_remaining: Option<usize>,
-    generation: patina_store::costs::Generation,
-    input_estimate: usize,
-    pub config: &'a ModelConfig,
-    pub instructions: &'a str,
-    pub messages: &'a [Message],
-    pub tools: &'a [Tool],
-}
-
-pub(crate) enum RunError {
-    Handover,
-    Cancelled,
-    BoxMutationUncertain,
-    FenceLost,
-    Store,
-    Failed(RunFailure),
-    ProviderFailed(RunFailure, Box<ProviderFailureDetail>),
-    RequestRejected(RunFailure, Box<ProviderFailureDetail>),
-    Limit(LimitReason, Option<chrono::DateTime<chrono::Utc>>),
-    RateLimited(Option<Duration>, Box<ProviderFailureDetail>),
-    ContextLengthExceeded(Option<Box<ProviderFailureDetail>>),
-    /// A call became an external task: the worker saves the run's workspace, then parks it.
-    Park(Box<PendingPark>),
-    /// The run parked on an external task and gave back its lease; a later claim resumes it.
-    Parked,
-}
-
-/// A run's saved turn and the external task it waits on, not yet parked.
-pub(crate) struct PendingPark {
-    tool_call_id: uuid::Uuid,
-    call: Box<patina_tools::ParkedCall>,
-    checkpoint: String,
-}
-
-impl PendingPark {
-    #[cfg(test)]
-    pub(crate) fn fixture(server_id: uuid::Uuid) -> Self {
-        Self {
-            tool_call_id: uuid::Uuid::now_v7(),
-            call: Box::new(patina_tools::ParkedCall::Task(patina_tools::RemoteTask {
-                server_id,
-                server_url: "https://mcp.example/mcp".to_owned(),
-                operation_id: None,
-                grant_generation: None,
-                task_id: zeroize::Zeroizing::new("t-1".to_owned()),
-                ttl: None,
-                created_at: String::new(),
-                poll_after: Duration::ZERO,
-            })),
-            checkpoint: "{}".to_owned(),
-        }
-    }
-
-    /// Parks the run under its fence.
-    pub(crate) async fn commit(
-        &self,
-        pool: &PgPool,
-        run: patina_store::execution::RunFence,
-        partial: Option<&patina_store::session_history::PartialTurn>,
-    ) -> RunError {
-        use patina_store::mcp_tasks::{Destination, Park, Parked, park_call_with_history};
-        use patina_tools::ParkedCall;
-
-        let remote;
-        let destination = match self.call.as_ref() {
-            ParkedCall::Member(any) => Destination::Member(*any),
-            ParkedCall::Children { group_id, mode } => Destination::Children {
-                group_id: *group_id,
-                mode: *mode,
-            },
-            ParkedCall::Workflow {
-                snapshot,
-                index,
-                digest,
-                input,
-            } => Destination::Workflow {
-                snapshot: *snapshot,
-                index: *index,
-                digest,
-                input,
-            },
-            ParkedCall::Box(request) => Destination::Box(request),
-            ParkedCall::Input(wait) => Destination::Input(wait),
-            ParkedCall::Task(task) => {
-                remote = Park {
-                    tool_call_id: self.tool_call_id,
-                    server_id: task.server_id,
-                    server_url: &task.server_url,
-                    operation_id: task.operation_id,
-                    grant_generation: task.grant_generation,
-                    task_id: &task.task_id,
-                    expires_at: crate::gateway::tasks::task_expiry(&task.created_at, task.ttl),
-                    poll_after: task.poll_after,
-                    checkpoint: &self.checkpoint,
-                };
-                Destination::Task(&remote)
-            }
-        };
-        let parked = park_call_with_history(
-            pool,
-            run,
-            self.tool_call_id,
-            &self.checkpoint,
-            destination,
-            partial,
-        )
-        .await;
-        let parked = if let Ok(Parked::WorkflowRefused(reason)) = parked {
-            patina_store::mcp_tasks::reject_workflow(
-                pool,
-                run,
-                self.tool_call_id,
-                &self.checkpoint,
-                reason,
-                partial,
-            )
-            .await
-        } else {
-            parked
-        };
-        RunError::park_result(&parked)
-    }
-}
-
-impl RunError {
-    pub(super) fn park_result(
-        parked: &Result<patina_store::mcp_tasks::Parked, StoreError>,
-    ) -> Self {
-        use patina_store::mcp_tasks::Parked;
-        match parked {
-            Ok(Parked::Parked) => RunError::Parked,
-            Ok(Parked::FenceLost) => RunError::FenceLost,
-            Ok(Parked::CancelRequested) => RunError::Cancelled,
-            Ok(Parked::DeadlineExceeded) => deadline_exceeded(),
-            Ok(Parked::ServerUnavailable) => RunError::Failed(failure(
-                FailureCode::ToolGatewayUnavailable,
-                "The MCP server for the task was deleted.",
-            )),
-            Ok(Parked::Refused) => RunError::Failed(failure(
-                FailureCode::Internal,
-                "The run could not wait for its external task.",
-            )),
-            // Empty joins finish inline before the worker releases the turn.
-            Ok(Parked::Immediate(_) | Parked::WorkflowRefused(_)) | Err(_) => RunError::Store,
-        }
-    }
-}
-
-pub(crate) const SANDBOX_LOST: &str = "The run lost its sandbox.";
-pub(crate) const SANDBOX_LEASE_EXPIRED: &str = "The run's sandbox lease expired.";
-
-impl RunError {
-    pub(crate) fn sandbox_stopped(mutation_pending: bool, message: &str) -> Self {
-        if mutation_pending {
-            Self::BoxMutationUncertain
-        } else {
-            Self::Failed(failure(FailureCode::Internal, message))
-        }
-    }
-}
-
-impl From<StoreError> for RunError {
-    fn from(_: StoreError) -> Self {
-        Self::Store
-    }
-}
-
 fn profile_revoked() -> RunError {
     RunError::Failed(failure(
         FailureCode::UnsupportedCapability,
@@ -278,117 +111,11 @@ fn model_call_limit_exceeded() -> RunError {
     RunError::Limit(LimitReason::ModelCalls, None)
 }
 
-fn deadline_exceeded() -> RunError {
-    RunError::Failed(failure(
-        FailureCode::DeadlineExceeded,
-        "The run exceeded its deadline.",
-    ))
-}
-
-pub(crate) fn failure(code: FailureCode, message: &str) -> RunFailure {
-    RunFailure {
-        message: message.to_owned(),
-        reason: match code {
-            FailureCode::DeadlineExceeded => Some(FailureReason::Deadline),
-            FailureCode::ModelCallLimitExceeded => Some(FailureReason::ModelCalls),
-            _ => None,
-        },
-        code,
-    }
-}
-
 fn output_limit(message: &str) -> RunError {
     RunError::Failed(RunFailure {
         reason: Some(FailureReason::OutputLimit),
         ..failure(FailureCode::ProviderError, message)
     })
-}
-
-impl RunError {
-    pub(crate) fn from_provider(error: ProviderError, provider: &str, model: &str) -> Self {
-        let (error, http_status, error_type, error_code, detail_message) = match error {
-            ProviderError::Http {
-                status,
-                error_type,
-                error_code,
-                message,
-                source,
-            } => (
-                *source,
-                Some(status.as_u16()),
-                error_type,
-                error_code,
-                message,
-            ),
-            error => (error, None, None, None, None),
-        };
-        if let Some((reason, delay)) = patina_providers::refusal(&error) {
-            let reset = delay
-                .and_then(|delta| chrono::TimeDelta::from_std(delta).ok())
-                .and_then(|delta| chrono::Utc::now().checked_add_signed(delta));
-            return Self::Limit(reason, reset);
-        }
-        // Billing also treats auth, quota and configuration errors as pre-generation
-        // failures. Only bad input warrants discarding history. Some adapters report
-        // invalid images without an HTTP envelope.
-        let rejected = matches!(http_status, None | Some(400 | 413 | 415 | 422))
-            && matches!(
-                error,
-                ProviderError::RequestFailed(_)
-                    | ProviderError::InvalidValue(_)
-                    | ProviderError::Refusal { .. }
-            );
-        let detail = Box::new(ProviderFailureDetail {
-            provider: provider.chars().take(100).collect(),
-            model: model.chars().take(200).collect(),
-            http_status,
-            error_type,
-            error_code,
-            message: detail_message,
-        });
-        let (code, message) = match error {
-            ProviderError::RateLimitExceeded { retry_delay, .. } => {
-                return Self::RateLimited(retry_delay, detail);
-            }
-            ProviderError::ContextLengthExceeded(_) => {
-                return Self::ContextLengthExceeded(Some(detail));
-            }
-            ProviderError::Authentication(_) | ProviderError::NotConfigured => (
-                FailureCode::ProviderAuthExpired,
-                "The model provider did not accept the credential.",
-            ),
-            ProviderError::ServerError(_) | ProviderError::NetworkError(_) => (
-                FailureCode::ProviderUnavailable,
-                "The model provider could not be reached.",
-            ),
-            ProviderError::Refusal { .. } => {
-                (FailureCode::ProviderError, "The model refused the request.")
-            }
-            _ => (
-                FailureCode::ProviderError,
-                "The model provider could not complete the request.",
-            ),
-        };
-        if rejected {
-            Self::RequestRejected(failure(code, message), detail)
-        } else {
-            Self::ProviderFailed(failure(code, message), detail)
-        }
-    }
-}
-
-pub(super) fn rate_limited_failure() -> RunFailure {
-    failure(
-        FailureCode::ProviderRateLimited,
-        "The model provider is rate limiting requests.",
-    )
-}
-
-pub(super) fn context_length_failure() -> RunFailure {
-    failure(
-        FailureCode::ProviderError,
-        "The conversation is too long for the model's context window.",
-    )
 }
 
 #[derive(Deserialize)]

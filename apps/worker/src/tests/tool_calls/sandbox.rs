@@ -14,7 +14,7 @@ impl Dispatcher for GatewayDelivery<'_> {
     }
 
     async fn dispatch(&self, _: &str, _: &Value, context: &DispatchContext<'_>) -> DispatchOutcome {
-        crate::gateway::fit_result(gateway_result_fixture(), context, self.0).await
+        crate::delivery::fit_result(gateway_result_fixture(), context, self.0).await
     }
 }
 

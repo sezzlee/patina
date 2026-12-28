@@ -51,7 +51,7 @@ enum Reply {
     Text(String),
     Round(CallRound),
 }
-use crate::agent::{RunError, failure};
+use crate::run_error::{RunError, failure};
 use patina_store::gateway::credential::{self, Credential, CredentialError};
 
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(10);

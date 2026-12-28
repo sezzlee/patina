@@ -6,7 +6,8 @@ use patina_tools::{
     ToolOutput,
 };
 
-use crate::agent::{ModelSource, RemoteTools, RunError};
+use crate::agent::{ModelSource, RemoteTools};
+use crate::run_error::RunError;
 
 use super::*;
 

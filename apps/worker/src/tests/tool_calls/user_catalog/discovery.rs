@@ -66,7 +66,7 @@ async fn adding_a_tool_keeps_the_prompt_prefix_and_only_the_pinned_read_can_run(
     assert_eq!(page["tools"].as_array().unwrap().len(), 1);
     assert_eq!(page["tools"][0]["ref"], case.reference(false));
     assert_eq!(responses[0][0].2, responses[2][0].2);
-    assert_eq!(responses[3][0].2, crate::agent::UNAVAILABLE);
+    assert_eq!(responses[3][0].2, crate::gateway::UNAVAILABLE);
     let prompts = provider.prompts.lock().unwrap();
     assert_eq!(prompts.len(), 5);
     for pair in prompts.windows(2) {
@@ -124,7 +124,7 @@ async fn removing_or_revising_a_read_redacts_replay_and_keeps_the_pinned_write()
         }
         assert_eq!(
             provider.responses.lock().unwrap()[2][0].2,
-            crate::agent::UNAVAILABLE
+            crate::gateway::UNAVAILABLE
         );
         let script = case.script.lock().unwrap();
         let [(read, None), (write, Some(claims))] = script.calls.as_slice() else {

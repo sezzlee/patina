@@ -1,6 +1,5 @@
 use std::time::{Duration, SystemTime};
 
-use crate::agent::{ModelRequest, RunError, failure};
 use oi_kit_provider_types::{base::MessageStream, errors::ProviderError};
 use patina_contracts::{
     admin::SubscriptionProvider,
@@ -27,6 +26,9 @@ use tokio::{
     time::{Instant, sleep, timeout_at},
 };
 use tokio_util::sync::CancellationToken;
+
+use crate::model_request::ModelRequest;
+use crate::run_error::{RunError, failure};
 
 const REFRESH_SOON: Duration = Duration::from_secs(60);
 const RUN_WAIT: Duration = Duration::from_secs(90);

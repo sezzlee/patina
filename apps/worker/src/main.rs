@@ -1,7 +1,10 @@
 mod admission;
 mod agent;
+mod delivery;
 mod gateway;
+mod model_request;
 mod parked_results;
+mod run_error;
 mod session_files;
 mod skills;
 mod subscriptions;

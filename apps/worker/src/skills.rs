@@ -21,7 +21,7 @@ use tokio::time::{Instant, timeout_at};
 use tokio_util::sync::CancellationToken;
 use tracing::warn;
 
-use crate::gateway::fit_result;
+use crate::delivery::fit_result;
 
 pub(crate) const TOOL_NAME: &str = "skill";
 use patina_execution::skill::{MANIFEST as SKILL_MD, MAX_PATH_BYTES as PATH_MAX};

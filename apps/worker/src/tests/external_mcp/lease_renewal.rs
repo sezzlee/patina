@@ -30,7 +30,7 @@ async fn wait_for_blocked_renewal(pool: &PgPool, blocker_pid: i32) -> TestResult
 }
 
 async fn park_while_lease_renewal_holds_run_lock(interrupt_first: bool) -> TestResult {
-    use crate::agent::PendingPark;
+    use crate::run_error::PendingPark;
 
     let fixture = Fixture::new(None).await?;
     let (claim, server) = enqueue_with_server(&fixture).await?;

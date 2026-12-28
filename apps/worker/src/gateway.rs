@@ -1,4 +1,3 @@
-// file-length-exemption: Gateway preparation and dispatch share the pinned tools and per-application concurrency limit.
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, PoisonError},
@@ -6,9 +5,7 @@ use std::{
 };
 
 use patina_contracts::{ApplicationId, v1::FailureCode};
-use patina_execution::{
-    ClientError, MAX_RESULT_BYTES, MAX_RUN_RESULT_BYTES, OperationOutcome, RESULTS_DIRECTORY,
-};
+use patina_execution::MAX_RUN_RESULT_BYTES;
 use patina_store::{
     execution::RunFence,
     gateway::{
@@ -32,7 +29,8 @@ use tokio::{
 };
 use uuid::Uuid;
 
-use crate::agent::{RunError, failure};
+use crate::delivery::fit_result;
+use crate::run_error::{RunError, failure};
 
 pub(crate) mod external;
 pub(crate) mod platform;
@@ -587,6 +585,8 @@ fn validate_direct_result(
     Ok(model)
 }
 
+pub(crate) const UNAVAILABLE: &str = "Tool unavailable. Search again with search_tools.";
+
 fn dispatch_failure(
     error: &GatewayError,
     context: &DispatchContext<'_>,
@@ -602,7 +602,7 @@ fn dispatch_failure(
         return DispatchOutcome::Rejected;
     }
     if tool.user.is_some() && !context.was_sent() && matches!(error, GatewayError::Policy) {
-        return DispatchOutcome::RejectedWithMessage(crate::agent::UNAVAILABLE.into());
+        return DispatchOutcome::RejectedWithMessage(UNAVAILABLE.into());
     }
     if context.workflow_schema().is_some()
         && matches!(error, GatewayError::Schema | GatewayError::Limit)
@@ -620,127 +620,6 @@ fn gateway_failure(error: &GatewayError) -> DispatchOutcome {
         return DispatchOutcome::RejectedWithMessage(error.to_string());
     }
     DispatchOutcome::Failed(ToolOutput::text(error.to_string(), None))
-}
-
-pub(crate) async fn fit_result(
-    model: String,
-    context: &DispatchContext<'_>,
-    workspace: Option<&patina_worker::box_tools::BoxTools<'_>>,
-) -> DispatchOutcome {
-    let limit = mcp::MODEL_BYTES.min(context.output_limit());
-    if context.workflow_schema().is_some() || model.len() <= limit {
-        return DispatchOutcome::Succeeded(ToolOutput::text(model, None));
-    }
-    if let Some(workspace) = workspace {
-        deliver(workspace, model, context).await
-    } else {
-        DispatchOutcome::Failed(ToolOutput::text(
-            format!(
-                "The response exceeds the {limit}-byte limit. A smaller page or narrower request is needed."
-            ),
-            None,
-        ))
-    }
-}
-
-async fn deliver(
-    workspace: &patina_worker::box_tools::BoxTools<'_>,
-    result: String,
-    context: &DispatchContext<'_>,
-) -> DispatchOutcome {
-    let size = result.len();
-    let limit = mcp::MODEL_BYTES.min(context.output_limit());
-    let longest_path = format!("{RESULTS_DIRECTORY}/{}-{}.json", Uuid::nil(), u64::MAX);
-    if size > MAX_RESULT_BYTES || result_reference(&longest_path, size, None).len() > limit {
-        return delivery_limit(size);
-    }
-    let preview = serde_json::from_str::<Value>(&result)
-        .ok()
-        .map(|value| preview(&value, 0));
-    match workspace
-        .deliver_result(result.into_bytes().into(), context)
-        .await
-    {
-        Ok((path, OperationOutcome::ResultDelivered)) if !context.cancellation().is_cancelled() => {
-            let mut model = result_reference(&path, size, preview);
-            if model.len() > limit {
-                model = result_reference(&path, size, None);
-            }
-            DispatchOutcome::Succeeded(ToolOutput::text(
-                model,
-                Some(if workspace.pending() {
-                    format!("Gateway result saved ({size} bytes).")
-                } else {
-                    format!("Gateway result delivered to box ({size} bytes).")
-                }),
-            ))
-        }
-        Ok((_, OperationOutcome::OutputLimit)) | Err(ClientError::ResultLimit) => {
-            delivery_limit(size)
-        }
-        Err(ClientError::SessionResultLimit) => {
-            let note = "Full output not kept. Session limit.";
-            let model = preview
-                .map(|preview| json!({"message": note, "preview": preview}).to_string())
-                .filter(|model| model.len() <= limit)
-                .unwrap_or_else(|| json!({"message": note}).to_string());
-            DispatchOutcome::Succeeded(ToolOutput::text(model, None))
-        }
-        Ok((_, OperationOutcome::Cancelled | OperationOutcome::ResultDelivered))
-        | Err(ClientError::Cancelled) => DispatchOutcome::Rejected,
-        Err(ClientError::UnknownOutcome { .. }) => DispatchOutcome::Uncertain,
-        Ok(_) | Err(_) => DispatchOutcome::Failed(ToolOutput::text(
-            "Could not deliver the gateway result to the box.".into(),
-            Some(format!("Gateway result delivery failed ({size} bytes).")),
-        )),
-    }
-}
-
-fn delivery_limit(size: usize) -> DispatchOutcome {
-    DispatchOutcome::Failed(ToolOutput::text(
-        GatewayError::Limit.to_string(),
-        Some(format!(
-            "Gateway result exceeds the delivery budget ({size} bytes)."
-        )),
-    ))
-}
-
-fn result_reference(path: &str, size: usize, preview: Option<Value>) -> String {
-    let mut result = json!({
-        "path": path,
-        "size_bytes": size,
-    });
-    if let Some(preview) = preview {
-        result["preview"] = preview;
-        result["message"] = "Open the full result with Read or Grep.".into();
-    }
-    result.to_string()
-}
-
-fn preview(value: &Value, depth: usize) -> Value {
-    const ITEMS: usize = 3;
-    const CHARS: usize = 80;
-    match value {
-        Value::Array(values) => json!({
-            "type": "array",
-            "items": values.len(),
-            "first_items": values.iter().take(if depth < 2 { ITEMS } else { 0 })
-                .map(|value| preview(value, depth + 1)).collect::<Vec<_>>(),
-        }),
-        Value::Object(fields) => json!({
-            "type": "object",
-            "fields": fields.len(),
-            "first_fields": fields.iter().take(if depth < 3 { ITEMS } else { 0 })
-                .map(|(key, value)| (key.chars().take(CHARS).collect::<String>(), preview(value, depth + 1)))
-                .collect::<serde_json::Map<_, _>>(),
-        }),
-        Value::String(value) => json!({
-            "type": "string",
-            "size_bytes": value.len(),
-            "prefix": value.chars().take(CHARS).collect::<String>(),
-        }),
-        value => value.clone(),
-    }
 }
 
 pub(crate) struct RunTools<'a> {
@@ -953,104 +832,4 @@ impl Dispatcher for RunTools<'_> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn gateway_delivery_respects_the_model_budget_and_preview_bounds() {
-        let cancel = tokio_util::sync::CancellationToken::new();
-        let context = DispatchContext::new(&cancel).with_output_limit(512);
-        let record = json!({"orders":[
-            {"text":"a".repeat(10_000)},
-            {"id":"two"},
-            {"id":"three"},
-            {"id":"do-not-preview"},
-        ]});
-        let compact = result_reference("@results/test.json", 10_000, Some(preview(&record, 0)));
-        let output: Value = serde_json::from_str(&compact).unwrap();
-        assert_eq!(output["preview"]["first_fields"]["orders"]["items"], 4);
-        assert_eq!(output["size_bytes"], 10_000);
-        assert!(compact.len() < 1_024);
-        assert!(!compact.contains("do-not-preview"));
-        assert!(matches!(
-            fit_result(record.to_string(), &context, None).await,
-            DispatchOutcome::Failed(output) if output.model == "The response exceeds the 512-byte limit. A smaller page or narrower request is needed."
-        ));
-        assert!(matches!(
-            fit_result("[]".to_owned(), &context, None).await,
-            DispatchOutcome::Succeeded(output) if output.model == "[]"
-        ));
-    }
-
-    #[tokio::test]
-    async fn gateway_write_is_rejected_before_acquiring_a_permit_or_contacting_the_store() {
-        let pool = sqlx::postgres::PgPoolOptions::new()
-            .connect_lazy("postgres://test:test@127.0.0.1:1/test")
-            .unwrap();
-        let app = ApplicationId(Uuid::new_v4());
-        let limit = Gateways::default().limit(app);
-        let _held = limit.permits.acquire_many(4).await.unwrap();
-        let name = "mcp_fixture_write";
-        let gateway = GatewayTools {
-            catalogs: Arc::default(),
-            scope:None, server: "fixture".into(),
-            tenant: "tenant".into(),
-            actor: "actor".into(),
-            registration: 1,
-            pool: &pool,
-            run: RunFence { application_id: app, run_id: patina_contracts::RunId(Uuid::new_v4()), fence: 1 },
-            deadline: Some(Instant::now()),
-            limit: Arc::clone(&limit),
-            timeout: Duration::ZERO,
-            tools: HashMap::from([(name.to_owned(), RemoteTool {
-                user:None, original_name: "Write".into(),
-                effect: Effect::Write,
-                definition: serde_json::from_value(json!({
-                    "description":"Write a record","inputSchema":{"type":"object"},"readOnly":false,
-                })).unwrap(),
-            })]),
-        };
-        let cancellation = tokio_util::sync::CancellationToken::new();
-        let context = DispatchContext::new(&cancellation);
-        assert!(
-            matches!(gateway.dispatch(name, &json!({}), &context, None).await,
-            DispatchOutcome::RejectedWithMessage(message) if message.contains("Gateway write"))
-        );
-        assert!(!context.was_sent());
-    }
-
-    #[tokio::test]
-    async fn gateway_server_limit_releases_dropped_requests_and_observes_retry_after() {
-        let gateways = Gateways::default();
-        let limit = gateways.limit(ApplicationId(Uuid::new_v4()));
-        let deadline = Instant::now() + Duration::from_secs(1);
-        let hold = || limit.run(deadline, std::future::pending::<Result<(), GatewayError>>());
-        let mut active = [
-            Box::pin(hold()),
-            Box::pin(hold()),
-            Box::pin(hold()),
-            Box::pin(hold()),
-            Box::pin(hold()),
-        ];
-        for request in &mut active {
-            let state =
-                std::future::poll_fn(|cx| std::task::Poll::Ready(request.as_mut().poll(cx))).await;
-            assert!(state.is_pending());
-        }
-        assert_eq!(limit.permits.available_permits(), 0);
-        drop(active);
-        assert_eq!(limit.permits.available_permits(), 4);
-        assert!(matches!(
-            limit
-                .run(deadline, async {
-                    Err::<(), _>(GatewayError::RateLimited(Some(Duration::from_secs(2))))
-                })
-                .await,
-            Err(GatewayError::RateLimited(Some(_)))
-        ));
-        assert!(matches!(
-            limit.run(deadline, async { Ok(()) }).await,
-            Err(GatewayError::RateLimited(None))
-        ));
-    }
-}
+mod tests;
