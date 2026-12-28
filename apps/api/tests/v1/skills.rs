@@ -14,7 +14,7 @@ use patina_api::{GitHubBases, router_with_github_bases};
 use patina_tools::skill::MAX_ZIP_BYTES;
 use tar::{Builder as TarBuilder, Header};
 
-use super::{Reply, TestResult, application, call, connect, env, migrate};
+use super::{Reply, TestResult, application, call, connect};
 
 const ADMIN: &str = "skills-test-operator";
 // Two ZIPs containing only SKILL.md for http-skill, with distinct descriptions.
@@ -40,12 +40,9 @@ async fn fixture() -> TestResult<(Router, sqlx::PgPool)> {
 }
 
 async fn fixture_with_bases(bases: GitHubBases) -> TestResult<(Router, sqlx::PgPool)> {
-    let url = env::var("TEST_DATABASE_URL")
-        .map_err(|_| "set TEST_DATABASE_URL to run PostgreSQL integration tests")?;
-    let pool = connect(&url)
+    let pool = connect(patina_store::test_database::url().await?)
         .await
         .map_err(|_| "test database connection failed")?;
-    migrate(&pool).await?;
     let router = router_with_github_bases(
         pool.clone(),
         Duration::from_millis(20),

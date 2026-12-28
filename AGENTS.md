@@ -82,13 +82,13 @@ pnpm dev                    # API :3000, worker and panel :3100 on the patina_de
 
 `pnpm dev` (`deploy/dev/run.sh`) generates development keys once into `~/.config/patina/dev.env`. Antigravity sign-in also needs `ANTIGRAVITY_CLIENT_ID` and `ANTIGRAVITY_CLIENT_SECRET` added to that file.
 
-Database tests use a real PostgreSQL instance reachable at `TEST_DATABASE_URL` (for example, `postgres://localhost:5432/patina` on `main`). Export the test-only keys from the `env` block of `.github/workflows/ci.yml` (`GATEWAY_GRANT_KEY_HEX`, `MCP_OAUTH_KEY_*`, `ROUTER_PUBLIC_URL`, `ROUTER_SIGNING_*`). Without the signing key, gateway write tests reject the call before approval.
+Run PostgreSQL tests in `patina-store`, `patina-api` and `patina-worker` with nextest and a role with `CREATEDB`. Set `TEST_DATABASE_URL` to a separate base database for each worktree or concurrent nextest run (`createdb -h localhost patina_<branch>`). The helper rejects plain `cargo test` because it runs multiple tests in one process.
 
-Use a separate base database for each worktree or concurrent nextest run (`createdb -h localhost patina_<branch>`). Keep `patina` at `main`'s migrations. Drop a branch's database only when nothing uses it anymore.
+Use `patina_store::test_database::url().await?` for every pool and listener. The helper caches a migrated template per base database and migration digest. Each test gets a fresh copy in its nextest slot. All fixtures in the test share that copy. Migration tests can use `empty_url()` to start with an empty database.
 
-Run PostgreSQL tests in `patina-store` with nextest and a role with `CREATEDB`. Use `patina_store::test_database::url().await?` for every connection. The helper caches a migrated template per base and migration digest, recreates one database per nextest slot and shares it across fixtures in the same test. Migration tests can request an empty database. Plain `cargo test` shares a process across tests, so the helper refuses it.
+Export the test-only keys from the `env` block of `.github/workflows/ci.yml` (`GATEWAY_GRANT_KEY_HEX`, `MCP_OAUTH_KEY_*`, `ROUTER_PUBLIC_URL`, `ROUTER_SIGNING_*`). Without the signing key, gateway write tests reject the call before approval.
 
-API and worker tests still share the base database. Run those suites on a fresh database, as CI does. Scope each test to its own rows and serialize tests that depend on global views with `threads-required = 'num-test-threads'` in `.config/nextest.toml`. Investigate failures that only appear under concurrency before rerunning them.
+Investigate failures that only appear under concurrency before rerunning them.
 
 Tests never call a real provider. To try a credential by hand, `cargo run -p patina-providers --example smoke` sends one prompt (its header shows how); `chatgpt-login` signs in with the device code and writes the tokens to a file that `*-tokens.json` keeps out of git.
 

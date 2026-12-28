@@ -17,10 +17,9 @@ const KEY: &str = "fixture-key-123456789";
 const ADMIN: &str = "fixture-admin-token";
 
 #[tokio::test]
-async fn provider_key_create_verifies_anthropic_and_gemini_and_profiles_use_discovered_models() {
-    let database_url = zeroize::Zeroizing::new(std::env::var("TEST_DATABASE_URL").unwrap());
-    let pool = patina_store::connect(&database_url).await.unwrap();
-    patina_store::migrate(&pool).await.unwrap();
+async fn provider_key_create_verifies_anthropic_and_gemini_and_profiles_use_discovered_models()
+-> Result<(), Box<dyn std::error::Error>> {
+    let pool = patina_store::connect(patina_store::test_database::url().await?).await?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move {
@@ -103,6 +102,7 @@ async fn provider_key_create_verifies_anthropic_and_gemini_and_profiles_use_disc
         check_model_policy(&router, &name, &reference, model, provider).await;
     }
     server.abort();
+    Ok(())
 }
 
 async fn check_model_policy(
