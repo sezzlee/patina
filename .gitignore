@@ -28,3 +28,4 @@ coverage/
 .envrc
 .DS_Store
 /vendor/oi-kit-provider-types/target
+__pycache__/

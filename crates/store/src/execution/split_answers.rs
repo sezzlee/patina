@@ -15,7 +15,7 @@ use crate::{
     ledger::{Guard, Outcome, Transition, Wait},
     run::fence::{RunFence, lock_run_fence},
     session::session_history::HistoryTurn,
-    waits::mcp_tasks,
+    waits::parking,
 };
 
 // Only ordinary terminal outcomes release a successful answer. An uncertain
@@ -102,7 +102,7 @@ pub(super) async fn park(
     if parked.rows_affected() == 0 || guard.apply(conn, wait).await? != Outcome::Applied(()) {
         return Ok(FinishState::FenceLost);
     }
-    mcp_tasks::end_attempt(conn, run).await?;
+    parking::end_attempt(conn, run).await?;
     Ok(FinishState::Finished)
 }
 

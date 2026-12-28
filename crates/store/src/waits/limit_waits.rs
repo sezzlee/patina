@@ -13,7 +13,10 @@ use crate::{
     access::scope::ActorScope,
     ledger::{Guard, Outcome, PoolState, Transition, Wait},
     run::fence::RunFence,
-    waits::mcp_tasks::{self, Parked},
+    waits::{
+        parking::{self, Parked},
+        wakeup,
+    },
 };
 
 pub async fn park(
@@ -38,8 +41,7 @@ pub async fn park_with_history(
     let Some(guard) = Guard::for_fence(&mut tx, run).await? else {
         return Ok(Parked::FenceLost);
     };
-    let check =
-        mcp_tasks::lock_for_park(&mut tx, run, None, None, Uuid::nil(), false, true).await?;
+    let check = parking::lock_for_park(&mut tx, run, None, None, Uuid::nil(), false, true).await?;
     if check != Parked::Parked {
         return Ok(check);
     }
@@ -99,7 +101,7 @@ pub async fn park_with_history(
     {
         return Ok(Parked::DeadlineExceeded);
     }
-    mcp_tasks::end_attempt(&mut tx, run).await?;
+    parking::end_attempt(&mut tx, run).await?;
     query(
         "INSERT INTO run_event(application_id,run_id,seq,type,payload)
            VALUES ($1,$2,$3,'status.changed',$4)",
@@ -170,7 +172,7 @@ async fn locked(
     app: ApplicationId,
     id: RunId,
 ) -> Result<Option<Waiting>, StoreError> {
-    mcp_tasks::lock_input_workflow(tx, app, id).await?;
+    parking::lock_input_workflow(tx, app, id).await?;
     Ok(query_as(
         "SELECT r.wait_generation AS generation,r.limit_wait AS info,
                 r.execution_root_id AS root,
@@ -595,7 +597,7 @@ async fn wake(
     .bind(probe)
     .execute(&mut **tx)
     .await?;
-    mcp_tasks::wake(tx, app, id).await?;
+    wakeup::wake(tx, app, id).await?;
     Ok(true)
 }
 

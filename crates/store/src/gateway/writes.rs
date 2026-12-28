@@ -226,7 +226,7 @@ pub(crate) async fn prepare(
     )
     .await?;
     if row.user_catalog_digest.is_some() {
-        crate::waits::run_inputs::store_catalog_arguments(
+        crate::waits::run_inputs::continuation::store_catalog_arguments(
             tx,
             run,
             input_id,
