@@ -94,6 +94,8 @@ Tests never call a real provider. To try a credential by hand, `cargo run -p pat
 
 The toolchain is pinned in `rust-toolchain.toml`. In `.github/workflows/ci.yml`, the `check` job runs `just check` and three `test` shards split the workspace tests. The box tests run once, as root, on shard 1.
 
+On `main`, `check` and test shard 2 save Rust caches twice a week and when Rust dependencies, the toolchain or `ci.yml` change. Pull requests only restore caches, and OpenAPI shares the workspace test cache.
+
 ## Conventions
 
 - Lints are set once in the workspace `Cargo.toml` (clippy `all` denied, `pedantic` warned, `unsafe_code` forbidden). Silence a lint with `#[expect(...)]` and a reason, never `#[allow(...)]`.

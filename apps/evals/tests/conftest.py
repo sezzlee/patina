@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import secrets
 import signal
 import socket
@@ -18,6 +19,28 @@ from patina_eval.suites.mcp import grant
 from patina_eval.suites.orders import Orders
 
 ROOT = Path(__file__).resolve().parents[3]
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_collection_modifyitems(config, items):
+    shard = os.getenv("PATINA_EVAL_SHARD")
+    if shard is None:
+        return
+
+    if not re.fullmatch(r"[1-9][0-9]*/[1-9][0-9]*", shard):
+        raise pytest.UsageError(
+            "PATINA_EVAL_SHARD must be two positive integers, e.g. 1/2"
+        )
+    index, total = map(int, shard.split("/"))
+    if index > total:
+        raise pytest.UsageError(f"PATINA_EVAL_SHARD={shard} exceeds the shard count")
+
+    selected = items[index - 1 :: total]
+    if not selected:
+        raise pytest.UsageError(f"PATINA_EVAL_SHARD={shard} selected no tests")
+    deselected = [item for i, item in enumerate(items) if i % total != index - 1]
+    config.hook.pytest_deselected(items=deselected)
+    items[:] = selected
 
 
 @dataclass(repr=False)

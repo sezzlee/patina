@@ -1,46 +1,74 @@
 name: npm-publish
 
-# Publishes the TypeScript packages through npm trusted publishing (OIDC), so no
-# token or one-time password is involved. npm accepts the identity only from the
-# public mirror, which package.json `repository.url` points at, hence the guard.
+# npm trusts this workflow on the public mirror named in package.json.
 on:
   workflow_dispatch:
 
-permissions:
-  contents: read
-  id-token: write
+permissions: {}
 
 concurrency:
   group: npm-publish
   cancel-in-progress: false
 
 jobs:
-  publish:
+  build:
     if: github.repository == 'sezzlee/patina' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    environment: npm
+    timeout-minutes: 10
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
-          registry-url: https://registry.npmjs.org
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - run: npm install --global npm@^11.5.1
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @sezzlee/patina-contracts build
       - run: pnpm --filter @sezzlee/patina-client build
-      # pnpm pack rewrites the client's workspace:* dependency to the exact
-      # contracts version; npm publish then handles the OIDC exchange.
+      # pnpm pack replaces the client's workspace:* dependency with the contracts version.
+      - run: pnpm --filter @sezzlee/patina-contracts pack --out "$RUNNER_TEMP/contracts.tgz"
+      - run: pnpm --filter @sezzlee/patina-client pack --out "$RUNNER_TEMP/client.tgz"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: npm-packages
+          path: |
+            ${{ runner.temp }}/contracts.tgz
+            ${{ runner.temp }}/client.tgz
+          if-no-files-found: error
+
+  publish:
+    if: github.repository == 'sezzlee/patina' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: npm
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.12.0'
+          package-manager-cache: false
+          registry-url: https://registry.npmjs.org
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-packages
+          path: ${{ runner.temp }}/packages
       - name: Publish contracts, then client
+        shell: bash
         run: |
-          for dir in contracts client; do
-            name=$(node -p "require('./packages/$dir/package.json').name")
-            version=$(node -p "require('./packages/$dir/package.json').version")
+          for package in contracts client; do
+            tarball="$RUNNER_TEMP/packages/$package.tgz"
+            manifest=$(tar -xOzf "$tarball" package/package.json)
+            name=$(jq -er '.name' <<< "$manifest")
+            version=$(jq -er '.version' <<< "$manifest")
+            test "$name" = "@sezzlee/patina-$package"
             if npm view "$name@$version" version >/dev/null 2>&1; then
               echo "$name@$version is already published"
               continue
             fi
-            tarball=$(cd "packages/$dir" && pnpm pack --pack-destination "$RUNNER_TEMP" | tail -n 1)
-            npm publish "$tarball" --access public
+            npm publish "$tarball" --access public --ignore-scripts
           done
