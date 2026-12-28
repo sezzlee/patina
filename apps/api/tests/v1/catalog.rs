@@ -1,6 +1,5 @@
 use super::*;
 
-#[path = "catalog/rollback.rs"]
 mod rollback;
 
 async fn publishing_app() -> TestResult<Fixture> {

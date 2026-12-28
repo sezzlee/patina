@@ -1,12 +1,12 @@
-mod admin_applications;
-mod admin_costs;
-mod admin_live;
-mod admin_mcp;
-mod admin_profiles;
-mod admin_provider_capacity;
-mod admin_provider_keys;
-mod admin_runs;
-mod admin_subscriptions;
+mod applications;
+mod costs;
+mod live;
+mod mcp;
+mod profiles;
+mod provider_capacity;
+mod provider_keys;
+mod runs;
+mod subscriptions;
 
 use std::time::Duration;
 
@@ -15,8 +15,9 @@ use patina_api::router_with_admin;
 use sqlx::query;
 use uuid::Uuid;
 
-use super::{Fixture, TestResult, call};
-pub(super) use admin_runs::run_detail;
+use super::{ACTOR, Fixture, TENANT, TestResult, application, call};
+use mcp as admin_mcp;
+pub(super) use runs::run_detail;
 
 const ADMIN_KEY: &str = "example-admin-key-for-local-tests";
 const ADMIN_PATH: &str = "/admin/v1/applications";
