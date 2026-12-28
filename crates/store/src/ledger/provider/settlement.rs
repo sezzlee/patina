@@ -5,7 +5,7 @@ use super::{
     ActorScope, Dimension, Node, Outcome, PgPool, Receipt, ResultOf, Root, StoreError, Tx, Uuid,
     costs, query, query_as, query_scalar,
 };
-use crate::costs::{Completion, WebSearchUsage};
+use crate::accounting::costs::{Completion, WebSearchUsage};
 
 pub enum Observation<'a> {
     Rejected,

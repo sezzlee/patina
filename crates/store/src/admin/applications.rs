@@ -10,8 +10,8 @@ use uuid::Uuid;
 
 use crate::{
     StoreError,
-    applications::hash_api_key,
-    sessions::{AdmissionLock, lock_application_for_admission},
+    access::applications::hash_api_key,
+    session::sessions::{AdmissionLock, lock_application_for_admission},
 };
 
 #[derive(FromRow, serde::Serialize)]

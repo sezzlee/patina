@@ -21,7 +21,7 @@ use zeroize::Zeroizing;
 use crate::{
     StoreError,
     execution::{RunFence, lock_run_fence},
-    sessions::ActorScope,
+    session::sessions::ActorScope,
 };
 
 pub mod catalog;

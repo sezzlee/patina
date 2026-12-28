@@ -1,8 +1,8 @@
 use super::*;
 use crate::{
     execution::recover_expired_for_adapter,
-    provider_capacity::{CooldownReason, record_run_cooldown},
-    runs::cancel_run_in_transaction,
+    provider::provider_capacity::{CooldownReason, record_run_cooldown},
+    run::runs::cancel_run_in_transaction,
 };
 
 impl Pool {
@@ -63,9 +63,8 @@ impl Pool {
 #[tokio::test]
 async fn provider_credit_survives_cancellation_and_stale_fences() -> TestResult {
     use crate::{
-        limit_waits,
-        mcp_tasks::Parked,
-        provider_capacity::{CreditSignal, observe_credit},
+        provider::provider_capacity::{CreditSignal, observe_credit},
+        waits::{limit_waits, mcp_tasks::Parked},
     };
     use patina_contracts::v1::LimitReason;
     let pool = Pool::new().await?;

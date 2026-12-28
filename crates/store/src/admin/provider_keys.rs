@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 use crate::{
     StoreError,
-    provider_capacity::{Credential, create_default_scope},
+    provider::provider_capacity::{Credential, create_default_scope},
 };
 
 #[derive(FromRow)]

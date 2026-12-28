@@ -720,7 +720,7 @@ pub(crate) async fn delete_locked(
     if actual != plugin {
         return Ok(ServerDeletion::OwnedByPlugin);
     }
-    crate::mcp_tasks::end_for_server(tx, app, id).await?;
+    crate::waits::mcp_tasks::end_for_server(tx, app, id).await?;
     query("DELETE FROM mcp_server WHERE application_id=$1 AND id=$2")
         .bind(app.0)
         .bind(id)

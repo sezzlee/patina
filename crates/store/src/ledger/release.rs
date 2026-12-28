@@ -1,7 +1,7 @@
 use sqlx::{Acquire, PgConnection, query, query_as, query_scalar};
 use uuid::Uuid;
 
-use crate::{StoreError, sessions::ActorScope};
+use crate::{StoreError, session::sessions::ActorScope};
 
 use super::{Dimension, Outcome, ResultOf, Root, Tx, finish};
 

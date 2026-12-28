@@ -18,7 +18,7 @@ use crate::{
     admin::runs::effective_model,
     box_capacity::{box_lifetime_ms, needs_box},
     execution::{ADAPTER, mapped_provider_scopes, plain_agent_run, worker_compatible},
-    provider_capacity::{credential_lookup, effective_cooldown, live_permits},
+    provider::provider_capacity::{credential_lookup, effective_cooldown, live_permits},
 };
 
 macro_rules! pending_queue {

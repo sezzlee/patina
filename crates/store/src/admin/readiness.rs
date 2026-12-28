@@ -60,8 +60,8 @@ async fn check_prices(
     app: &mut ApplicationReadiness,
 ) -> Result<(), StoreError> {
     use crate::{
-        costs::{effective_model_price, has_catalog_price},
-        provider_capacity::credential_lookup,
+        accounting::costs::{effective_model_price, has_catalog_price},
+        provider::provider_capacity::credential_lookup,
     };
     // Check each allowed override as well as the default. The CLI also reads schema 0150.
     let missing: Vec<(String, i32, String, String)> = query_as(concat!(

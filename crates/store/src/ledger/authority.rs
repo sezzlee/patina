@@ -1,13 +1,13 @@
 use crate::{
     StoreError,
+    access::policy,
     execution::{BoxToolAccess, EffectiveSearchMode, EffectiveWebSearch},
     gateway::{
         PreparedGrant,
         user_catalog::{self, Registration},
     },
-    policy,
-    provider_capacity::credential_lookup,
-    sessions::ActorScope,
+    provider::provider_capacity::credential_lookup,
+    session::sessions::ActorScope,
 };
 use patina_contracts::{
     SessionId,
@@ -440,9 +440,9 @@ pub(crate) enum RootAuthority {
 pub(crate) async fn resolve_root(
     conn: &mut PgConnection,
     scope: ActorScope<'_>,
-    run: &crate::runs::RunAdmission<'_>,
+    run: &crate::run::runs::RunAdmission<'_>,
     gateway: Option<&PreparedGrant>,
-    requested: crate::runs::RequestedTools<'_>,
+    requested: crate::run::runs::RequestedTools<'_>,
 ) -> Result<RootAuthority, StoreError> {
     let Some(target) = Target::load(conn, scope, run.session_id).await? else {
         return Ok(RootAuthority::Exceeded);

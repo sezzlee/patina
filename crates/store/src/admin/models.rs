@@ -16,7 +16,7 @@ use sqlx::{PgConnection, PgPool, query_as, types::Json};
 
 use crate::{
     StoreError,
-    costs::{catalog, effective_model_price},
+    accounting::costs::{catalog, effective_model_price},
 };
 
 pub(super) fn key_provider(provider: &str) -> Option<CostProvider> {
@@ -129,7 +129,7 @@ pub(crate) async fn snapshot(
     let row = discovery(connection, reference).await?;
     let provider = provider_for(reference, row.as_ref());
     let mut models = HashMap::new();
-    for id in crate::profiles::effective_model(settings, None)
+    for id in crate::access::profiles::effective_model(settings, None)
         .into_iter()
         .chain(allowed.iter().map(String::as_str))
     {

@@ -9,7 +9,7 @@ use serde_json::Value;
 use sqlx::{FromRow, PgConnection, PgPool, query, query_as, query_scalar, types::Json};
 use uuid::Uuid;
 
-use crate::{StoreError, profiles::ProfileRevision};
+use crate::{StoreError, access::profiles::ProfileRevision};
 
 use super::models;
 

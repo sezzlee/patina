@@ -15,7 +15,7 @@ use super::{
 use crate::{
     gateway::GrantKey,
     ledger::{Outcome, Transition, Wait},
-    mcp_tasks,
+    waits::mcp_tasks,
 };
 
 // Only ordinary terminal outcomes release a successful answer. An uncertain

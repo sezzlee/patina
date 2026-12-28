@@ -11,9 +11,9 @@ use sqlx::{PgPool, query_scalar};
 
 use super::{ApplicationId, BoxDispatch, DispatchScope, Uuid, query};
 use crate::{
-    connect,
+    database::connection::connect,
     execution::{ClaimedRun, Finished, WorkerRegistration, finish_run},
-    sessions::{ActorScope, CreateSessionOutcome, create_session_in_transaction},
+    session::sessions::{ActorScope, CreateSessionOutcome, create_session_in_transaction},
 };
 
 async fn claim_scoped_run(
@@ -177,10 +177,10 @@ impl Pool {
             // Admit with the service adapter and restore the test adapter before
             // committing. Other queue tests cannot see these candidates.
             let mut tx = self.db.begin().await?;
-            crate::sessions::lock_application_for_admission(
+            crate::session::sessions::lock_application_for_admission(
                 &mut tx,
                 app,
-                crate::sessions::AdmissionLock::Exclusive,
+                crate::session::sessions::AdmissionLock::Exclusive,
             )
             .await?;
             query("UPDATE profile_revision SET adapter='patina' WHERE profile_id=$1")
@@ -192,7 +192,7 @@ impl Pool {
             else {
                 return Err("could not create a fairness test session".into());
             };
-            let request = crate::runs::RunAdmission {
+            let request = crate::run::runs::RunAdmission {
                 application_id: app,
                 session_id: session.id,
                 idempotency_key: "run",
@@ -206,10 +206,10 @@ impl Pool {
                 model: None,
                 weight: 1,
                 unsupported_limit: None,
-                options: crate::runs::RunOptions::default(),
+                options: crate::run::runs::RunOptions::default(),
             };
-            let crate::runs::AcceptRunOutcome::Accepted(accepted) =
-                crate::runs::accept_run_in_transaction(&mut tx, &request).await?
+            let crate::run::runs::AcceptRunOutcome::Accepted(accepted) =
+                crate::run::runs::accept_run_in_transaction(&mut tx, &request).await?
             else {
                 return Err("fairness run admission refused".into());
             };

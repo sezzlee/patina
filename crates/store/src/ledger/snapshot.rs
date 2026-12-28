@@ -1,5 +1,5 @@
 use super::{CounterCapacity, Dimension, Root, StoreError};
-use crate::{execution::RunFence, sessions::ActorScope};
+use crate::{execution::RunFence, session::sessions::ActorScope};
 use chrono::{DateTime, Utc};
 use patina_contracts::{
     ApplicationId,
@@ -56,7 +56,7 @@ pub async fn resource_snapshot(
 pub struct FencedResources {
     pub view: ExecutionResources,
     pub capacity: Option<PlanCapacity>,
-    pub workflow: Option<crate::workflows::WorkflowCapacity>,
+    pub workflow: Option<crate::coordination::workflows::WorkflowCapacity>,
 }
 
 #[derive(Debug)]
@@ -153,8 +153,14 @@ async fn read(
     let workflow = if include_capacity && let Some(plan) = &capacity {
         let work = &view.resources.work;
         Some(
-            crate::workflows::calls::capacity(&mut tx, root.app, node, work, &plan.counters)
-                .await?,
+            crate::coordination::workflows::calls::capacity(
+                &mut tx,
+                root.app,
+                node,
+                work,
+                &plan.counters,
+            )
+            .await?,
         )
     } else {
         None

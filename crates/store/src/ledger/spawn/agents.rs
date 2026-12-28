@@ -3,11 +3,11 @@ use super::{
     authority::Target,
 };
 use crate::{
-    catalog::{CatalogError, Refusal},
+    definitions::catalog::{CatalogError, Refusal},
     gateway::PreparedGrant,
     ledger::{Dimension, Limits},
-    runs::{RunAdmission, RunOptions},
-    sessions::CreateSessionOutcome,
+    run::runs::{RunAdmission, RunOptions},
+    session::sessions::CreateSessionOutcome,
 };
 use patina_contracts::{
     SessionId, WorkflowId,
@@ -112,12 +112,12 @@ impl Batch<'_> {
 impl Item<'_> {
     pub(super) async fn agent(&self, tx: &mut Tx<'_>, selector: &AgentSelector) -> ResultOf<Uuid> {
         let scope = self.batch.scope;
-        let session = match crate::sessions::pin_session(
+        let session = match crate::session::sessions::pin_session(
             tx,
             scope,
             selector,
             None,
-            crate::catalog::AgentRole::QueuedChild,
+            crate::definitions::catalog::AgentRole::QueuedChild,
         )
         .await
         {
@@ -221,7 +221,7 @@ impl Item<'_> {
                   VALUES($1,$2,$3,$4,$5,$6,$7)")
                 .bind(root.app).bind(root.id).bind(id).bind(session.0).bind(guard.node().id)
                 .bind(assignment.then_some(self.request.key)).bind(self.digest).execute(&mut **tx).await?;
-            crate::teams::transfer(tx, root.app, session.0, id).await?;
+            crate::coordination::teams::transfer(tx, root.app, session.0, id).await?;
         }
         Ok(result)
     }
@@ -345,7 +345,7 @@ impl Item<'_> {
                 .grant_planning(tx, scope.application_id.0, &mut child)
                 .await?;
         }
-        if !crate::profiles::allows_reasoning_effort(
+        if !crate::access::profiles::allows_reasoning_effort(
             &target.settings,
             Some(&child.model),
             agent
@@ -354,7 +354,7 @@ impl Item<'_> {
         ) {
             return Ok(Outcome::AuthorityExceeded);
         }
-        let Ok(mut profile) = crate::profiles::resource_limits(&target.settings) else {
+        let Ok(mut profile) = crate::access::profiles::resource_limits(&target.settings) else {
             return Ok(Outcome::InvalidLimits);
         };
         profile.max_model_attempts = profile
@@ -390,7 +390,8 @@ impl Item<'_> {
         .unwrap_or_default();
         if workflow.is_some() {
             let revision =
-                crate::sessions::session_revision(tx, scope.application_id, session).await?;
+                crate::session::sessions::session_revision(tx, scope.application_id, session)
+                    .await?;
             if (r.input.get("outputSchema").is_some() && !revision.supports_structured_output())
                 || !revision.supports_output_limit(limits.max_output_tokens)
             {
@@ -492,7 +493,7 @@ impl Item<'_> {
         } else {
             Vec::new()
         };
-        let checked = crate::runs::check_child(
+        let checked = crate::run::runs::check_child(
             tx,
             self.batch.scope,
             admission,
@@ -506,7 +507,7 @@ impl Item<'_> {
         let outcome = self.insert(tx, child, limits, attempt).await?;
         if let Outcome::Applied(id) = outcome {
             let parent = self.batch.guard.node().id;
-            crate::runs::insert_run(
+            crate::run::runs::insert_run(
                 tx,
                 admission,
                 grant.map(|(g, _)| g),

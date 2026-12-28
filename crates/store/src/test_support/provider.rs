@@ -3,7 +3,7 @@ use patina_contracts::admin::ModelCallUsage;
 use sqlx::PgPool;
 
 use crate::{
-    costs::{Completion, Purpose, WebSearchUsage},
+    accounting::costs::{Completion, Purpose, WebSearchUsage},
     execution::RunFence,
     ledger::{
         Outcome,

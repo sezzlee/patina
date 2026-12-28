@@ -1,6 +1,6 @@
 //! Evidence is read through immutable task and split bindings, including after
 //! the owner has lost its lease or the plan has closed.
-use crate::{StoreError, sessions::ActorScope};
+use crate::{StoreError, session::sessions::ActorScope};
 use patina_contracts::RunId;
 use sqlx::{FromRow, PgExecutor, query_as};
 use uuid::Uuid;

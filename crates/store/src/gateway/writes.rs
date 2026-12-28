@@ -208,7 +208,7 @@ pub(crate) async fn prepare(
     let operation_id = Uuid::now_v7();
     let digest = approval_digest(&row, run, request, operation_id, &schema)?;
 
-    let input_id = crate::run_inputs::insert(
+    let input_id = crate::waits::run_inputs::insert(
         tx,
         run,
         request.tool_call_id,
@@ -219,14 +219,14 @@ pub(crate) async fn prepare(
             tool: request.tool_name.into(),
             target: target_summary.into(),
         },
-        crate::run_inputs::Binding {
+        crate::waits::run_inputs::Binding {
             server: None,
             consent: Some(digest),
         },
     )
     .await?;
     if row.user_catalog_digest.is_some() {
-        crate::run_inputs::store_catalog_arguments(
+        crate::waits::run_inputs::store_catalog_arguments(
             tx,
             run,
             input_id,

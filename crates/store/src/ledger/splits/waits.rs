@@ -4,7 +4,7 @@ use super::{Guard, JoinMode, Outcome, ResultOf, StoreError};
 use crate::{
     execution::RunFence,
     ledger::Transition,
-    mcp_tasks::{self, Parked},
+    waits::mcp_tasks::{self, Parked},
 };
 use patina_contracts::{ApplicationId, RunId, v1::FailureCode};
 use serde_json::{Value, json};

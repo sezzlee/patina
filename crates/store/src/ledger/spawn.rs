@@ -4,7 +4,7 @@
 use crate::{
     StoreError,
     execution::RunFence,
-    sessions::{ActorScope, AdmissionLock, lock_application_for_admission},
+    session::sessions::{ActorScope, AdmissionLock, lock_application_for_admission},
 };
 use patina_contracts::{RunId, SessionId, WorkflowId, v1::AgentSelector};
 use patina_runtime::{
@@ -236,7 +236,14 @@ async fn admit(
                 run_id: RunId(*run),
             });
         }
-        crate::workflows::append_events(tx, scope.application_id, id, &events, clock.now).await?;
+        crate::coordination::workflows::append_events(
+            tx,
+            scope.application_id,
+            id,
+            &events,
+            clock.now,
+        )
+        .await?;
         // A workflow driver has no run lease. Once it hands off a batch,
         // its children determine whether the execution clock advances.
         query("UPDATE execution_node SET wait_kind='children'
