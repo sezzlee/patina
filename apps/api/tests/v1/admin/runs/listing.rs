@@ -29,7 +29,6 @@ async fn lists_descending_pages_across_inserts_and_applies_each_filter() -> Test
     assert_eq!(ids(&first)?, [newest, middle]);
     assert_eq!(first["nextBefore"], json!(middle));
 
-    tokio::time::sleep(Duration::from_millis(2)).await;
     let inserted = submit_in_new_session(&fixture).await?;
     assert!(inserted > newest);
     let second = list(

@@ -59,15 +59,8 @@ async fn park_while_lease_renewal_holds_run_lock(interrupt_first: bool) -> TestR
     let worker = Worker::new(
         fixture.pool.clone(),
         Timing {
-            concurrency: 1,
-            lease_ms: LEASE,
-            queue_ms: QUEUE,
-            poll: Duration::from_millis(50),
-            workflow_poll: Duration::from_millis(100),
-            workflow_batch: 1,
-            heartbeat_ms: 1_000,
-            drain: Duration::from_millis(50),
-            abort_grace: Duration::from_secs(5),
+            lease_ms: 9_000,
+            ..Fixture::timing(Duration::from_secs(5))
         },
         None,
     );

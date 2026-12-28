@@ -13,7 +13,7 @@ async fn read_errors_follow_retry_catch_and_null_fallback() -> TestResult {
         let step = &mut workflow["definition"]["root"];
         let attempts = if catch { 2 } else { 1 };
         step["retry"] =
-            json!({"maxAttempts":attempts,"initialDelayMs":10,"backoffRate":1,"maxDelayMs":10});
+            json!({"maxAttempts":attempts,"initialDelayMs":0,"backoffRate":1,"maxDelayMs":0});
         if catch {
             step["catch"] = json!([{"codes":["tool_gateway_unavailable"],"then":{"kind":"value","id":"fallback","value":{"kind":"literal","value":"handled"}}}]);
         } else {
@@ -21,11 +21,7 @@ async fn read_errors_follow_retry_catch_and_null_fallback() -> TestResult {
         }
         let id = submit_direct(&f, workflow).await?;
         drive_now(&f).await?;
-        for attempt in 0..attempts {
-            if attempt > 0 {
-                query("SELECT pg_sleep(greatest(0,extract(epoch FROM retry_at-clock_timestamp()))) FROM workflow_invocation WHERE application_id=$1 AND workflow_id=$2 AND status='pending'").bind(f.app.0).bind(id.0).execute(&f.pool).await?;
-                drive_now(&f).await?;
-            }
+        for _ in 0..attempts {
             dispatch_direct(&f, &f.claim().await?).await?;
             drive_now(&f).await?;
         }
