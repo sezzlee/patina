@@ -1,3 +1,4 @@
+// file-length-exemption: Admission, lookup and cancellation share the application and session scope of a run.
 use chrono::{DateTime, Utc};
 use patina_contracts::{
     ApplicationId, RunId, RunStatus, SessionId, WorkflowId,

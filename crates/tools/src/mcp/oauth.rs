@@ -1,3 +1,4 @@
+// file-length-exemption: MCP OAuth discovery and token operations share endpoint validation and bounded HTTP reads.
 //! Stateless OAuth discovery and grants for external MCP servers.
 
 use std::{net::SocketAddr, time::Duration};

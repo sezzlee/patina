@@ -1,3 +1,4 @@
+// file-length-exemption: External MCP tests reuse task servers to follow parked calls through input and write settlement.
 use patina_contracts::v1::{CallerBearer, McpAuthMode, McpServerSelection, McpToolSelection};
 use patina_store::{
     execution::{FinishState, Finished, finish_run},

@@ -1,3 +1,4 @@
+// file-length-exemption: Agent and workflow resolution share a compiler that tracks pinned dependencies across the catalog.
 use super::{
     CatalogDefinition, Invalid, NotFound, Refusal, Refused, Result, StoreError, canonical_digest,
 };

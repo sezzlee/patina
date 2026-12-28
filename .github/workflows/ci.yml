@@ -8,6 +8,7 @@ on:
       - 'apps/worker/**'
       - 'apps/launcher/**'
       - 'apps/runner/**'
+      - 'scripts/**'
       - 'vendor/**'
       - 'Cargo.toml'
       - 'Cargo.lock'

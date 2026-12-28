@@ -1,3 +1,4 @@
+// file-length-exemption: Tool dispatch and resume share the bookkeeping that pairs each request with its response.
 use patina_tools::box_tools::{BASH, EDIT, GLOB, GREP, READ, WRITE};
 use std::collections::{HashMap, HashSet};
 

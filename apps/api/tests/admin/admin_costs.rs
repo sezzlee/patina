@@ -1,3 +1,4 @@
+// file-length-exemption: Cost reports and price revisions share fixtures that pin the price of each model call.
 use std::time::Duration;
 
 use axum::{

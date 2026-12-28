@@ -1,3 +1,4 @@
+// file-length-exemption: Explicit joins and implicit waits reuse child runs to check when a parent can finish.
 use super::super::{advance, split_fleet};
 use super::{
     Fixture, Outcome, RunFence, SplitGroup, TestResult, claim_parent, execution, pair, root, split,

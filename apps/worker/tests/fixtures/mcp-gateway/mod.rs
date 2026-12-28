@@ -1,3 +1,4 @@
+// file-length-exemption: MCP wire tests share local servers that capture requests across protocol versions.
 use super::*;
 use crate::mcp::{CallRound, Continuation, ElicitationAnswer, TaskState, TaskStatus};
 use axum::{

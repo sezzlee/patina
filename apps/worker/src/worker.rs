@@ -1,3 +1,4 @@
+// file-length-exemption: Worker polling and supervision coordinate lease renewal, box release and shutdown for each claim.
 use std::{future::pending, sync::Arc, time::Duration};
 
 use oi_kit_provider_types::base::Provider;

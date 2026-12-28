@@ -1,3 +1,4 @@
+// file-length-exemption: Reservation, heartbeat and attachment tests share a scripted launcher socket server.
 use std::{fs, time::Duration};
 
 use patina_contracts::{ApplicationId, RunId};

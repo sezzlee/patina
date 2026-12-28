@@ -1,3 +1,4 @@
+// file-length-exemption: External server registration and run selection share credential bindings and tool ceilings.
 //! External MCP servers an operator registers and a run selects.
 
 use std::collections::{HashMap, HashSet};

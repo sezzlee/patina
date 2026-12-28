@@ -1,3 +1,4 @@
+// file-length-exemption: Worker lifecycle tests use the queue fixture and scripted provider defined here.
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::{
     collections::VecDeque,

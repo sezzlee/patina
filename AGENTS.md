@@ -60,10 +60,20 @@ A virtual Cargo workspace with crates named `patina-<dir>`. The Node workspace h
 
 Dependency direction: `contracts` ← `runtime`, `providers`, `tools` ← `store` ← binaries; `execution` depends on no other crate here, and `store` uses it to derive session box names the launcher also derives. Libraries never depend on binaries.
 
+## Structure
+
+Each file is named for one responsibility that fits in a sentence. Code that changes together stays together. Files are never split into numbered parts.
+
+New modules use `foo.rs` with children in `foo/` instead of `foo/mod.rs`. Unit tests go in `foo/tests.rs` or `foo/tests/`. Helpers stay next to their only consumer. Tests use the same entry point as production. Remove a test only when you can name another test that catches the same regression.
+
+Keep moves separate from behaviour or signature changes. Breaking up a long function takes its own PR.
+
+`just check` rejects tracked Rust files outside `vendor/` over 1000 lines unless the first line reads `// file-length-exemption: <reason>`. It rejects the exemption at 1000 lines or fewer. The limit signals when to review the file's structure. It sets no target size.
+
 ## Commands
 
 ```sh
-just check                  # cargo fmt --check + clippy -D warnings
+just check                  # Rust file lengths, checker tests, cargo fmt --check and clippy -D warnings
 just test                   # cargo nextest run --workspace
 just test -p patina-runtime          # one crate
 just test -E 'test(fair_queue)'         # by test name

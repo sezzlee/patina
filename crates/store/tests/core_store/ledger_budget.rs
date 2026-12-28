@@ -1,3 +1,4 @@
+// file-length-exemption: Budget tests build related runs under one root to check shared charges and wakeups.
 use super::*;
 use patina_contracts::{
     RunId,

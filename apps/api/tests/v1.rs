@@ -1,3 +1,4 @@
+// file-length-exemption: The v1 router fixture lives alongside the session and run cases that use its request helpers.
 #[path = "v1/accounting.rs"]
 mod accounting;
 mod admin;

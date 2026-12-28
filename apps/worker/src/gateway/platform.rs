@@ -1,3 +1,4 @@
+// file-length-exemption: Firecrawl text and screenshot paths enforce the same URL policy for web_fetch.
 use std::{
     fmt::{self, Write as _},
     sync::{Arc, Mutex, PoisonError},

@@ -1,3 +1,4 @@
+// file-length-exemption: Claim, event, completion and recovery queries enforce the same run fence across state transitions.
 use patina_contracts::{
     ApplicationId, RunId, SessionId, WorkflowId,
     admin::ProviderFailureDetail,

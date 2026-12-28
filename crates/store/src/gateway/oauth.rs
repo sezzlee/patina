@@ -1,3 +1,4 @@
+// file-length-exemption: OAuth consent, refresh and revocation share the sealed grant identity and key ring.
 //! Router-managed OAuth grants that let an end user connect their own account on an
 //! external MCP server once. This module only stores and seals; the API
 //! and the worker do the network work with `patina_tools::mcp::oauth`.
