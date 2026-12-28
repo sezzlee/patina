@@ -6,6 +6,10 @@
 
 <!-- Changes to /v1 requests, responses, events or error codes, and to configuration. Write "None" if there are none. -->
 
+## Tests
+
+<!-- Read .agents/skills/test-audit/SKILL.md first. One line per new or changed test: its name, the regression it catches, and whether it was seen failing without the fix. For a removed test, name the test that still catches the regression. Moved tests need no line. Write "None" if no test changed. -->
+
 ## Checklist
 
 <!-- Tick what applies; delete lines that do not. See "Done means end to end" in AGENTS.md. -->
@@ -22,4 +26,4 @@
 
 ## How it was verified
 
-<!-- Commands run and what they showed. -->
+<!-- Commands run with their result lines, and what was not run. -->
