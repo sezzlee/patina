@@ -5,6 +5,7 @@ use crate::{
     access::scope::ActorScope,
     definitions::catalog::{CatalogError, Refusal},
     execution::RunFence,
+    run::runs::cancel::cancel_run_in_transaction,
     session::sessions::{self, AdmissionLock, CreateSessionOutcome},
 };
 use patina_contracts::{
@@ -314,8 +315,7 @@ pub async fn revoke(
         .bind(app).bind(session.0).execute(&mut *tx).await?;
     for (run, s) in active {
         if s == session.0 {
-            crate::run::runs::cancel_run_in_transaction(&mut tx, scope.application_id, RunId(run))
-                .await?;
+            cancel_run_in_transaction(&mut tx, scope.application_id, RunId(run)).await?;
         }
     }
     tx.commit().await?;

@@ -280,8 +280,8 @@ pub async fn list_workflow_invocations(
          LEFT JOIN LATERAL (
             SELECT to_jsonb(CASE WHEN r.limit_wait IS NOT NULL THEN 'limit' WHEN r.box_wait_tool_call_id IS NOT NULL THEN 'box'
                     WHEN pending_inputs(r.application_id,r.id) <> '[]'::jsonb THEN 'input'
-                    ELSE coalesce(", crate::run::runs::coordination_wait!(), ", 'mcp_task') END::text) AS wait_reason,
-                   ", crate::run::runs::waiting_workflow_id!("s.tenant_id", "s.actor_id"), " AS waiting_workflow_id
+                    ELSE coalesce(", crate::run::runs::reads::coordination_wait!(), ", 'mcp_task') END::text) AS wait_reason,
+                   ", crate::run::runs::reads::waiting_workflow_id!("s.tenant_id", "s.actor_id"), " AS waiting_workflow_id
             FROM run r JOIN session s ON (s.application_id,s.id)=(r.application_id,r.session_id)
             WHERE (r.application_id,r.workflow_id,r.id)=(inv.application_id,inv.workflow_id,inv.run_id)
               AND (s.tenant_id,s.actor_id)=($5,$6) AND inv.status='running' AND r.status='waiting_mcp_task'

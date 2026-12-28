@@ -1,18 +1,17 @@
 pub(crate) mod catalog;
 mod reports;
 
-use patina_contracts::{
-    ApplicationId,
-    admin::{
-        CreateModelPriceRevision, CreateSubscriptionFeeRevision, ModelCallUsage,
-        ModelPriceRevision, SubscriptionFeeRevision, UsdAmount,
-    },
+use patina_contracts::admin::{
+    CreateModelPriceRevision, CreateSubscriptionFeeRevision, ModelCallUsage, ModelPriceRevision,
+    SubscriptionFeeRevision, UsdAmount,
 };
 use sqlx::{PgPool, query_scalar, types::Json};
 use uuid::Uuid;
 
+use super::model_call::ModelCall;
 use crate::{StoreError, execution::RunFence};
 
+pub use super::model_call::ModelCallId;
 pub use reports::{
     CACHE_RULE_VERSION, CACHE_THRESHOLD_PERCENT, CacheWarningBatch, cost_budgets, cost_report,
     evaluate_cache_warnings, run_cost_report, top_cost_runs,
@@ -148,19 +147,6 @@ pub async fn create_subscription_fee_revision(
         None if exists => SubscriptionFeeWrite::Conflict,
         None => SubscriptionFeeWrite::AccountNotFound,
     })
-}
-
-pub(crate) enum ModelCall {
-    CancelRequested,
-    FenceLost,
-    DeadlineExceeded,
-}
-
-#[derive(Clone, Copy)]
-pub struct ModelCallId {
-    pub(crate) application_id: ApplicationId,
-    pub(crate) id: Uuid,
-    pub previous_prefix_bytes: Option<i64>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
