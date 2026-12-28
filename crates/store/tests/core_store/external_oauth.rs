@@ -1,3 +1,4 @@
+// file-length-exemption: OAuth and write consent tests reuse connected accounts to check which end user owns each decision.
 use chrono::{Duration, Utc};
 use patina_contracts::v1::{McpAuthMode, McpServerSelection, McpToolSelection};
 use patina_store::{

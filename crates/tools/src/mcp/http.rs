@@ -1,3 +1,4 @@
+// file-length-exemption: MCP session negotiation and signed requests share a pinned HTTP client and response handling.
 use std::{
     collections::HashMap,
     net::SocketAddr,
@@ -329,15 +330,6 @@ impl Session {
             auth,
             response_budget,
         )
-    }
-
-    /// A session to `url` without the address checks, for tests against a loopback server.
-    ///
-    /// # Errors
-    /// Returns an error for an invalid URL or token.
-    #[cfg(feature = "test-support")]
-    pub fn unpinned(endpoint: Endpoint, url: &str, token: &str) -> Result<Self, GatewayError> {
-        Self::unpinned_with_auth(endpoint, url, SessionAuth::Bearer(token))
     }
 
     /// A session to `url` without the address checks, using any authentication mode.

@@ -1,3 +1,4 @@
+// file-length-exemption: OAuth tests share a recording HTTP fixture for discovery, registration and token requests.
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},

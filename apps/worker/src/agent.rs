@@ -1,3 +1,4 @@
+// file-length-exemption: The agent loop builds provider requests and records replay history from the same turn state.
 use std::collections::{HashMap, HashSet};
 use std::sync::{
     Arc, Mutex, PoisonError,

@@ -1,3 +1,4 @@
+// file-length-exemption: Key, profile and catalog tests share the admin router and application request helpers.
 use std::time::Duration;
 
 use axum::{

@@ -1,3 +1,4 @@
+// file-length-exemption: Input creation, answers and expiry use the same binding to resume the waiting call.
 use crate::{
     StoreError,
     execution::RunFence,

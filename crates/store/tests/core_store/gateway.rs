@@ -1,3 +1,4 @@
+// file-length-exemption: Gateway tests use the same registered tools and grants to check discovery, approval and recovery.
 use patina_contracts::{
     RunStatus,
     v1::{AnswerRunInputRequest, Approvals, FencedGrant, RotateGatewayGrant},

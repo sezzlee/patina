@@ -1,3 +1,4 @@
+// file-length-exemption: Request types, validation and submission digests change together when a wire field changes.
 use std::collections::{BTreeMap, HashSet};
 
 use base64::{Engine, engine::general_purpose::STANDARD};

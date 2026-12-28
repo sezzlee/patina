@@ -1,3 +1,4 @@
+// file-length-exemption: History repair, clearing and summarisation share the boundaries of complete tool exchanges.
 use oi_kit_provider_types::conversation::message::{Message, MessageContentBlock, ToolResponse};
 use patina_contracts::v1::{
     ContextCompaction, ContextCompactionPhase as Phase, ContextCompactionStrategy as Strategy,

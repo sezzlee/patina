@@ -1,3 +1,4 @@
+// file-length-exemption: Tool turn tests share scripted providers and dispatchers to trace calls across waits and recovery.
 use std::future::pending;
 
 use patina_store::gateway::catalog::Effect;

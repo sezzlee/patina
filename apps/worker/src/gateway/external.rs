@@ -1,3 +1,4 @@
+// file-length-exemption: External MCP discovery and calls share per-server limits and the run's tool selection.
 use std::{
     collections::{BTreeMap, HashMap},
     sync::{Arc, Mutex, PoisonError},

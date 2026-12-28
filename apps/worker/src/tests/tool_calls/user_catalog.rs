@@ -1,3 +1,4 @@
+// file-length-exemption: User catalog tests use one scripted listing server to change permissions between discovery and dispatch.
 use super::*;
 use crate::gateway::{GatewayTools, Gateways, RunTools};
 use crate::tests::subscription::{Server, response};

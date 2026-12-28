@@ -1,3 +1,4 @@
+// file-length-exemption: Launcher control and lease tests share a socket harness and a backend that can pause creation or removal.
 use std::{
     fs::{self, DirBuilder, OpenOptions},
     io::Write,

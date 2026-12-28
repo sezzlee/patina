@@ -1,3 +1,4 @@
+// file-length-exemption: Gateway preparation and dispatch share the pinned tools and per-application concurrency limit.
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, PoisonError},

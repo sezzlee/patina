@@ -1,3 +1,4 @@
+// file-length-exemption: MCP recovery tests use parked read and write fixtures to check which effects survive takeover.
 use patina_store::{
     execution::{ClaimedRun, RunFence, WorkerRegistration, claim_run},
     gateway::external,

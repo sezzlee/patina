@@ -1,3 +1,4 @@
+// file-length-exemption: History tests compare stored turns with the requests a fresh worker replays under context limits.
 use patina_contracts::v1::{RunEvent, RunResult};
 use patina_store::{
     retention::{delete_expired_runs, delete_pending_session_batch, purge_expired_run_events},

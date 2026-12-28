@@ -90,18 +90,6 @@ pub async fn record_key_check(
     })
 }
 
-pub async fn release_key_check(pool: &PgPool, claimed: &ClaimedKeyCheck) -> Result<(), StoreError> {
-    sqlx::query(
-        "UPDATE provider_key SET keeper_lease = NULL, keeper_until = NULL
-         WHERE id = $1 AND keeper_lease = $2",
-    )
-    .bind(claimed.id)
-    .bind(claimed.token)
-    .execute(pool)
-    .await?;
-    Ok(())
-}
-
 /// Queues a check of the API key the run's attempt used; a run on a subscription changes nothing.
 pub async fn request_key_check_for_run(pool: &PgPool, run: RunFence) -> Result<(), StoreError> {
     sqlx::query(

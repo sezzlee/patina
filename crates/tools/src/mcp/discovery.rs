@@ -1,3 +1,4 @@
+// file-length-exemption: Tool ranking and pagination share the authorized match set that determines cursor validity.
 use std::collections::BTreeMap;
 
 use patina_contracts::ApplicationId;

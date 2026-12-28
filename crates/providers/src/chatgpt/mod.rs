@@ -61,19 +61,6 @@ pub enum ChatGptError {
     InvalidMetadata,
 }
 
-impl ChatGptError {
-    #[must_use]
-    pub fn is_backend_auth_rejection(&self) -> bool {
-        match self {
-            Self::BackendStatus(StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) => true,
-            Self::BackendRejection(ProviderError::Http { source, .. }) => {
-                matches!(source.as_ref(), ProviderError::Authentication(_))
-            }
-            _ => false,
-        }
-    }
-}
-
 fn base_url(value: &str) -> Result<String, ChatGptError> {
     let url = Url::parse(value).map_err(|_| ChatGptError::InvalidBaseUrl)?;
     if !matches!(url.scheme(), "http" | "https")

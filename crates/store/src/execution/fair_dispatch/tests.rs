@@ -1,3 +1,4 @@
+// file-length-exemption: Fairness and capacity tests use the same queue builder to vary workers, tenants and credentials.
 use std::{collections::HashSet, error::Error};
 
 use chrono::{TimeDelta, Utc};

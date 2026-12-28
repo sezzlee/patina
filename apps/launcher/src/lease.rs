@@ -1,3 +1,4 @@
+// file-length-exemption: Box creation, renewal and cleanup share the reservation that holds capacity until removal.
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,

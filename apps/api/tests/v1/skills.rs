@@ -1,3 +1,4 @@
+// file-length-exemption: Skill upload, import and plugin tests share a router fixture for checking which versions get installed.
 use std::{
     sync::{
         Arc,

@@ -1,3 +1,4 @@
+// file-length-exemption: Parking, polling and resuming an MCP task share the checkpoint that preserves the interrupted turn.
 //! Runs parked on an external MCP server's task.
 //!
 //! A run whose tool call became a task saves its turn and the task id, and leaves `running`:

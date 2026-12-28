@@ -1,3 +1,4 @@
+// file-length-exemption: Run and workflow admission tests use one scripted gateway to track discovery and grant rotation.
 use std::{
     net::UdpSocket,
     sync::{Arc, Mutex, PoisonError},

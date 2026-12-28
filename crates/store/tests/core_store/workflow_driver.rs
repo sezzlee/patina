@@ -1,3 +1,4 @@
+// file-length-exemption: Workflow driver tests advance the same scenario one tick at a time across retries and restarts.
 use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
