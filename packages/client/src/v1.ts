@@ -32,6 +32,13 @@ import type {
 import { PatinaApiError, PatinaProtocolError } from './errors.js';
 import { createClient } from './generated/v1/client/index.js';
 import * as sdk from './generated/v1/sdk.gen.js';
+import { idempotencyKey, scopeName, validate } from './header-validation.js';
+import * as polling from './polling.js';
+import {
+  MAX_EVENT_SEQ,
+  parseUnknownEventEnvelope,
+  runResponseValidator,
+} from './run-validation.js';
 import {
   discardResult,
   readResult,
@@ -93,74 +100,6 @@ export interface SettlementReadOptions extends RequestOptions {
 
 export type CreateSessionInput = CreateSessionRequest;
 export type SubmitRunInput = SubmitRunRequest;
-
-const scopeName = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
-const idempotencyKey = /^[!-~]{1,255}$/;
-const MAX_EVENT_SEQ = 999_999_999;
-const MAX_STREAM_FAILURES = 5;
-const RECONNECT_DELAY_MS = 500;
-// A root workflow admits at most 1,000 invocations, including called steps.
-// Allow a page per invocation plus one per workflow, even with tiny pages.
-const MAX_WORKFLOW_PAGES_PER_POLL = 2_001;
-const knownRunEventTypes: ReadonlySet<string> = new Set(
-  wire.zRunEvent.options.flatMap((option) =>
-    Array.from<string>(option.shape.type.values),
-  ),
-);
-const knownRunStatuses: ReadonlySet<string> = new Set(wire.zRunStatus.options);
-
-function parseUnknownEventEnvelope(raw: unknown): { seq: number } | undefined {
-  if (
-    typeof raw !== 'object' ||
-    raw === null ||
-    Array.isArray(raw) ||
-    !('seq' in raw) ||
-    !('type' in raw)
-  ) {
-    return undefined;
-  }
-  const { seq, type } = raw;
-  if (
-    typeof seq !== 'number' ||
-    !Number.isInteger(seq) ||
-    seq < 1 ||
-    seq > MAX_EVENT_SEQ ||
-    typeof type !== 'string' ||
-    type.length === 0 ||
-    knownRunEventTypes.has(type)
-  ) {
-    return undefined;
-  }
-  return { seq };
-}
-
-// Allow unknown future run statuses while still validating shared run fields.
-const runResponseValidator = {
-  safeParse(input: unknown): { success: boolean } {
-    if (wire.zRunResponse.safeParse(input).success) return { success: true };
-    if (
-      typeof input !== 'object' ||
-      input === null ||
-      Array.isArray(input) ||
-      !('status' in input) ||
-      typeof input.status !== 'string' ||
-      input.status.length === 0 ||
-      knownRunStatuses.has(input.status)
-    ) {
-      return { success: false };
-    }
-    return wire.zRunResponse.def.right.safeParse(input);
-  },
-};
-
-function validate(value: string, pattern: RegExp, name: string) {
-  if (!pattern.test(value)) throw new TypeError('Invalid ' + name);
-  return value;
-}
-
-function delay(ms: number) {
-  return new Promise<void>((resolve) => setTimeout(resolve, ms));
-}
 
 export function createPatinaClient({
   baseUrl,
@@ -420,7 +359,7 @@ export function createPatinaClient({
             const { status } = await getRun(runId, options);
             settled =
               wire.isTerminalRunStatus(status) || status === 'needs_attention';
-            if (!settled) await delay(RECONNECT_DELAY_MS);
+            if (!settled) await polling.delay(polling.RECONNECT_DELAY_MS);
           } catch (error) {
             failures += 1;
             if (
@@ -428,10 +367,10 @@ export function createPatinaClient({
               error instanceof wire.UnsafeJsonNumberError ||
               error instanceof PatinaApiError ||
               error instanceof PatinaProtocolError ||
-              failures > MAX_STREAM_FAILURES
+              failures > polling.MAX_STREAM_FAILURES
             )
               throw error;
-            await delay(RECONNECT_DELAY_MS * failures);
+            await polling.delay(polling.RECONNECT_DELAY_MS * failures);
           }
         }
       }
@@ -470,7 +409,7 @@ export function createPatinaClient({
           let after = 0;
           for (;;) {
             signal.throwIfAborted();
-            if (++pages > MAX_WORKFLOW_PAGES_PER_POLL)
+            if (++pages > polling.MAX_WORKFLOW_PAGES_PER_POLL)
               throw new PatinaProtocolError(200, 'Too many workflow pages');
             const batch = await listWorkflowInvocations(workflowId, {
               after,
@@ -584,7 +523,7 @@ export function createPatinaClient({
             if (flow.invocations.running > 0)
               await visitPendingInputs(id, { signal, onPendingInput });
             signal.throwIfAborted();
-            await delay(RECONNECT_DELAY_MS);
+            await polling.delay(polling.RECONNECT_DELAY_MS);
           }
         },
         getRun,
