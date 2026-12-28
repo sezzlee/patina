@@ -60,7 +60,7 @@ assertions to carry into keepers, and the test-only production seams unlocked.
 ## 5. Cutover
 
 Edit lane by lane. Serialize changes to shared fixtures (`apps/worker/src/tests.rs`,
-`crates/store/tests/common`, `crates/store/src/test_support`) through one owner.
+`crates/store/tests/core_store/common.rs`, `crates/store/src/test_support`) through one owner.
 With each lane, remove the test-only production seams it unlocks. Put durable
 test-ownership rules in `AGENTS.md` or this skill, drawn from mistakes the
 campaign actually found.

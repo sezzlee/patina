@@ -1,3 +1,6 @@
+mod runs;
+mod user_catalog;
+
 use std::collections::BTreeMap;
 
 use chrono::{Duration, SecondsFormat, Utc};
@@ -19,9 +22,6 @@ use serde_json::{Value, json};
 use sqlx::{query, query_scalar};
 
 use crate::common::{Fixture, TestResult};
-
-#[path = "workflow_runs.rs"]
-mod runs;
 
 async fn enable_tools(f: &Fixture) -> TestResult {
     query("UPDATE profile_revision SET capabilities=capabilities||'{\"tools\":true}' WHERE profile_id=$1")
@@ -528,6 +528,3 @@ async fn workflow_digest_conflict_and_invocation_limit_reject_entire_batches() -
     assert_eq!(workflow.last_event_seq, 2);
     Ok(())
 }
-
-#[path = "workflow_user_catalog.rs"]
-mod user_catalog;
