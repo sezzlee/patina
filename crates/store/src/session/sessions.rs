@@ -10,14 +10,8 @@ use uuid::Uuid;
 
 use crate::access::policy::{Envelope, refuse_policy};
 use crate::access::profiles::ProfileRevision;
+pub use crate::access::scope::ActorScope;
 use crate::{StoreError, access::policy::PolicyRefusal};
-
-#[derive(Clone, Copy, Debug)]
-pub struct ActorScope<'a> {
-    pub application_id: ApplicationId,
-    pub tenant_id: &'a str,
-    pub actor_id: &'a str,
-}
 
 #[derive(Debug, FromRow)]
 pub struct Session {
@@ -127,7 +121,7 @@ pub(crate) async fn create_session_in_transaction(
     )? {
         return Ok(CreateSessionOutcome::PolicyRefused(refusal));
     }
-    let models = crate::admin::models::snapshot(
+    let models = crate::access::models::snapshot(
         tx,
         selected.credential_ref.as_deref(),
         settings,
@@ -359,7 +353,7 @@ pub(crate) async fn pin_session(
     let pin = crate::definitions::catalog::resolve_agent(tx, app, selector, role).await?;
     if pin.has_step_workflows
         && role == crate::definitions::catalog::AgentRole::Root
-        && !crate::admin::readiness::nested_workflow_fleet_ready(tx).await?
+        && !crate::execution::fleet::nested_workflow_fleet_ready(tx).await?
     {
         return Err(crate::definitions::catalog::CatalogError::Refused(
             crate::definitions::catalog::Refusal::WorkersUpdating,

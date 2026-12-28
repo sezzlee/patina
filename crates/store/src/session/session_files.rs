@@ -11,10 +11,7 @@ use sqlx::{
 };
 use uuid::Uuid;
 
-use crate::{
-    StoreError,
-    session::sessions::{ActorScope, blocking_run},
-};
+use crate::{StoreError, access::scope::ActorScope, session::sessions::blocking_run};
 
 mod workspace;
 pub use workspace::{

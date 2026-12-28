@@ -1,7 +1,7 @@
 use super::{Code, Error, Event, Status, Tick, anomalies, failed};
 use crate::{
+    access::scope::ActorScope,
     ledger::{Outcome, Spawn, SpawnLimits, SpawnParent, Work, spawn_batch},
-    session::sessions::ActorScope,
 };
 use chrono::{DateTime, Utc};
 use patina_runtime::authority::Restrictions;

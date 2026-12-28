@@ -3,8 +3,9 @@
 //! lineage by node id, then the driver or run, then targets in key order.
 use crate::{
     StoreError,
+    access::scope::ActorScope,
     execution::RunFence,
-    session::sessions::{ActorScope, AdmissionLock, lock_application_for_admission},
+    session::sessions::{AdmissionLock, lock_application_for_admission},
 };
 use patina_contracts::{RunId, SessionId, WorkflowId, v1::AgentSelector};
 use patina_runtime::{

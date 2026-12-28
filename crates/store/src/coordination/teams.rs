@@ -2,9 +2,10 @@
 //! admission lock before touching any run. Delivery never locks a child.
 use crate::{
     StoreError,
+    access::scope::ActorScope,
     definitions::catalog::{CatalogError, Refusal},
     execution::RunFence,
-    session::sessions::{self, ActorScope, AdmissionLock, CreateSessionOutcome},
+    session::sessions::{self, AdmissionLock, CreateSessionOutcome},
 };
 use patina_contracts::{
     ApplicationId, RunId, SessionId,
@@ -92,7 +93,7 @@ pub async fn create(
         query("INSERT INTO team_member(application_id,team_id,session_id,name,can_send,can_wake,can_assign) VALUES($1,$2,$3,$4,$5,$6,$7)")
             .bind(app).bind(id).bind(session.id.0).bind(&m.name).bind(m.send).bind(m.wake).bind(m.assign).execute(&mut *tx).await?;
     }
-    if nested && !crate::admin::readiness::nested_workflow_fleet_ready(&mut tx).await? {
+    if nested && !crate::execution::fleet::nested_workflow_fleet_ready(&mut tx).await? {
         return Err(CatalogError::Refused(Refusal::WorkersUpdating));
     }
     let team = read(&mut tx, scope, id)

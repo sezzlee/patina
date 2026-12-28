@@ -79,7 +79,7 @@ pub async fn record_key_check(
     .bind(claimed.id)
     .bind(accepted)
     .bind(rejected)
-    .bind(models.filter(|list| crate::admin::models::complete(list)))
+    .bind(models.filter(|list| crate::access::models::complete(list)))
     .bind(claimed.token)
     .fetch_optional(pool)
     .await?;

@@ -21,6 +21,8 @@ use crate::{
     },
 };
 
+pub(crate) mod fleet;
+
 pub const AUTHORITY: &str = "root-ledger-v2";
 pub async fn planning_fleet_ready(pool: &PgPool) -> Result<bool, StoreError> {
     Ok(query_scalar("SELECT planning_fleet_ready()")
@@ -259,7 +261,7 @@ pub(crate) struct QueuedRun {
     max_output_tokens: i32,
     model: Option<String>,
     pub(crate) settings: Value,
-    pinned: Option<sqlx::types::Json<crate::admin::models::PinnedModel>>,
+    pinned: Option<sqlx::types::Json<crate::access::models::PinnedModel>>,
     credential_ref: Option<String>,
     retry_provider: bool,
     image_input: Option<bool>,
@@ -315,7 +317,7 @@ pub struct ClaimedRun {
     pub max_output_tokens: i32,
     pub model: Option<String>,
     pub settings: Value,
-    pub pinned: Option<crate::admin::models::PinnedModel>,
+    pub pinned: Option<crate::access::models::PinnedModel>,
     pub effective_sandbox: patina_contracts::admin::SandboxMode,
     pub box_tools: BoxToolAccess,
     pub web_search: EffectiveWebSearch,

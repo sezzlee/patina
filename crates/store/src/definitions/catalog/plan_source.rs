@@ -10,7 +10,7 @@ use sqlx::{AssertSqlSafe, FromRow, PgConnection, query_as, query_scalar};
 use uuid::Uuid;
 
 use super::{NotFound, Refusal, Refused, Result, StoreError};
-use crate::{run::evidence::Access, session::sessions::ActorScope};
+use crate::{access::scope::ActorScope, run::evidence::Access};
 
 pub enum SourceAccess<'a> {
     Preview(Access<'a>),

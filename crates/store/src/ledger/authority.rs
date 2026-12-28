@@ -1,13 +1,13 @@
 use crate::{
     StoreError,
     access::policy,
+    access::scope::ActorScope,
     execution::{BoxToolAccess, EffectiveSearchMode, EffectiveWebSearch},
     gateway::{
         PreparedGrant,
         user_catalog::{self, Registration},
     },
     provider::provider_capacity::credential_lookup,
-    session::sessions::ActorScope,
 };
 use patina_contracts::{
     SessionId,

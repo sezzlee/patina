@@ -6,7 +6,7 @@ use uuid::Uuid;
 use super::{
     Guard, Outcome, Release, ResultOf, Root, StoreError, Tx, close_root, provider, release_child,
 };
-use crate::session::sessions::ActorScope;
+use crate::access::scope::ActorScope;
 
 pub async fn cancel(
     tx: &mut Tx<'_>,

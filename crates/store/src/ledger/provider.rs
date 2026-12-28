@@ -9,9 +9,10 @@ use uuid::Uuid;
 use super::{Dimension, Node, Outcome, ResultOf, Root, Tx, finish};
 use crate::{
     StoreError,
+    access::scope::ActorScope,
     accounting::costs::{self, Generation, ModelCallId},
     execution::{self, RunFence},
-    session::sessions::{ActorScope, AdmissionLock, lock_application_for_admission},
+    session::sessions::{AdmissionLock, lock_application_for_admission},
 };
 
 #[derive(Clone, Copy)]

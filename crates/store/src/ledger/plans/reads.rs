@@ -15,7 +15,7 @@ use sqlx::{PgPool, Postgres, Transaction, query, query_as, query_scalar, types::
 use uuid::Uuid;
 
 use super::{Dimension, Root, StoreError};
-use crate::{run::evidence::Access, session::sessions::ActorScope};
+use crate::{access::scope::ActorScope, run::evidence::Access};
 
 struct Read {
     tx: Transaction<'static, Postgres>,

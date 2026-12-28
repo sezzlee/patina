@@ -333,7 +333,7 @@ pub async fn record_subscription_refresh(
     .bind(sign_in.account_id)
     .bind(sign_in.plan_type)
     .bind(metadata.rate_limits)
-    .bind(metadata.models.filter(|list| crate::admin::models::complete(list)))
+    .bind(metadata.models.filter(|list| crate::access::models::complete(list)))
     .execute(&mut *tx)
     .await?
     .rows_affected();

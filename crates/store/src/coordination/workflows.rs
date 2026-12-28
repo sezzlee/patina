@@ -13,12 +13,13 @@ use uuid::Uuid;
 
 use crate::{
     StoreError,
+    access::scope::ActorScope,
     gateway::{
         prepare_grant,
         user_catalog::{self, Listed, Registration},
     },
     ledger::workflow::Resolution,
-    session::sessions::{ActorScope, AdmissionLock, lock_application_for_admission},
+    session::sessions::{AdmissionLock, lock_application_for_admission},
 };
 
 pub(crate) mod calls;
@@ -228,7 +229,7 @@ pub async fn submit_listed(
         Err(crate::definitions::catalog::CatalogError::Store(e)) => return Err(e.into()),
     };
     let nested = resolved.has_step_workflows;
-    if nested && !crate::admin::readiness::nested_workflow_fleet_ready(&mut tx).await? {
+    if nested && !crate::execution::fleet::nested_workflow_fleet_ready(&mut tx).await? {
         return Ok(SubmitWorkflowOutcome::Catalog(
             crate::definitions::catalog::Refusal::WorkersUpdating,
         ));

@@ -11,8 +11,9 @@ use super::{
     authority, finish, spawn_batch,
 };
 use crate::{
+    access::scope::ActorScope,
     execution::RunFence,
-    session::sessions::{ActorScope, AdmissionLock, lock_application_for_admission},
+    session::sessions::{AdmissionLock, lock_application_for_admission},
 };
 use patina_contracts::{RunId, v1::AgentSelector};
 use patina_runtime::authority::Restrictions;

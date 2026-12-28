@@ -10,9 +10,9 @@ use uuid::Uuid;
 
 use crate::{
     StoreError,
+    access::scope::ActorScope,
     execution::RunFence,
     ledger::{Guard, Outcome, PoolState, Transition, Wait},
-    session::sessions::ActorScope,
     waits::mcp_tasks::{self, Parked},
 };
 
