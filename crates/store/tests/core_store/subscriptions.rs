@@ -1,3 +1,5 @@
+use serde_json::json;
+
 use chrono::{TimeDelta, Utc};
 use patina_contracts::{
     ApplicationId,
@@ -437,5 +439,50 @@ async fn a_keeper_claims_chores_only_for_providers_it_can_run() -> TestResult {
     };
     release_subscription_chore(&pool, &lease).await?;
     assert!(subscriptions::revoke(&pool, &name).await?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn monthly_fees_follow_subscription_provider_after_account_deletion() -> TestResult {
+    use patina_store::costs::{
+        SubscriptionFeeWrite, cost_report, create_subscription_fee_revision,
+    };
+    let f = Fixture::new(1, None).await?;
+    for (provider, fee) in [("chatgpt", "20"), ("claude", "30"), ("antigravity", "40")] {
+        let id: uuid::Uuid = query_scalar(
+            "INSERT INTO subscription_account(name,provider) VALUES ($1,$2) RETURNING id",
+        )
+        .bind(format!("fee-{}", uuid::Uuid::now_v7()))
+        .bind(provider)
+        .fetch_one(&f.pool)
+        .await?;
+        let input = serde_json::from_value(
+            json!({"accountId":id,"effectiveMonth":"1901-01-01","monthlyFeeUsd":fee}),
+        )?;
+        assert!(matches!(
+            create_subscription_fee_revision(&f.pool, &input).await?,
+            SubscriptionFeeWrite::Created(_)
+        ));
+        query("DELETE FROM subscription_account WHERE id=$1")
+            .bind(id)
+            .execute(&f.pool)
+            .await?;
+    }
+    for (provider, expected) in [
+        (None, "90"),
+        (Some("openai"), "20"),
+        (Some("anthropic"), "30"),
+        (Some("gemini"), "40"),
+    ] {
+        let filter = serde_json::from_value(
+            json!({"from":"1901-01-01","to":"1901-02-01","period":"month","provider":provider}),
+        )?;
+        assert_eq!(
+            cost_report(&f.pool, &filter)
+                .await?
+                .subscription_fee_total_usd,
+            expected
+        );
+    }
     Ok(())
 }

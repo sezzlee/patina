@@ -1,6 +1,18 @@
+mod admission;
+pub(crate) mod nested_workflow;
+pub(crate) mod plans;
+mod spawn;
+pub(crate) mod splits;
+mod teams;
+
 use super::*;
 use patina_contracts::v1::{LimitReason, ResumeRunRequest};
-use patina_store::{execution, limit_waits, mcp_tasks};
+use patina_store::{
+    execution::{self, RunFence, recover_expired_runs},
+    ledger::{Outcome, Transition, transition},
+    limit_waits, mcp_tasks,
+};
+use sqlx::query_as;
 use uuid::Uuid;
 
 pub(crate) async fn price_fixture(pool: &sqlx::PgPool) -> crate::common::TestResult {
@@ -150,24 +162,6 @@ async fn ledger_readiness_requires_maintenance_even_on_draining_workers() -> Tes
     Ok(())
 }
 
-#[path = "ledger_admission.rs"]
-mod admission;
-
-#[path = "ledger_nested_workflow.rs"]
-pub(crate) mod nested_workflow;
-
-#[path = "ledger_plans.rs"]
-pub(crate) mod plans;
-
-#[path = "ledger_spawn.rs"]
-mod spawn;
-
-#[path = "ledger_splits.rs"]
-pub(crate) mod splits;
-
-#[path = "ledger_teams.rs"]
-mod teams;
-
 async fn advance(f: &Fixture) -> TestResult {
     assert_eq!(
         patina_store::workflows::advance_due_workflows(
@@ -268,5 +262,80 @@ async fn ledger_requires_scoped_immutable_nodes_and_conserved_allocations() -> T
         .execute(&mut *tx)
         .await?;
     tx.rollback().await?;
+    Ok(())
+}
+
+async fn running() -> TestResult<(Fixture, RunFence)> {
+    let f = Fixture::new(4, None).await?;
+    query("UPDATE application SET root_max_model_attempts=10,root_max_model_turns=2 WHERE id=$1")
+        .bind(f.id.0)
+        .execute(&f.pool)
+        .await?;
+    query("UPDATE profile_revision SET settings=settings||'{\"askUser\":true}' WHERE profile_id=$1 AND revision=1").bind(&f.profile.0).execute(&f.pool).await?;
+    let run = crate::run_messages::claimed(&f).await?;
+    Ok((f, run))
+}
+
+async fn change_slot(f: &Fixture, run: RunFence, event: Transition) -> TestResult {
+    let mut tx = f.pool.begin().await?;
+    assert_eq!(
+        transition(
+            &mut tx,
+            f.scope("tenant"),
+            run.run_id.0,
+            run.run_id.0,
+            event
+        )
+        .await?,
+        Outcome::Applied(())
+    );
+    tx.commit().await?;
+    Ok(())
+}
+
+async fn finish_slot(f: &Fixture, run: RunFence) -> TestResult {
+    change_slot(
+        f,
+        run,
+        Transition::Complete {
+            fence: i64::from(run.fence),
+        },
+    )
+    .await
+}
+
+#[tokio::test]
+async fn unreadable_root_does_not_keep_later_roots_open() -> TestResult {
+    let (f, first) = running().await?;
+    let session = f.session("tenant").await?;
+    let input = serde_json::json!({"kind":"text", "text":"process"});
+    let admission = f.admission(session, "later", &[9; 32], &input);
+    patina_store::runs::accept_run(&f.pool, &admission).await?;
+    let later = crate::run_messages::claim(&f).await?;
+    assert!(first.run_id.0 < later.run_id.0);
+    for run in [first, later] {
+        finish_slot(&f, run).await?;
+    }
+    query("INSERT INTO execution_allocation(application_id,root_id,node_id,dimension,mode,ceiling,granted,free)
+           VALUES ($1,$2,$2,'credit','finite',5,5,5)")
+        .bind(f.id.0).bind(first.run_id.0).execute(&f.pool).await?;
+    let states = || {
+        query_scalar::<_, String>(
+            "SELECT state FROM execution_root WHERE application_id=$1 ORDER BY id",
+        )
+        .bind(f.id.0)
+        .fetch_all(&f.pool)
+    };
+
+    recover_expired_runs(&f.pool, Some(f.id)).await?;
+    assert_eq!(states().await?, ["open", "closed"]);
+
+    sqlx::raw_sql(include_str!(
+        "../../migrations/0192_drop_open_credit_allocations.sql"
+    ))
+    .execute(&f.pool)
+    .await?;
+    recover_expired_runs(&f.pool, Some(f.id)).await?;
+    assert_eq!(states().await?, ["closed", "closed"]);
     Ok(())
 }
