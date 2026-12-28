@@ -6,9 +6,9 @@ use sqlx::{PgPool, query, query_scalar};
 use uuid::Uuid;
 
 use crate::{
-    connect,
-    runs::{AcceptRunOutcome, RunAdmission, accept_run},
-    sessions::{ActorScope, CreateSessionOutcome, create_session},
+    database::connection::connect,
+    run::runs::{AcceptRunOutcome, RunAdmission, accept_run},
+    session::sessions::{ActorScope, CreateSessionOutcome, create_session},
     test_support::claim_run,
 };
 
@@ -54,7 +54,7 @@ async fn claim_with_policy(
             model: None,
             weight: 1,
             unsupported_limit: None,
-            options: crate::runs::RunOptions::default(),
+            options: crate::run::runs::RunOptions::default(),
         },
     )
     .await?

@@ -8,7 +8,7 @@ use super::{
     ApplicationId, FromRow, PgConnection, QueuedRun, StoreError, Uuid, WorkerRegistration,
 };
 use crate::box_capacity::{BoxDispatch, box_lifetime_ms, needs_box};
-use crate::provider_capacity::{
+use crate::provider::provider_capacity::{
     Admission, Deferral, check_claim, credential_lookup, effective_cooldown, live_permits,
 };
 
@@ -63,7 +63,7 @@ const CANDIDATES_SQL: &str = concat!(
            AND (s.execution_policy#>>'{network,packageSources}' IS DISTINCT FROM 'true' OR a.box_network_package_sources))))
      AND r.execution_node_id IS NOT NULL AND r.execution_policy_version='root-ledger-v2' AND $18::jsonb ? r.execution_policy_version
      AND ($16 OR NOT EXISTS (SELECT FROM team_turn x WHERE (x.application_id,x.run_id)=(r.application_id,r.id)))
-     AND (NOT ", needs_box!(), " OR ", crate::session_boxes::session_box_eligible!("$15", "$9"), ")
+     AND (NOT ", needs_box!(), " OR ", crate::session::session_boxes::session_box_eligible!("$15", "$9"), ")
      AND (o.eligible_at IS NULL OR o.eligible_at <= statement_timestamp())
      AND r.id <> ALL($7::uuid[])
      AND (NOT ", needs_box!(), " OR (", box_lifetime_ms!(), " <= $8::bigint AND r.fence < 2147483647))
@@ -471,7 +471,7 @@ impl Selection<'_> {
                 return Ok(Ok(None));
             }
             if row.needs_box {
-                let hosts = crate::policy::approved_box_hosts(
+                let hosts = crate::access::policy::approved_box_hosts(
                     &mut savepoint,
                     ApplicationId(row.application_id),
                     row.execution_policy.as_ref(),

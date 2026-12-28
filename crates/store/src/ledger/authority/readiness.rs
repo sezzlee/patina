@@ -2,7 +2,7 @@ use super::{
     Authority, Permissions, PgConnection, Right, StoreError, Target, Value, credential_lookup,
     query_as,
 };
-use crate::catalog::{self, CatalogError, Leaf};
+use crate::definitions::catalog::{self, CatalogError, Leaf};
 use patina_contracts::{
     ApplicationId,
     v1::{AgentSelector, GatewayEffect, WorkflowDefinition},
@@ -235,7 +235,7 @@ async fn granted_profiles(
         let settings = &target.settings;
         if target.resolve(None, None).is_err()
             || settings["model"].as_str().is_none()
-            || !crate::profiles::resource_limits(settings).is_ok_and(|l| l.valid())
+            || !crate::access::profiles::resource_limits(settings).is_ok_and(|l| l.valid())
         {
             problems.push(format!("{label} has invalid model or resource settings"));
             continue;

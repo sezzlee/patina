@@ -1,5 +1,5 @@
 use super::{GrantKey, GrantRow, PreparedGrant, ROTATABLE_GRANT, lock_registration};
-use crate::{StoreError, sessions::ActorScope};
+use crate::{StoreError, session::sessions::ActorScope};
 use patina_contracts::{
     RunId, WorkflowId,
     v1::{
@@ -181,7 +181,7 @@ impl Current {
             generation,
             catalog_digest: self.catalog,
         };
-        let waits = crate::run_inputs::gateway_waits(&mut tx, app, root).await?;
+        let waits = crate::waits::run_inputs::gateway_waits(&mut tx, app, root).await?;
         let workflows = query_scalar::<_, Uuid>(
             "SELECT id FROM workflow WHERE (application_id,execution_root_id)=($1,$2)
              AND status='running' AND cancel_requested_at IS NULL AND gateway_fenced_token IS NOT NULL
@@ -234,7 +234,7 @@ impl Current {
             }
         }
         for (run, guard) in waits {
-            if !crate::run_inputs::revoke_gateway(&mut tx, app, run, &guard).await? {
+            if !crate::waits::run_inputs::revoke_gateway(&mut tx, app, run, &guard).await? {
                 return Ok(RotateOutcome::Conflict);
             }
         }

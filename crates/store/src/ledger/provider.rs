@@ -9,9 +9,9 @@ use uuid::Uuid;
 use super::{Dimension, Node, Outcome, ResultOf, Root, Tx, finish};
 use crate::{
     StoreError,
-    costs::{self, Generation, ModelCallId},
+    accounting::costs::{self, Generation, ModelCallId},
     execution::{self, RunFence},
-    sessions::{ActorScope, AdmissionLock, lock_application_for_admission},
+    session::sessions::{ActorScope, AdmissionLock, lock_application_for_admission},
 };
 
 #[derive(Clone, Copy)]
@@ -410,7 +410,10 @@ impl Decision {
         if let Some(limit) = locked.path[0].funding.spend_limit {
             return Ok(Outcome::AllocationExceeded(limit));
         }
-        if crate::teams::charge_turn(tx, run).await?.is_some() {
+        if crate::coordination::teams::charge_turn(tx, run)
+            .await?
+            .is_some()
+        {
             return Ok(Outcome::Stopped);
         }
         if has_plan && let Some(limit) = root.authorize_plan_call(tx, self.node).await? {

@@ -1,11 +1,11 @@
 use super::{Attempt, Dimension, Item, NodeLimits, Outcome, ResultOf, StoreError, Tx};
 use crate::{
-    catalog::{Leaf, leaves},
+    coordination::workflows,
+    definitions::catalog::{Leaf, leaves},
     execution::RunFence,
     gateway,
     ledger::capacity::Demand,
-    runs::{RunAdmission, RunOptions},
-    workflows,
+    run::runs::{RunAdmission, RunOptions},
 };
 use patina_contracts::{
     SessionId, WorkflowId,

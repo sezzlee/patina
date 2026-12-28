@@ -6,10 +6,12 @@ use super::{
     spawn_batch,
 };
 use crate::{
-    evidence::{FinishedTool, finish_tool},
     execution::RunFence,
-    run_steps::{AppendStep, StepKind, append_locked},
-    sessions::ActorScope,
+    run::{
+        evidence::{FinishedTool, finish_tool},
+        run_steps::{AppendStep, StepKind, append_locked},
+    },
+    session::sessions::ActorScope,
 };
 use patina_runtime::authority::Restrictions;
 use serde_json::{Value, json};

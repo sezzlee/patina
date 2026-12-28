@@ -15,8 +15,10 @@ use crate::{
         reserve_box_preparation,
     },
     ledger::Guard,
-    session_boxes::{self, Placement},
-    session_history::{Ending, HistoryTurn, PartialTurn, append_turn, committed_turn_matches},
+    session::{
+        session_boxes::{self, Placement},
+        session_history::{Ending, HistoryTurn, PartialTurn, append_turn, committed_turn_matches},
+    },
 };
 
 pub const AUTHORITY: &str = "root-ledger-v2";
@@ -504,7 +506,7 @@ pub async fn dispatch_run_with_session_host(
     lease_ms: i32,
     max_queue_ms: i32,
     box_hosting: Option<BoxHosting>,
-    host: Option<crate::session_boxes::SessionBoxHost>,
+    host: Option<crate::session::session_boxes::SessionBoxHost>,
 ) -> Result<Dispatch, StoreError> {
     dispatch_scoped_run(
         pool,
@@ -756,10 +758,10 @@ async fn dispatch_scoped_run(
     .execute(&mut *tx)
     .await?;
     if !resumed {
-        crate::run_anomalies::start(
+        crate::run::run_anomalies::start(
             &mut tx,
             fence,
-            crate::profiles::effective_model(&row.settings, row.model.as_deref()),
+            crate::access::profiles::effective_model(&row.settings, row.model.as_deref()),
             harness.anomalies,
         )
         .await?;
@@ -806,7 +808,7 @@ async fn dispatch_scoped_run(
         return Ok(Dispatch::Idle);
     };
     tx.commit().await?;
-    let mut box_tools = crate::policy::box_tool_access(
+    let mut box_tools = crate::access::policy::box_tool_access(
         row.box_enabled,
         row.execution_policy.as_ref(),
         &row.max_native_tools,
@@ -814,7 +816,7 @@ async fn dispatch_scoped_run(
     let mut web_search = if row.web_search_off == Some(true) {
         EffectiveWebSearch::Off
     } else {
-        crate::policy::effective_web_search(
+        crate::access::policy::effective_web_search(
             &row.settings,
             row.execution_policy.as_ref(),
             &row.max_web_search,
@@ -1202,8 +1204,8 @@ pub async fn complete_resumed_call(
     box_call: Option<Uuid>,
     event: &Value,
     result: &Value,
-) -> Result<crate::run_steps::AppendStep, StoreError> {
-    use crate::run_steps::{AppendStep, StepKind, append_locked};
+) -> Result<crate::run::run_steps::AppendStep, StoreError> {
+    use crate::run::run_steps::{AppendStep, StepKind, append_locked};
     let mut tx = pool.begin().await?;
     lock_run_fence(&mut tx, run).await?;
     let written = query(
@@ -1310,7 +1312,7 @@ async fn append_event(
     .fetch_optional(&mut *tx)
     .await?;
     if cancelled.is_some() {
-        crate::evidence::record_intervention(&mut tx, run, event_type, payload).await?;
+        crate::run::evidence::record_intervention(&mut tx, run, event_type, payload).await?;
         let mutation = matches!(box_mutation, Some((_, true)));
         if mutation || event_type == "tool.requested" {
             let name = payload["name"].as_str().unwrap_or_default();
@@ -1380,7 +1382,7 @@ pub async fn finish_run_with_history(
     lock_run_fence(&mut tx, run).await?;
     // A duration threshold may first be crossed at commit. Decide before
     // writing any history, while the same fence still owns the run.
-    let stopped = crate::run_anomalies::evaluate(&mut tx, run, None, true).await?;
+    let stopped = crate::run::run_anomalies::evaluate(&mut tx, run, None, true).await?;
     let outcome = if !matches!(
         outcome,
         Finished::NeedsAttention | Finished::Succeeded(_) | Finished::SucceededWithHistory(..)
@@ -1661,7 +1663,7 @@ pub async fn recover_expired_runs(
 ) -> Result<u64, StoreError> {
     crate::ledger::maintain(pool, application).await?;
     let recovered = recover_ledger_runs(pool, application).await?;
-    crate::settlements::publish_pending(pool, application, 100).await?;
+    crate::accounting::settlements::publish_pending(pool, application, 100).await?;
     Ok(recovered)
 }
 
@@ -1806,7 +1808,8 @@ async fn retire_maintenance(
 ) -> Result<u64, StoreError> {
     let count = rows.len() as u64;
     for (app, id) in rows {
-        crate::session_history::finish_wait(&mut tx, ApplicationId(app), RunId(id)).await?;
+        crate::session::session_history::finish_wait(&mut tx, ApplicationId(app), RunId(id))
+            .await?;
         if let Some(guard) = Guard::lock(&mut tx, ApplicationId(app), RunId(id)).await? {
             guard.retire(&mut tx).await?;
         }

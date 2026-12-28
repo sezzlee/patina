@@ -42,7 +42,7 @@ pub struct BoxCandidate {
     pub deadline_ms: Option<i32>,
     pub execution_deadline_at: Option<chrono::DateTime<chrono::Utc>>,
     pub network_hosts: Vec<String>,
-    pub session_box: Option<Box<crate::session_boxes::Reservation>>,
+    pub session_box: Option<Box<crate::session::session_boxes::Reservation>>,
 }
 
 pub(crate) async fn reserve_box_preparation(
@@ -178,7 +178,7 @@ pub struct BoxHosting {
 pub(crate) enum BoxDispatch {
     Unavailable,
     Available(BoxHosting),
-    AvailableWithSession(BoxHosting, crate::session_boxes::SessionBoxHost),
+    AvailableWithSession(BoxHosting, crate::session::session_boxes::SessionBoxHost),
     Ready(BoxCandidate),
 }
 
@@ -223,7 +223,7 @@ impl BoxDispatch {
         }
     }
 
-    pub(crate) fn session_host(&self) -> Option<&crate::session_boxes::SessionBoxHost> {
+    pub(crate) fn session_host(&self) -> Option<&crate::session::session_boxes::SessionBoxHost> {
         match self {
             Self::AvailableWithSession(_, host) => Some(host),
             _ => None,

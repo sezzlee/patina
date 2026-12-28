@@ -4,7 +4,9 @@ use uuid::Uuid;
 
 use crate::{
     StoreError,
-    costs::{Completion, ModelCallId, Purpose, WebSearchUsage, finish_observed_call, insert_call},
+    accounting::costs::{
+        Completion, ModelCallId, Purpose, WebSearchUsage, finish_observed_call, insert_call,
+    },
     execution::RunFence,
 };
 

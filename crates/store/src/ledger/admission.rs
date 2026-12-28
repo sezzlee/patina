@@ -3,7 +3,7 @@ use patina_contracts::{RunId, SessionId};
 use sqlx::{Acquire, FromRow, query, query_as, query_scalar};
 use uuid::Uuid;
 
-use crate::sessions::{ActorScope, AdmissionLock, lock_application_for_admission};
+use crate::session::sessions::{ActorScope, AdmissionLock, lock_application_for_admission};
 
 use super::{Amounts, Dimension, Outcome, ResultOf, Root, Tx, finish};
 

@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 use crate::{
     StoreError,
-    provider_capacity::{
+    provider::provider_capacity::{
         Credential, effective_cooldown, live_permits, lock_credential_mapping, lock_scopes,
     },
 };

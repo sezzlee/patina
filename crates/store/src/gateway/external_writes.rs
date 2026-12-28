@@ -160,7 +160,7 @@ async fn prepare_bound(
     let digest = approval_digest(run, target, write, operation_id)?;
     let input_id = if let Some(summary) = summary {
         Some(
-            crate::run_inputs::insert(
+            crate::waits::run_inputs::insert(
                 tx,
                 run,
                 write.tool_call_id,
@@ -171,7 +171,7 @@ async fn prepare_bound(
                     tool: write.tool_name.into(),
                     target: summary.into(),
                 },
-                crate::run_inputs::Binding {
+                crate::waits::run_inputs::Binding {
                     server: Some(write.server_id),
                     consent: Some(digest),
                 },

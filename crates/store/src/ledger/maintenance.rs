@@ -6,7 +6,7 @@ use uuid::Uuid;
 use super::{
     Guard, Outcome, Release, ResultOf, Root, StoreError, Tx, close_root, provider, release_child,
 };
-use crate::sessions::ActorScope;
+use crate::session::sessions::ActorScope;
 
 pub async fn cancel(
     tx: &mut Tx<'_>,
@@ -196,7 +196,7 @@ impl Root {
         if waiting {
             return Ok(true);
         }
-        crate::workflows::finish_stopped(
+        crate::coordination::workflows::finish_stopped(
             tx,
             ApplicationId(self.app),
             self.id,
@@ -227,11 +227,12 @@ impl Root {
         let mut running = false;
         if let Some(run) = run {
             guard.lock_split_runs(&mut tx).await?;
-            crate::mcp_tasks::lock_input_workflow(&mut tx, scope.application_id, run).await?;
+            crate::waits::mcp_tasks::lock_input_workflow(&mut tx, scope.application_id, run)
+                .await?;
             let attention:bool=query_scalar("SELECT status='needs_attention' FROM run WHERE (application_id,id)=($1,$2) FOR NO KEY UPDATE")
                 .bind(self.app).bind(run.0).fetch_optional(&mut *tx).await?.unwrap_or(false);
             if node.state != "completed" && !attention {
-                crate::runs::cancel_operational(&mut tx, scope.application_id, run).await?;
+                crate::run::runs::cancel_operational(&mut tx, scope.application_id, run).await?;
             }
             if guard.split_attention(&mut tx).await? {
                 guard.retire(&mut tx).await?;

@@ -19,7 +19,7 @@ use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, PgPool, query, query_as, query_scalar};
 use subtle::ConstantTimeEq;
 
-use crate::{StoreError, sessions::ActorScope};
+use crate::{StoreError, session::sessions::ActorScope};
 
 mod settings;
 pub use settings::*;

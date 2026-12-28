@@ -14,7 +14,7 @@ pub(crate) enum PoolState {
 impl Guard {
     pub(crate) async fn workflow_root(
         conn: &mut PgConnection,
-        scope: crate::sessions::ActorScope<'_>,
+        scope: crate::session::sessions::ActorScope<'_>,
         id: patina_contracts::WorkflowId,
     ) -> Result<Option<Self>, StoreError> {
         let root = super::Root::new(scope, id.0);

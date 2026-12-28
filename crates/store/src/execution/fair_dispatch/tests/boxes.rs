@@ -87,7 +87,7 @@ async fn concurrent_session_box_reservations_and_eviction_keep_one_current_gener
     use crate::{
         box_capacity::{Dispatch, release_box_preparation},
         execution::dispatch_scoped_run,
-        session_boxes::{SessionBoxHost, pending_evictions},
+        session::session_boxes::{SessionBoxHost, pending_evictions},
     };
 
     let pool = Pool::new().await?;
@@ -199,7 +199,7 @@ async fn session_box_affinity_falls_back_and_sweeps_only_stale_generations() -> 
     use crate::{
         box_capacity::Dispatch,
         execution::dispatch_scoped_run,
-        session_boxes::{SessionBoxHost, pending_evictions},
+        session::session_boxes::{SessionBoxHost, pending_evictions},
     };
     let pool = Pool::new().await?;
     let app = pool.application(1).await?;
@@ -277,7 +277,7 @@ async fn session_box_affinity_falls_back_and_sweeps_only_stale_generations() -> 
            VALUES ($1, $2, 'changed.txt', $3, 0, sha256(''::bytea), 'application')")
         .bind(app.0)
         .bind(reused_box.key.session_id)
-        .bind(format!("{}{}", crate::session_files::session_file_prefix(app, patina_contracts::SessionId(reused_box.key.session_id)), Uuid::now_v7()))
+        .bind(format!("{}{}", crate::session::session_files::session_file_prefix(app, patina_contracts::SessionId(reused_box.key.session_id)), Uuid::now_v7()))
         .execute(&pool.db).await?;
     let Dispatch::PrepareBox(changed) = dispatch(0).await? else {
         return Err("changed workspace was not reserved".into());

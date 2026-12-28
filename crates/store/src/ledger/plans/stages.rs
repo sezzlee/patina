@@ -7,7 +7,7 @@ use crate::{
         Guard, Outcome, ResultOf, Tx, finish,
         splits::{self, ReservedStage, SplitGroup, SplitTask},
     },
-    sessions::{ActorScope, AdmissionLock},
+    session::sessions::{ActorScope, AdmissionLock},
 };
 use patina_contracts::{RunStatus, v1::ChildAgent};
 use patina_runtime::workflow::plan::{EffectivePlan, Plan, Position, Progress, Stage};

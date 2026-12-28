@@ -11,7 +11,7 @@ use serde_json::Value;
 use sqlx::{FromRow, PgPool, QueryBuilder, query_as, query_scalar, types::Json};
 use uuid::Uuid;
 
-use crate::{StoreError, rows::DbRunStatus, runs::cancel_run_in_transaction};
+use crate::{StoreError, database::rows::DbRunStatus, run::runs::cancel_run_in_transaction};
 
 #[derive(FromRow)]
 pub struct OperatorRun {
@@ -130,8 +130,8 @@ macro_rules! operator_run_sql {
                             CASE WHEN r.status = 'running' THEN statement_timestamp() ELSE attempts.ended_at END)
                             - attempts.started_at)) * 1000)::bigint
                     END AS duration_ms,
-                    ", crate::runs::waiting_workflow_id!("r.tenant_id", "r.actor_id"), " AS waiting_workflow_id,
-                    CASE WHEN r.status='waiting_mcp_task' THEN r.limit_wait END AS limit_wait, r.box_wait_tool_call_id IS NOT NULL AS waiting_for_box, to_jsonb(", crate::runs::coordination_wait!(), ") AS coordination_wait, visible_pending_inputs(r.application_id,r.id) AS pending_inputs,
+                    ", crate::run::runs::waiting_workflow_id!("r.tenant_id", "r.actor_id"), " AS waiting_workflow_id,
+                    CASE WHEN r.status='waiting_mcp_task' THEN r.limit_wait END AS limit_wait, r.box_wait_tool_call_id IS NOT NULL AS waiting_for_box, to_jsonb(", crate::run::runs::coordination_wait!(), ") AS coordination_wait, visible_pending_inputs(r.application_id,r.id) AS pending_inputs,
                     NULLIF(r.usage_observation, 'null'::jsonb) AS usage_observation,
                     r.created_at, r.updated_at, attempts.started_at, r.finished_at, r.cancel_requested_at", $details, "
              FROM selected r

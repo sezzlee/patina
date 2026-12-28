@@ -3,7 +3,7 @@
 //! instead inherits a single caller's authority through `spawn_batch`.
 use super::{Outcome, StoreError, Transition, authority::Target};
 use crate::{
-    catalog::{Leaf, Resolved, leaves},
+    definitions::catalog::{Leaf, Resolved, leaves},
     gateway::{policy_allows, user_catalog::WorkflowOffer},
 };
 use patina_contracts::v1::{
@@ -47,7 +47,7 @@ impl super::Guard {
             return Ok(false);
         }
         if self.nested_workflow() && workflow.is_some() {
-            crate::mcp_tasks::lock_input_workflow(
+            crate::waits::mcp_tasks::lock_input_workflow(
                 conn,
                 patina_contracts::ApplicationId(root.app),
                 patina_contracts::RunId(owner),
@@ -75,7 +75,9 @@ impl super::Guard {
         };
         if self.nested_workflow() && self.child_attention(conn, &children).await? {
             if self.deadline(conn).await?.is_some() {
-                if !crate::mcp_tasks::stop_child_owner(conn, root.app, root.id, owner).await? {
+                if !crate::waits::mcp_tasks::stop_child_owner(conn, root.app, root.id, owner)
+                    .await?
+                {
                     return Err(StoreError::LedgerInvariant);
                 }
                 self.cancel(conn).await?;

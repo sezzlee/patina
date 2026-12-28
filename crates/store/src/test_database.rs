@@ -9,7 +9,7 @@ use sqlx::{
 use tokio::sync::OnceCell;
 use url::Url;
 
-use crate::{MIGRATOR, migrate_connection};
+use crate::database::migrations::{MIGRATOR, migrate_connection};
 
 #[derive(Debug, thiserror::Error)]
 pub enum SetupError {
