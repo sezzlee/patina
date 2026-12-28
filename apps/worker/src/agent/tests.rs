@@ -1,12 +1,25 @@
 use std::collections::VecDeque;
 
 use async_trait::async_trait;
-use futures_util::stream;
-use oi_kit_provider_types::conversation::message::{
-    ServerToolResultContent, ServerToolUseContent, WebCitationContent,
+use futures_util::{StreamExt, stream};
+use oi_kit_provider_types::{
+    conversation::{
+        message::{
+            InferenceMetadata, ServerToolResultContent, ServerToolUseContent, WebCitationContent,
+        },
+        token_usage::{ProviderUsage, Usage, observe_stream_usage},
+    },
+    formats::{anthropic, google},
+    model::{WebSearchMode, WebSearchParam},
 };
-use patina_contracts::v1::RunEvent;
-use rmcp::model::CallToolRequestParams;
+use patina_contracts::v1::{RunEvent, RunFailure, RunResult};
+use patina_store::{
+    execution::{EffectiveSearchMode, EffectiveWebSearch},
+    session_history::SessionHistory,
+};
+use patina_tools::NoTools;
+use rmcp::model::{CallToolRequestParams, ContentBlock, Tool};
+use serde::Deserialize;
 
 use crate::{
     gateway::{
@@ -16,7 +29,13 @@ use crate::{
     tests::{Fixture, TestResult},
 };
 
-use super::*;
+use super::{
+    history::{HISTORY_VERSION, encode_history},
+    request::native_web_search_param,
+    response::MAX_TEXT_BYTES,
+    step::workflow_note,
+    *,
+};
 
 mod children;
 mod delegation;

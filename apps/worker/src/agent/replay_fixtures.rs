@@ -1,9 +1,12 @@
-use futures_util::stream;
-use oi_kit_provider_types::formats::{anthropic, google, openai_responses as responses};
-use patina_store::session_history::HistoryItem;
+use futures_util::{StreamExt, stream};
+use oi_kit_provider_types::{
+    conversation::message::InferenceMetadata,
+    formats::{anthropic, google, openai_responses as responses},
+};
+use patina_store::session_history::{HistoryItem, SessionHistory};
 use rmcp::model::CallToolResult;
 
-use super::*;
+use super::{history::encode_history, *};
 
 fn collect(messages: impl IntoIterator<Item = Message>, provider: &str, model: &str) -> Turn {
     let mut turn = Turn {
