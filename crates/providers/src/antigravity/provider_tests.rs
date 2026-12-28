@@ -435,6 +435,50 @@ async fn a_thinking_family_is_one_model_offering_its_levels_with_the_tightest_qu
     assert_eq!(remaining("claude-opus-5-5"), None);
 }
 
+#[tokio::test]
+async fn token_limits_come_from_the_list_and_a_family_takes_its_smallest() {
+    let server = Server::start(|_| {
+        Reply::json(
+            StatusCode::OK,
+            &json!({
+                "models": {
+                    "gemini-4-neon-high": {"supportsThinking": true, "maxTokens": 1_048_576, "maxOutputTokens": 65_536},
+                    "gemini-4-neon-low": {"supportsThinking": true, "maxTokens": 524_288, "maxOutputTokens": 65_535},
+                    "gemini-4-neon-medium": {"supportsThinking": true},
+                    "gemini-3-flash": {"supportsThinking": false, "maxTokens": 1_048_576, "maxOutputTokens": 65_536},
+                    "gemini-image": {"maxTokens": 32_768},
+                    "gemini-broken": {"maxTokens": 0, "maxOutputTokens": "many"},
+                },
+                "groupedModels": {
+                    "gemini-4-neon": thinking_group("Gemini 4 Neon", &["low", "medium", "high"]),
+                },
+            }),
+        )
+    })
+    .await;
+    let backend = AntigravityBackend::with_test_bases(&[&server.base]).unwrap();
+
+    let models = backend.list_models(&access()).await.unwrap();
+
+    let capabilities = |id: &str| {
+        let model = models.iter().find(|model| model.id == id).unwrap();
+        serde_json::to_value(&model.capabilities).unwrap()
+    };
+    assert_eq!(
+        capabilities("gemini-4-neon"),
+        json!({"contextWindow":524_288,"maxOutputTokens":65_535,"thinkingSupported":true,"thinkingMode":"variant"})
+    );
+    assert_eq!(
+        capabilities("gemini-3-flash"),
+        json!({"contextWindow":1_048_576,"maxOutputTokens":65_536,"thinkingSupported":false,"thinkingMode":"disabled"})
+    );
+    assert_eq!(
+        capabilities("gemini-image"),
+        json!({"contextWindow":32_768})
+    );
+    assert_eq!(capabilities("gemini-broken"), Value::Null);
+}
+
 #[test]
 fn refuses_plain_http_outside_tests() {
     assert!(matches!(

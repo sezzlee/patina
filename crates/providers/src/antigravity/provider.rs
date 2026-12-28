@@ -31,6 +31,7 @@ use super::{
     project::USER_AGENT,
     variants::{THINKING_LEVELS, level_of, variant_id},
 };
+use crate::key_check::token_limit;
 use crate::limits::{self, Source};
 use crate::rate_limits::iso_timestamp;
 
@@ -320,13 +321,7 @@ fn catalog_entries(models: &Map<String, Value>, grouped: &Value) -> Vec<Antigrav
                 id: id.clone(),
                 display_name: info["displayName"].as_str().map(str::to_owned),
                 efforts: Vec::new(),
-                capabilities: info["supportsThinking"].as_bool().map(|supported| {
-                    ModelCapabilities {
-                        thinking_supported: Some(supported),
-                        thinking_mode: (!supported).then_some(ModelThinkingMode::Disabled),
-                        ..ModelCapabilities::default()
-                    }
-                }),
+                capabilities: standalone_capabilities(info),
                 quota,
             });
             continue;
@@ -334,6 +329,12 @@ fn catalog_entries(models: &Map<String, Value>, grouped: &Value) -> Vec<Antigrav
         if let Some(&index) = family_entries.get(&family) {
             let entry = &mut entries[index];
             entry.quota = tighter(entry.quota.take(), quota);
+            if let Some(known) = &mut entry.capabilities {
+                let limits = token_limits(info);
+                known.context_window = smaller(known.context_window, limits.context_window);
+                known.max_output_tokens =
+                    smaller(known.max_output_tokens, limits.max_output_tokens);
+            }
         } else {
             family_entries.insert(family, entries.len());
             entries.push(AntigravityModel {
@@ -343,13 +344,35 @@ fn catalog_entries(models: &Map<String, Value>, grouped: &Value) -> Vec<Antigrav
                 capabilities: Some(ModelCapabilities {
                     thinking_supported: Some(true),
                     thinking_mode: Some(ModelThinkingMode::Variant),
-                    ..ModelCapabilities::default()
+                    ..token_limits(info)
                 }),
                 quota,
             });
         }
     }
     entries
+}
+
+fn token_limits(info: &Value) -> ModelCapabilities {
+    ModelCapabilities {
+        context_window: token_limit(&info["maxTokens"], 16_000_000),
+        max_output_tokens: token_limit(&info["maxOutputTokens"], 2_000_000),
+        ..ModelCapabilities::default()
+    }
+}
+
+fn standalone_capabilities(info: &Value) -> Option<ModelCapabilities> {
+    let supported = info["supportsThinking"].as_bool();
+    let known = ModelCapabilities {
+        thinking_supported: supported,
+        thinking_mode: (supported == Some(false)).then_some(ModelThinkingMode::Disabled),
+        ..token_limits(info)
+    };
+    (known != ModelCapabilities::default()).then_some(known)
+}
+
+fn smaller(a: Option<usize>, b: Option<usize>) -> Option<usize> {
+    a.into_iter().chain(b).min()
 }
 
 fn tighter(a: Option<AntigravityQuota>, b: Option<AntigravityQuota>) -> Option<AntigravityQuota> {
