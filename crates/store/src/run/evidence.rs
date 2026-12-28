@@ -1,4 +1,4 @@
-use crate::session::sessions::ActorScope;
+use crate::access::scope::ActorScope;
 use patina_contracts::{
     ApplicationId,
     v1::{ExecutionRoots, ExecutionTree},

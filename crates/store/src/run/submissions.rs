@@ -4,8 +4,9 @@ use sqlx::{FromRow, PgConnection, PgPool, query, query_as, query_scalar};
 use uuid::Uuid;
 
 use crate::StoreError;
+use crate::access::scope::ActorScope;
 use crate::run::runs::{RunWithProfile, run_with_profile_sql};
-use crate::session::sessions::{ActorScope, AdmissionLock, lock_application_for_admission};
+use crate::session::sessions::{AdmissionLock, lock_application_for_admission};
 
 #[derive(Debug, FromRow)]
 pub struct SubmissionReceipt {

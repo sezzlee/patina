@@ -20,7 +20,7 @@ use super::{
     plan_source::{self, Source, SourceAccess},
     read_version, validate_in, validate_name,
 };
-use crate::{gateway::GrantKey, run::evidence::Access, session::sessions::ActorScope};
+use crate::{access::scope::ActorScope, gateway::GrantKey, run::evidence::Access};
 
 mod publish;
 pub use publish::{publish, receipt};

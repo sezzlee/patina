@@ -10,9 +10,9 @@ use uuid::Uuid;
 
 use crate::{
     StoreError,
+    access::scope::ActorScope,
     execution::{RunFence, lock_run_fence},
     run::run_steps::{AppendStep, StepKind, append_locked},
-    session::sessions::ActorScope,
 };
 
 pub enum EnqueueOutcome {

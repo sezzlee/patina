@@ -2,13 +2,57 @@ use super::{
     Authority, Permissions, PgConnection, Right, StoreError, Target, Value, credential_lookup,
     query_as,
 };
+use crate::access::applications::ApplicationRecord;
 use crate::definitions::catalog::{self, CatalogError, Leaf};
+use crate::execution::ledger_fleet_ready;
+use patina_contracts::admin::{ApplicationReadiness, ExecutionReadiness};
 use patina_contracts::{
     ApplicationId,
     v1::{AgentSelector, GatewayEffect, WorkflowDefinition},
 };
 use patina_runtime::authority::Restrictions;
 use std::collections::BTreeMap;
+
+pub(crate) async fn inspect(conn: &mut PgConnection) -> Result<ExecutionReadiness, StoreError> {
+    let fleet_ready = ledger_fleet_ready(conn).await?;
+    let mut applications = Vec::new();
+    for app in query_as::<_, ApplicationRecord>(
+        "SELECT *, to_jsonb(monthly_budget_usd::text) AS budget FROM application ORDER BY name",
+    )
+    .persistent(false)
+    .fetch_all(&mut *conn)
+    .await?
+    {
+        let mut blockers = blockers(conn, &app).await?;
+        if !fleet_ready {
+            blockers.push(
+                "Worker fleet unavailable or missing ledger execution or maintenance support"
+                    .into(),
+            );
+        }
+        applications.push(ApplicationReadiness {
+            application_id: app.id,
+            name: app.name,
+            blockers,
+        });
+    }
+    Ok(ExecutionReadiness {
+        fleet_ready,
+        applications,
+    })
+}
+
+async fn blockers(
+    conn: &mut PgConnection,
+    app: &ApplicationRecord,
+) -> Result<Vec<String>, StoreError> {
+    let mut problems = Vec::new();
+    if !app.valid_defaults() {
+        problems.push("Missing or invalid rootDefaults".into());
+    }
+    targets(conn, app.id, &mut problems).await?;
+    Ok(problems)
+}
 
 type Profiles = BTreeMap<(String, i32), Target>;
 
@@ -375,7 +419,7 @@ pub(crate) async fn targets(
         }
     }
     nested |= catalog_targets(conn, app, &graph, problems).await?;
-    if nested && !crate::admin::readiness::nested_workflow_fleet_ready(conn).await? {
+    if nested && !crate::execution::fleet::nested_workflow_fleet_ready(conn).await? {
         problems.push(
             "The worker fleet is not ready for workflow calls from agent steps or team members"
                 .into(),

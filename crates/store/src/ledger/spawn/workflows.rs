@@ -401,7 +401,7 @@ impl Item<'_> {
             ordinal,
         };
         let models =
-            crate::admin::models::snapshot(tx, credential.as_deref(), &settings, &allowed).await?;
+            crate::access::models::snapshot(tx, credential.as_deref(), &settings, &allowed).await?;
         let session=SessionId(query_scalar(
             "INSERT INTO session(application_id,tenant_id,actor_id,workflow_id,profile_id,profile_revision,execution_policy,
                 snapshot_id,agent_identity,agent_body,gateway_target,model_capabilities)

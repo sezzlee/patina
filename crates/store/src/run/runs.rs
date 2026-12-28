@@ -124,7 +124,7 @@ struct AdmissionState {
     agent_adapter: bool,
     adapter: String,
     settings: Value,
-    pinned: Option<sqlx::types::Json<crate::admin::models::PinnedModel>>,
+    pinned: Option<sqlx::types::Json<crate::access::models::PinnedModel>>,
     credential_ref: Option<String>,
     #[sqlx(flatten)]
     envelope: Envelope,
@@ -154,7 +154,7 @@ impl AdmissionState {
             .map(ReasoningEffort::as_str)
             .or_else(|| self.settings.get("effort")?.as_str())
             .is_some_and(|effort| {
-                crate::admin::models::unsupported_effort(
+                crate::access::models::unsupported_effort(
                     model.capabilities.thinking_mode,
                     model.capabilities.reasoning_efforts.as_deref(),
                     effort,
@@ -260,7 +260,7 @@ async fn check_and_accept_run(
             .map_or(AcceptRunOutcome::NotFound, AcceptRunOutcome::Replayed));
     }
     if state.requires_nested_workflow
-        && !crate::admin::readiness::nested_workflow_fleet_ready(tx).await?
+        && !crate::execution::fleet::nested_workflow_fleet_ready(tx).await?
     {
         return Ok(AcceptRunOutcome::PolicyRefused(
             PolicyRefusal::VersionUnavailable,

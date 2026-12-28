@@ -3,7 +3,8 @@ use patina_contracts::{RunId, SessionId};
 use sqlx::{Acquire, FromRow, query, query_as, query_scalar};
 use uuid::Uuid;
 
-use crate::session::sessions::{ActorScope, AdmissionLock, lock_application_for_admission};
+use crate::access::scope::ActorScope;
+use crate::session::sessions::{AdmissionLock, lock_application_for_admission};
 
 use super::{Amounts, Dimension, Outcome, ResultOf, Root, Tx, finish};
 
@@ -292,7 +293,7 @@ async fn coordination_ready(
     tx: &mut Tx<'_>,
     scope: ActorScope<'_>,
 ) -> Result<bool, crate::StoreError> {
-    let Some(app) = crate::admin::applications::find_application(tx, scope.application_id).await?
+    let Some(app) = crate::access::applications::find_application(tx, scope.application_id).await?
     else {
         return Ok(false);
     };

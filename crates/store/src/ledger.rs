@@ -43,7 +43,7 @@ use std::collections::BTreeMap;
 use sqlx::{FromRow, PgConnection, Postgres, Transaction, query, query_as};
 use uuid::Uuid;
 
-use crate::{StoreError, session::sessions::ActorScope};
+use crate::{StoreError, access::scope::ActorScope};
 
 pub(crate) use admission::admit_root;
 pub use admission::{

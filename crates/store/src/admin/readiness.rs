@@ -1,21 +1,9 @@
 //! Snapshot-only checks. The upgrade and CLI use the schema before the switch.
-use super::applications::ApplicationRecord;
-use crate::{StoreError, execution::ledger_fleet_ready};
+use crate::{StoreError, ledger::authority::readiness::inspect};
 use patina_contracts::admin::{ApplicationReadiness, ExecutionReadiness};
 use sqlx::{PgConnection, PgPool, query, query_as, query_scalar};
 
-/// The preflight also runs before migration 0160. Workflow-calling steps
-/// and team members depend on this additional fleet capability.
-pub async fn nested_workflow_fleet_ready(conn: &mut PgConnection) -> Result<bool, StoreError> {
-    let installed: bool =
-        query_scalar("SELECT to_regprocedure('nested_workflow_fleet_ready()') IS NOT NULL")
-            .fetch_one(&mut *conn)
-            .await?;
-    Ok(installed
-        && query_scalar::<_, bool>("SELECT nested_workflow_fleet_ready()")
-            .fetch_one(conn)
-            .await?)
-}
+pub use crate::execution::fleet::nested_workflow_fleet_ready;
 
 pub async fn check(pool: &PgPool) -> Result<ExecutionReadiness, StoreError> {
     let mut tx = pool.begin().await?;
@@ -87,45 +75,4 @@ async fn check_prices(
         }
     }
     Ok(())
-}
-
-pub(crate) async fn inspect(conn: &mut PgConnection) -> Result<ExecutionReadiness, StoreError> {
-    let fleet_ready = ledger_fleet_ready(conn).await?;
-    let mut applications = Vec::new();
-    for app in query_as::<_, ApplicationRecord>(
-        "SELECT *, to_jsonb(monthly_budget_usd::text) AS budget FROM application ORDER BY name",
-    )
-    .persistent(false)
-    .fetch_all(&mut *conn)
-    .await?
-    {
-        let mut blockers = blockers(conn, &app).await?;
-        if !fleet_ready {
-            blockers.push(
-                "Worker fleet unavailable or missing ledger execution or maintenance support"
-                    .into(),
-            );
-        }
-        applications.push(ApplicationReadiness {
-            application_id: app.id,
-            name: app.name,
-            blockers,
-        });
-    }
-    Ok(ExecutionReadiness {
-        fleet_ready,
-        applications,
-    })
-}
-
-pub(super) async fn blockers(
-    conn: &mut PgConnection,
-    app: &ApplicationRecord,
-) -> Result<Vec<String>, StoreError> {
-    let mut problems = Vec::new();
-    if !app.valid_defaults() {
-        problems.push("Missing or invalid rootDefaults".into());
-    }
-    crate::ledger::authority::readiness::targets(conn, app.id, &mut problems).await?;
-    Ok(problems)
 }

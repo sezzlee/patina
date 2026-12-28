@@ -15,7 +15,7 @@ use sqlx::{
 use uuid::Uuid;
 
 use super::WorkflowStoreError;
-use crate::session::sessions::ActorScope;
+use crate::access::scope::ActorScope;
 
 fn timestamp(time: DateTime<Utc>) -> String {
     time.to_rfc3339_opts(SecondsFormat::Millis, true)

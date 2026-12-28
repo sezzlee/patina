@@ -7,7 +7,7 @@ use sqlx::{
     query_scalar, raw_sql,
 };
 
-use crate::{StoreError, admin, execution};
+use crate::{StoreError, execution, ledger::authority::readiness};
 
 pub(crate) static MIGRATOR: Migrator = Migrator {
     locking: false,
@@ -70,7 +70,7 @@ async fn activate_ledger(conn: &mut PgConnection) -> Result<(), MigrateError> {
     sqlx::query("LOCK TABLE application IN SHARE ROW EXCLUSIVE MODE")
         .execute(&mut *tx)
         .await?;
-    let report = admin::readiness::inspect(&mut tx)
+    let report = readiness::inspect(&mut tx)
         .await
         .map_err(|e| MigrateError::Source(e.into()))?;
     if let Some(blocked) = report.applications.iter().find(|a| !a.blockers.is_empty()) {
