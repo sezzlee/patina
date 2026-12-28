@@ -12,7 +12,6 @@ use super::{
 
 const KEY: &str = "fixture-key-123456789";
 
-#[path = "long_box.rs"]
 mod long_box;
 
 #[tokio::test]

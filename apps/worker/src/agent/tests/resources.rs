@@ -1,4 +1,5 @@
 use super::*;
+pub(super) use crate::agent::resources::is_observation;
 use patina_store::execution::{recover_expired_runs, release_for_recovery};
 
 #[tokio::test]

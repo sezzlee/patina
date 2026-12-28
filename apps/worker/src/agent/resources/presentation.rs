@@ -1,5 +1,5 @@
 use super::*;
-use crate::{agent::provider_request_tests::schema_run, tests::wire_prompt};
+use crate::{agent::tests::provider_request::schema_run, tests::wire_prompt};
 use patina_contracts::v1::{CounterMode, ExecutionSpend, ResourceSnapshot, ResourceTime};
 use patina_tools::{children, delegate, team};
 use serde_json::json;
