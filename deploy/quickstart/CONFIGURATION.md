@@ -90,7 +90,7 @@ The [API probes the bucket at startup](../../apps/api/src/main.rs). Once RustFS 
 
 Resource admission samples usage every second and ramps up at two-second intervals.
 
-The container's stop timeout must exceed drain plus abort grace plus one lease. Compose allows four minutes for the default 210 seconds. See [worker startup](../../apps/worker/src/main.rs) and [resource admission](../../apps/worker/src/admission/mod.rs).
+The container's stop timeout must exceed drain plus abort grace plus one lease. Compose allows four minutes for the default 210 seconds. See [worker startup](../../apps/worker/src/main.rs) and [resource admission](../../apps/worker/src/admission.rs).
 
 ## Optional integrations omitted from Compose
 
