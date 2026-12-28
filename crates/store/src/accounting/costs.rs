@@ -9,7 +9,7 @@ use sqlx::{PgPool, query_scalar, types::Json};
 use uuid::Uuid;
 
 use super::model_call::ModelCall;
-use crate::{StoreError, execution::RunFence};
+use crate::{StoreError, run::fence::RunFence};
 
 pub use super::model_call::ModelCallId;
 pub use reports::{

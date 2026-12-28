@@ -21,7 +21,7 @@ use uuid::Uuid;
 use super::{Amounts, Dimension, Guard, Root, StoreError, Tx, capacity::Demand};
 use crate::{
     access::scope::ActorScope,
-    execution::RunFence,
+    run::fence::RunFence,
     session::sessions::{AdmissionLock, lock_application_for_admission},
 };
 

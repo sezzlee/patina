@@ -1,6 +1,6 @@
 //! Workflow calls are a fourth destination for the run's existing sealed checkpoint.
 use super::{ActorScope, WorkflowStoreError as Error};
-use crate::{StoreError, execution::RunFence};
+use crate::{StoreError, run::fence::RunFence};
 use chrono::{DateTime, Utc};
 use patina_contracts::{
     ApplicationId, RunId,

@@ -3,11 +3,11 @@ use super::{current, lock_owner};
 use crate::{
     StoreError,
     access::scope::ActorScope,
-    execution::RunFence,
     ledger::{
         Guard, Outcome, ResultOf, Tx, finish,
         splits::{self, ReservedStage, SplitGroup, SplitTask},
     },
+    run::fence::RunFence,
     session::sessions::AdmissionLock,
 };
 use patina_contracts::{RunStatus, v1::ChildAgent};

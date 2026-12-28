@@ -428,7 +428,7 @@ async fn admit_resolved(
     .bind(i32::try_from(limits.max_attempts)?)
     .bind(deadline)
     .bind(now).bind(resolved.id).bind(Json(&resolved.identity)).bind(resolved.targets)
-    .bind(None::<Uuid>).bind(request.experiment_variant_id.as_deref()).bind(crate::execution::AUTHORITY).bind(root)
+    .bind(None::<Uuid>).bind(request.experiment_variant_id.as_deref()).bind(crate::execution::fleet::AUTHORITY).bind(root)
     .bind(grant.as_ref().and_then(|g|g.catalog_digest.as_deref())).bind(grant.as_ref().map(|_|agents))
     .fetch_optional(&mut **tx)
     .await?;

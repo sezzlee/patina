@@ -20,7 +20,7 @@ use zeroize::Zeroizing;
 
 use crate::{
     StoreError,
-    execution::{RunFence, lock_run_fence},
+    run::fence::{RunFence, lock_run_fence},
     session::sessions::ActorScope,
 };
 

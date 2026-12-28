@@ -10,7 +10,7 @@ use super::{
 };
 use crate::{
     box_capacity::needs_box,
-    execution::{RunFence, lock_run_fence},
+    run::fence::{RunFence, lock_run_fence},
 };
 
 const ACTIVE: &str = concat!(

@@ -1,8 +1,8 @@
 use crate::{
     StoreError,
     access::policy,
+    access::policy::{BoxToolAccess, EffectiveSearchMode, EffectiveWebSearch},
     access::scope::ActorScope,
-    execution::{BoxToolAccess, EffectiveSearchMode, EffectiveWebSearch},
     gateway::{
         PreparedGrant,
         user_catalog::{self, Registration},

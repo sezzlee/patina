@@ -8,8 +8,8 @@ use zeroize::Zeroizing;
 use super::{RunContent, bearer_associated_data, content_associated_data, open_secret_headers};
 use crate::{
     StoreError,
-    execution::RunFence,
     gateway::{GrantKey, catalog::Ceiling},
+    run::fence::RunFence,
 };
 
 /// A selected server with its bearer opened, for one attempt of a live run.

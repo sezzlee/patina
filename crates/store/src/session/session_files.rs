@@ -581,7 +581,7 @@ pub struct FileManifest {
 
 pub async fn run_manifest(
     pool: &PgPool,
-    run: crate::execution::RunFence,
+    run: crate::run::fence::RunFence,
 ) -> Result<FileManifest, StoreError> {
     Ok(query_as(
         "WITH files AS (
@@ -600,7 +600,7 @@ pub async fn run_manifest(
 
 pub async fn record_manifest(
     pool: &PgPool,
-    run: crate::execution::RunFence,
+    run: crate::run::fence::RunFence,
     uploads: bool,
     changed: bool,
     readable: bool,

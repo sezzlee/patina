@@ -2,9 +2,9 @@ use super::{Attempt, Dimension, Item, NodeLimits, Outcome, ResultOf, StoreError,
 use crate::{
     coordination::workflows,
     definitions::catalog::{Leaf, leaves},
-    execution::RunFence,
     gateway,
     ledger::capacity::Demand,
+    run::fence::RunFence,
     run::runs::{RunAdmission, RunOptions},
 };
 use patina_contracts::{

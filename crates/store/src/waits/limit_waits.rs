@@ -11,8 +11,8 @@ use uuid::Uuid;
 use crate::{
     StoreError,
     access::scope::ActorScope,
-    execution::RunFence,
     ledger::{Guard, Outcome, PoolState, Transition, Wait},
+    run::fence::RunFence,
     waits::mcp_tasks::{self, Parked},
 };
 
@@ -617,7 +617,7 @@ pub async fn maintain(
          ORDER BY r.limit_wait_at,r.application_id,r.id LIMIT $3",
     )
     .bind(app.map(|a| a.0))
-    .bind(crate::execution::AUTHORITY)
+    .bind(crate::execution::fleet::AUTHORITY)
     .bind(i64::from(limit))
     .fetch_all(pool)
     .await?;

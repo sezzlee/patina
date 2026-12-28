@@ -4,8 +4,7 @@ use crate::{
     StoreError,
     access::scope::ActorScope,
     definitions::catalog::{CatalogError, Refusal},
-    execution::RunFence,
-    run::runs::cancel::cancel_run_in_transaction,
+    run::{fence::RunFence, runs::cancel::cancel_run_in_transaction},
     session::sessions::{self, AdmissionLock, CreateSessionOutcome},
 };
 use patina_contracts::{
@@ -59,7 +58,7 @@ pub async fn create(
     serialize(&mut tx, scope.application_id).await?;
     if query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM worker_registration WHERE NOT draining AND expires_at>clock_timestamp()
         AND adapters ? $1 AND adapters->$1->>'teamVersion' IS DISTINCT FROM '1')")
-        .bind(crate::execution::ADAPTER).fetch_one(&mut *tx).await? {
+        .bind(crate::access::profiles::ADAPTER).fetch_one(&mut *tx).await? {
         return Err(CatalogError::Refused(Refusal::WorkersUpdating));
     }
     let app = scope.application_id.0;

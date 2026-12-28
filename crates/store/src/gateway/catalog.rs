@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use sqlx::{FromRow, PgConnection, PgPool, query, query_as, query_scalar};
 use uuid::Uuid;
 
-use crate::{StoreError, execution::RunFence};
+use crate::{StoreError, run::fence::RunFence};
 
 #[derive(Serialize, FromRow)]
 #[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]

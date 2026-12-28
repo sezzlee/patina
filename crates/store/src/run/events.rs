@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use crate::StoreError;
 use crate::database::rows::DbRunStatus;
-use crate::execution::RunFence;
+use crate::run::fence::RunFence;
 
 #[derive(Debug, FromRow)]
 pub struct RunEvent {

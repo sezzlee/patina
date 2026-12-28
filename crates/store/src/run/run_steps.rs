@@ -6,7 +6,7 @@ use sqlx::{Executor, PgConnection, PgPool, Postgres, query, query_as};
 
 use crate::{
     StoreError,
-    execution::{RunFence, lock_run_fence},
+    run::fence::{RunFence, lock_run_fence},
 };
 
 #[derive(Debug, Clone, Copy)]

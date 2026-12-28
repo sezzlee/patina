@@ -8,13 +8,13 @@ use sqlx::{PgConnection, PgPool, query, query_as};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use super::{
-    FinishState, Finished, Guard, HistoryTurn, RunFence, StoreError, commit_answer,
-    write_run_outcome,
-};
+use super::finish::{FinishState, Finished, commit_answer, write_run_outcome};
 use crate::{
+    StoreError,
     gateway::GrantKey,
-    ledger::{Outcome, Transition, Wait},
+    ledger::{Guard, Outcome, Transition, Wait},
+    run::fence::{RunFence, lock_run_fence},
+    session::session_history::HistoryTurn,
     waits::mcp_tasks,
 };
 
@@ -141,7 +141,7 @@ async fn complete(pool: &PgPool, run: RunFence, generation: Uuid) -> Result<(), 
         return Ok(());
     };
     guard.lock_split_runs(&mut tx).await?;
-    super::lock_run_fence(&mut tx, run).await?;
+    lock_run_fence(&mut tx, run).await?;
     // Recheck after the root and run locks. A racing completion or cancellation
     // deletes the checkpoint through run_clear_parked_turn.
     let Some((sealed, pending_write)) = query_as::<_, (String, bool)>(concat!(

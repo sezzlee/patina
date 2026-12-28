@@ -1,5 +1,7 @@
+pub(super) mod claim;
 pub mod events;
 pub mod evidence;
+pub(super) mod fence;
 mod receipts;
 pub mod run_anomalies;
 pub mod run_control;

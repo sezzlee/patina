@@ -7,6 +7,9 @@ use sqlx::{FromRow, PgPool, query_as};
 
 use crate::StoreError;
 
+pub const ADAPTER: &str = "patina";
+pub const MIN_OUTPUT_TOKENS: i32 = 16;
+
 #[must_use]
 pub fn effective_model<'a>(
     settings: &'a Value,
@@ -70,8 +73,8 @@ impl ProfileRevision {
         let Some(limit) = requested else { return true };
         let tokens = i32::try_from(limit.get()).unwrap_or(i32::MAX);
         !uses_chatgpt(self.credential_ref.as_deref())
-            && (self.adapter != crate::execution::ADAPTER
-                || tokens >= crate::execution::MIN_OUTPUT_TOKENS
+            && (self.adapter != ADAPTER
+                || tokens >= MIN_OUTPUT_TOKENS
                 || tokens >= self.max_output_tokens)
     }
 

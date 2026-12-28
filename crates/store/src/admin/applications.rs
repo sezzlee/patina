@@ -236,7 +236,7 @@ pub async fn update_application(
     .bind(application.max_input_wait_ms)
     .bind(application.catalog_management)
     .bind(application.max_run_mcp_servers)
-    .bind(crate::execution::AUTHORITY)
+    .bind(crate::execution::fleet::AUTHORITY)
     .bind(application.monthly_budget_usd.as_ref().map(UsdAmount::as_str))
     .bind(application.root_max_usd)
     .bind(application.root_execution_limit_us)

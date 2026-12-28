@@ -1,8 +1,11 @@
-use crate::execution::{ClaimedRun, RunFence};
-use sqlx::PgConnection;
-use uuid::Uuid;
+use crate::run::fence::RunFence;
 
-pub const BOX_PREPARE_TIMEOUT_MS: u32 = 150_000;
+pub(crate) mod hosting;
+pub(crate) mod preparation;
+
+pub use hosting::*;
+pub use preparation::BOX_PREPARE_TIMEOUT_MS;
+
 // The launcher renews heartbeats within this slice. The worker hands off
 // before its hard expiry so the next fence can acquire a fresh lease.
 macro_rules! lease_slice_ms {
@@ -12,7 +15,6 @@ macro_rules! lease_slice_ms {
 }
 pub(crate) use lease_slice_ms;
 pub const LEASE_SLICE_MS: i32 = lease_slice_ms!();
-const BOX_RESERVATION_MS: u32 = BOX_PREPARE_TIMEOUT_MS + 10_000;
 
 // Durable demand follows this run through subsequent parks and lease recovery.
 macro_rules! needs_box {
@@ -33,37 +35,6 @@ macro_rules! box_lifetime_ms {
     };
 }
 pub(crate) use box_lifetime_ms;
-
-/// A reservation for the next fence. The run remains queued or parked until claim.
-#[derive(Clone)]
-pub struct BoxCandidate {
-    pub identity: RunFence,
-    pub preparation_id: Uuid,
-    pub deadline_ms: Option<i32>,
-    pub execution_deadline_at: Option<chrono::DateTime<chrono::Utc>>,
-    pub network_hosts: Vec<String>,
-    pub session_box: Option<Box<crate::session::session_boxes::Reservation>>,
-}
-
-pub(crate) async fn reserve_box_preparation(
-    tx: &mut PgConnection,
-    run: RunFence,
-) -> Result<Uuid, crate::StoreError> {
-    let preparation_id = Uuid::now_v7();
-    sqlx::query(
-        "UPDATE run SET box_preparation_id = $4,
-             box_preparation_expires_at = clock_timestamp() + $5 * interval '1 ms'
-         WHERE application_id = $1 AND id = $2 AND fence = $3 - 1 AND (status = 'queued' OR (status = 'waiting_mcp_task' AND box_wait_tool_call_id IS NOT NULL))",
-    )
-    .bind(run.application_id.0)
-    .bind(run.run_id.0)
-    .bind(run.fence)
-    .bind(preparation_id)
-    .bind(i64::from(BOX_RESERVATION_MS))
-    .execute(tx)
-    .await?;
-    Ok(preparation_id)
-}
 
 pub async fn release_box_preparation(
     pool: &sqlx::PgPool,
@@ -166,75 +137,6 @@ pub async fn record_box_start_failure(
     guard.release_preparation(&mut tx, candidate).await?;
     tx.commit().await?;
     Ok(())
-}
-
-/// What the worker's launcher can host right now.
-#[derive(Clone, Copy, Debug)]
-pub struct BoxHosting {
-    pub max_lifetime_ms: i64,
-    pub named_network: bool,
-}
-
-pub(crate) enum BoxDispatch {
-    Unavailable,
-    Available(BoxHosting),
-    AvailableWithSession(BoxHosting, crate::session::session_boxes::SessionBoxHost),
-    Ready(BoxCandidate),
-}
-
-impl BoxDispatch {
-    pub(crate) fn max_lifetime_ms(&self) -> Option<i64> {
-        match self {
-            Self::Unavailable => None,
-            Self::Available(hosting) | Self::AvailableWithSession(hosting, _) => {
-                Some(hosting.max_lifetime_ms)
-            }
-            Self::Ready(candidate) => {
-                Some(i64::from(candidate.deadline_ms.unwrap_or(LEASE_SLICE_MS)))
-            }
-        }
-    }
-
-    pub(crate) fn named_network(&self) -> bool {
-        match self {
-            Self::Unavailable => false,
-            Self::Available(hosting) | Self::AvailableWithSession(hosting, _) => {
-                hosting.named_network
-            }
-            Self::Ready(candidate) => !candidate.network_hosts.is_empty(),
-        }
-    }
-
-    /// A ready box already carries the run's hosts, so it accepts exactly those.
-    pub(crate) fn hosts_allowed(&self, hosts: &[String]) -> bool {
-        match self {
-            Self::Unavailable => false,
-            Self::Available(hosting) | Self::AvailableWithSession(hosting, _) => {
-                hosting.named_network || hosts.is_empty()
-            }
-            Self::Ready(candidate) => candidate.network_hosts == hosts,
-        }
-    }
-
-    pub(crate) fn ready(&self) -> Option<&BoxCandidate> {
-        match self {
-            Self::Ready(candidate) => Some(candidate),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn session_host(&self) -> Option<&crate::session::session_boxes::SessionBoxHost> {
-        match self {
-            Self::AvailableWithSession(_, host) => Some(host),
-            _ => None,
-        }
-    }
-}
-
-pub enum Dispatch {
-    Idle,
-    Claimed(Box<ClaimedRun>),
-    PrepareBox(BoxCandidate),
 }
 
 pub async fn record_operation(
