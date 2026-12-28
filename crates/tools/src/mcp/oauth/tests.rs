@@ -1,6 +1,7 @@
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use axum::{
@@ -10,10 +11,19 @@ use axum::{
     http::{HeaderMap, Method, Uri, header},
     response::{IntoResponse, Response},
 };
-use base64::prelude::BASE64_STANDARD;
+use base64::{Engine as _, prelude::BASE64_STANDARD};
+use serde_json::{Value, json};
 use tokio::{net::TcpListener, task::JoinHandle};
+use url::form_urlencoded;
 
 use super::*;
+use super::{
+    authorization::pkce_challenge,
+    client::MAX_CLIENT_ID_BYTES,
+    discovery::{OPENID_METADATA, RESOURCE_METADATA, SERVER_METADATA},
+    transport::{RESPONSE_BYTES, check_addresses},
+};
+use crate::mcp::http::client_builder;
 
 mod authorization;
 mod client_registration;
