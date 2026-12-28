@@ -13,9 +13,6 @@ use patina_store::{
 };
 use sqlx::{query, query_scalar};
 
-#[path = "../../../../../crates/store/tests/common/split_fleet.rs"]
-mod split_fleet;
-
 use super::workflow_calls::fleet;
 
 async fn configured(operator: bool, listed: bool, delegate: bool) -> TestResult<(Fixture, Value)> {
@@ -186,7 +183,7 @@ async fn inline_delegate_shares_the_run_without_children_or_planning_authority()
     use patina_store::{execution::claim_run, ledger};
     let f = Fixture::new(None).await?;
     let worker = f.registration(true).await?;
-    fleet::run_with_workers(f.pool.clone(), f.app.0, None, &[worker.instance_id], async move {
+    fleet::run(f.pool.clone(), f.app.0, None, async move {
         let mut agent = configure_agent(&f, true, true, true).await?;
         agent["definition"]["tools"]["planning"] = json!(true);
         query("UPDATE profile_revision p SET settings=settings||$3 FROM application_profile a
@@ -786,7 +783,7 @@ async fn downgrade(
     f: &Fixture,
     instance: uuid::Uuid,
 ) -> TestResult<sqlx::Transaction<'static, sqlx::Postgres>> {
-    let mut tx = split_fleet::registration(&f.pool, f.app.0).await?;
+    let mut tx = f.pool.begin().await?;
     query("UPDATE worker_registration SET adapters=adapters #- '{patina,splitVersion}' WHERE instance_id=$1")
         .bind(instance).execute(&mut *tx).await?;
     Ok(tx)
@@ -819,7 +816,6 @@ async fn split_admission_is_refused_until_the_fleet_supports_split() -> TestResu
     }
     tx.commit().await?;
     let requests = run.await;
-    old.heartbeat(&f.pool, 120_000).await?;
     assert_eq!(requests.len(), 2);
     assert!(requests[0].tools.iter().any(|name| name == "children"));
     assert!(!requests[1].tools.iter().any(|name| name == "children"));
@@ -840,7 +836,6 @@ async fn split_admission_is_refused_until_the_fleet_supports_split() -> TestResu
     .bind(claim.fence.run_id.0)
     .fetch_one(&f.pool)
     .await?);
-    old.expire(&f.pool).await?;
     Ok(())
 }
 
@@ -863,8 +858,6 @@ async fn children_tool_is_absent_until_the_fleet_supports_split() -> TestResult 
             ready
         );
     }
-    worker.heartbeat(&f.pool, 120_000).await?;
-    worker.expire(&f.pool).await?;
     Ok(())
 }
 

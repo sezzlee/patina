@@ -94,15 +94,14 @@ async fn admin_live_reports_recorded_holds_counts_and_operator_safe_fields() -> 
         Some(ADMIN_KEY),
     );
     let name = format!("live-{}", Uuid::now_v7());
-    // A sealing key id of its own keeps other tests' live workers incompatible with these runs.
-    let key_id = Uuid::now_v7().to_string();
+    let key_id = "test";
     let key: Uuid = query_scalar(
         "INSERT INTO provider_key (name, provider, sealed_secret, key_id, hint, updated_at)
          VALUES ($1, 'openai', decode('123456789abcdef0', 'hex'), $3, $2, now()) RETURNING id",
     )
     .bind(&name)
     .bind(PRIVATE_KEY_HINT)
-    .bind(&key_id)
+    .bind(key_id)
     .fetch_one(&fixture.pool)
     .await?;
     let other_name = format!("live-other-{}", Uuid::now_v7());
@@ -111,7 +110,7 @@ async fn admin_live_reports_recorded_holds_counts_and_operator_safe_fields() -> 
          VALUES ($1, 'openai', decode('123456789abcdef0', 'hex'), $2, 'other', now())",
     )
     .bind(&other_name)
-    .bind(&key_id)
+    .bind(key_id)
     .execute(&fixture.pool)
     .await?;
     query("UPDATE profile_revision SET credential_ref = $2 WHERE profile_id = $1")
@@ -137,7 +136,7 @@ async fn admin_live_reports_recorded_holds_counts_and_operator_safe_fields() -> 
     let worker = WorkerRegistration {
         instance_id: Uuid::now_v7(),
         slots: 2,
-        provider_key_id: Some(key_id.clone()),
+        provider_key_id: Some(key_id.into()),
         subscriptions_resolved: false,
     };
     worker.heartbeat(&fixture.pool, 60_000).await?;
@@ -667,7 +666,6 @@ async fn admin_live_board_requires_operator_key_and_maps_run_states_without_payl
 
     let worker_row = row(&board["workers"], "instanceId", worker.instance_id);
     assert_eq!(worker_row["runsHeld"], 1);
-    worker.expire(&fixture.pool).await?;
     Ok(())
 }
 
@@ -785,7 +783,6 @@ async fn admin_live_stream_opens_with_the_board_then_sends_deltas_for_changed_ru
     hub.notify_capacity();
     let frames = next_stream_frames(&mut body).await?;
     assert!(frames.iter().any(|event| event["type"] == "capacity"));
-    worker.expire(&fixture.pool).await?;
     hub.shutdown();
     loop {
         match timeout(STREAM_WAIT, body.frame()).await? {

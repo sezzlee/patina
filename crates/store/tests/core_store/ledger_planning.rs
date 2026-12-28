@@ -176,7 +176,7 @@ async fn planning_downgrade_serializes_with_first_authority_before_any_amendment
         provider_key_id: None,
         subscriptions_resolved: false,
     };
-    fleet::run_with_workers(f.pool.clone(), f.id.0, None, &[old.instance_id], async move {
+    fleet::run(f.pool.clone(), f.id.0, None, async move {
         let id = session(&f, configured(&f).await?).await?;
         let input = json!({"kind":"text","text":"go"});
         let mut request = f.admission(id, "race", &[1; 32], &input);

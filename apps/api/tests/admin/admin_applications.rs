@@ -17,9 +17,6 @@ use tower::ServiceExt as _;
 
 use super::{ADMIN_KEY, ADMIN_PATH, Fixture, TestResult, call};
 
-#[path = "../../../../crates/store/tests/common/split_fleet.rs"]
-mod split_fleet;
-
 fn admin(fixture: &Fixture) -> Router {
     router_with_admin(
         fixture.pool.clone(),
@@ -1079,7 +1076,7 @@ async fn requires_ready_fleet_and_exposes_only_scoped_resources() -> TestResult 
         subscriptions_resolved: false,
     };
     worker.heartbeat(&f.pool, 60000).await?;
-    let mut tx = split_fleet::registration(&f.pool, f.app).await?;
+    let mut tx = f.pool.begin().await?;
     sqlx::query("UPDATE worker_registration SET adapters=adapters #- '{patina,maintenanceLedgerFormats}',draining=true WHERE instance_id=$1")
         .bind(worker.instance_id).execute(&mut *tx).await?;
     tx.commit().await?;
@@ -1127,7 +1124,6 @@ async fn requires_ready_fleet_and_exposes_only_scoped_resources() -> TestResult 
     let changed = call(&router, request("PATCH", &path), Some(settings)).await?;
     assert_eq!(changed.status, StatusCode::OK, "{}", changed.json);
     check_strict_activation(&f, &router, &path, strict).await?;
-    worker.expire(&f.pool).await?;
     Ok(())
 }
 
@@ -1406,7 +1402,7 @@ async fn split_profile_readiness_reports_blockers_without_refusing_saves() -> Te
         subscriptions_resolved: false,
     };
     worker.heartbeat(&f.pool, 120_000).await?;
-    let mut tx = split_fleet::registration(&f.pool, f.app).await?;
+    let mut tx = f.pool.begin().await?;
     sqlx::query("UPDATE worker_registration SET adapters=adapters #- '{patina,splitVersion}' WHERE instance_id=$1")
         .bind(worker.instance_id).execute(&mut *tx).await?;
     tx.commit().await?;
@@ -1440,7 +1436,6 @@ async fn split_profile_readiness_reports_blockers_without_refusing_saves() -> Te
         );
         worker.heartbeat(&f.pool, 120_000).await?;
     }
-    worker.expire(&f.pool).await?;
     Ok(())
 }
 
@@ -1469,7 +1464,7 @@ async fn gateway_catalog_switch_rotates_once_and_rejects_stale_or_invalid_rules(
         subscriptions_resolved: false,
     };
     worker.heartbeat(&f.pool, 60_000).await?;
-    let mut tx = split_fleet::registration(&f.pool, f.app).await?;
+    let mut tx = f.pool.begin().await?;
     sqlx::query("UPDATE worker_registration SET adapters=adapters #- '{patina,maintenanceWorkflowUserCatalogVersion}' WHERE instance_id=$1")
         .bind(worker.instance_id).execute(&mut *tx).await?;
     tx.commit().await?;

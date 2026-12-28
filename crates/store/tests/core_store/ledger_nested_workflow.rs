@@ -39,11 +39,7 @@ async fn downgrade(pool: &PgPool, worker: &WorkerRegistration) -> TestResult {
     Ok(())
 }
 
-async fn admission(
-    f: &Fixture,
-    capable: &WorkerRegistration,
-    old: &WorkerRegistration,
-) -> TestResult<(Tx, RunId)> {
+async fn admission(f: &Fixture, capable: &WorkerRegistration) -> TestResult<(Tx, RunId)> {
     capable.heartbeat(&f.pool, 120_000).await?;
     let session = f.session("tenant").await?;
     let input = json!({"kind":"text","text":"work"});
@@ -54,25 +50,19 @@ async fn admission(
     else {
         return Err("expected coordinated root".into());
     };
-    // Limit the fleet to these two workers while keeping concurrent commits visible.
-    query("SELECT set_config('test.fleet',$1::uuid[]::text,true)")
-        .bind([capable.instance_id, old.instance_id])
-        .execute(&mut *tx)
-        .await?;
-    query(
-        "CREATE TEMP VIEW worker_registration AS SELECT * FROM public.worker_registration
-         WHERE instance_id=ANY(current_setting('test.fleet')::uuid[])",
-    )
-    .execute(&mut *tx)
-    .await?;
     Ok((tx, accepted.run.id))
 }
 
 #[tokio::test]
 async fn nested_workflow_fleet_includes_draining_workers() -> TestResult {
     let f = Fixture::new(1, None).await?;
-    let (capable, old) = (worker(), worker());
-    let (mut tx, root) = admission(&f, &capable, &old).await?;
+    // Drain the worker registered by Fixture::new so no accepting worker remains.
+    let capable = WorkerRegistration {
+        instance_id: Uuid::nil(),
+        ..worker()
+    };
+    let old = worker();
+    let (mut tx, root) = admission(&f, &capable).await?;
     let scope = f.scope("tenant");
     old.heartbeat(&f.pool, 120_000).await?;
     downgrade(&f.pool, &old).await?;
@@ -125,7 +115,7 @@ fn assert_refused(error: &sqlx::Error) -> TestResult {
 async fn nested_workflow_registration_races_root_admission() -> TestResult {
     let f = Fixture::new(1, None).await?;
     let (capable, old) = (worker(), worker());
-    let (mut tx, root) = admission(&f, &capable, &old).await?;
+    let (mut tx, root) = admission(&f, &capable).await?;
     let scope = f.scope("tenant");
     let mut registration = f.pool.begin().await?;
     query("UPDATE worker_registration SET adapters=adapters #- '{patina,nestedWorkflowVersion}' WHERE instance_id=$1")
@@ -146,9 +136,6 @@ async fn nested_workflow_registration_races_root_admission() -> TestResult {
         mark_nested_workflow_root(&mut tx, scope, root.0).await?,
         Outcome::Applied(())
     );
-    query("DROP VIEW pg_temp.worker_registration")
-        .execute(&mut *tx)
-        .await?;
     nested_fleet::run(f.pool.clone(), f.id.0, root.0, async move {
         let scope = f.scope("tenant");
         let (committed, result) =
@@ -186,7 +173,6 @@ async fn ordinary_roots_do_not_require_nested_workflow_support() -> TestResult {
     downgrade(&f.pool, &old).await?;
     splits::start(&f, parent, &[splits::task("peer", &target, "work")]).await?;
     downgrade(&f.pool, &old).await?;
-    old.expire(&f.pool).await?;
     Ok(())
 }
 
@@ -197,15 +183,12 @@ async fn closed_nested_root_releases_fleet_gate() -> TestResult {
     old.heartbeat(&f.pool, 120_000).await?;
     old.expire(&f.pool).await?;
     downgrade(&f.pool, &old).await?;
-    let (mut tx, root) = admission(&f, &capable, &old).await?;
+    let (mut tx, root) = admission(&f, &capable).await?;
     let scope = f.scope("tenant");
     assert_eq!(
         mark_nested_workflow_root(&mut tx, scope, root.0).await?,
         Outcome::Applied(())
     );
-    query("DROP VIEW pg_temp.worker_registration")
-        .execute(&mut *tx)
-        .await?;
     nested_fleet::run(f.pool.clone(), f.id.0, root.0, async move {
         let scope = f.scope("tenant");
         tx.commit().await?;
@@ -221,7 +204,6 @@ async fn closed_nested_root_releases_fleet_gate() -> TestResult {
             "SELECT state='closed' AND requires_nested_workflow FROM execution_root WHERE (application_id,id)=($1,$2)",
         ).bind(f.id.0).bind(root.0).fetch_one(&f.pool).await?);
         assert_eq!(renew().await?.rows_affected(), 1);
-        old.expire(&f.pool).await?;
         Ok(())
     })
     .await
@@ -237,7 +219,7 @@ async fn workflow_user_catalog_serializes_first_chat_call_and_worker_registratio
     use ledger::mark_workflow_user_catalog_root as mark;
     let f = Fixture::new(1, None).await?;
     let (capable, old) = (worker(), worker());
-    let (mut tx, root) = admission(&f, &capable, &old).await?;
+    let (mut tx, root) = admission(&f, &capable).await?;
     let scope = f.scope("tenant");
     assert!(
         query_scalar::<_, bool>("SELECT workflow_user_catalog_fleet_ready()")
@@ -287,9 +269,6 @@ async fn workflow_user_catalog_serializes_first_chat_call_and_worker_registratio
         Outcome::NotFound
     );
     assert_eq!(mark(&mut tx, scope, root.0).await?, Outcome::Applied(()));
-    query("DROP VIEW pg_temp.worker_registration")
-        .execute(&mut *tx)
-        .await?;
     nested_fleet::run(f.pool.clone(), f.id.0, root.0, async move {
         let renew=query("UPDATE worker_registration SET expires_at=now()+interval '2 minutes' WHERE instance_id=$1").bind(old.instance_id).execute(&f.pool);
         let (committed,result) = tokio::join!(commit_when_blocking(tx),renew);

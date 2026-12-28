@@ -1,5 +1,5 @@
 // file-length-exemption: Explicit joins and implicit waits reuse child runs to check when a parent can finish.
-use super::super::{advance, split_fleet};
+use super::super::advance;
 use super::{
     Fixture, Outcome, RunFence, SplitGroup, TestResult, claim_parent, execution, pair, root, split,
     start, task,
@@ -1244,7 +1244,7 @@ async fn incompatible_worker_cannot_register_while_a_split_root_is_live() -> Tes
     let (f, parent, _) = waiting_parent().await?;
     let old = worker();
     let register = async |renew: bool| {
-        let mut tx = split_fleet::registration(&f.pool, f.id.0).await?;
+        let mut tx = f.pool.begin().await?;
         let inserted = query(
             "INSERT INTO worker_registration(instance_id,worker_id,adapters,registered_at,expires_at)
              SELECT $1,$1::uuid::text,adapters #- '{patina,splitVersion}',now()-interval '2 minutes',
@@ -1325,7 +1325,6 @@ async fn capable_worker_heartbeats_do_not_wait_for_split_admission() -> TestResu
     )
     .await??;
     tx.rollback().await?;
-    worker.expire(&f.pool).await?;
     Ok(())
 }
 
@@ -1347,7 +1346,7 @@ async fn split_readiness_change_preserves_existing_roots_and_policy_digests() ->
     let old = worker();
     old.heartbeat(&f.pool, 120_000).await?;
     old.drain(&f.pool).await?;
-    let mut tx = split_fleet::registration(&f.pool, f.id.0).await?;
+    let mut tx = f.pool.begin().await?;
     query("UPDATE worker_registration SET adapters=adapters #- '{patina,splitVersion}' WHERE instance_id=$1")
         .bind(old.instance_id).execute(&mut *tx).await?;
     tx.commit().await?;

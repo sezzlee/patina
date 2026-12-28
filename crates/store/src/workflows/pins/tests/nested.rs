@@ -64,25 +64,10 @@ async fn allow(tx: &mut Tx, f: &Fixture, snapshot: Uuid) -> TestResult {
 
 impl Tree {
     async fn mark(&self, tx: &mut Tx) -> TestResult {
-        // Other tests leave live registrations. Limit the fleet view to this worker
-        // only for the marker's admission check, after normal root funding.
-        query("SELECT set_config('test.worker',$1::uuid::text,true)")
-            .bind(self.worker.instance_id)
-            .execute(&mut **tx)
-            .await?;
-        query(
-            "CREATE TEMP VIEW worker_registration AS SELECT * FROM public.worker_registration
-               WHERE instance_id=current_setting('test.worker')::uuid",
-        )
-        .execute(&mut **tx)
-        .await?;
         assert_eq!(
             ledger::mark_nested_workflow_root(tx, self.f.scope(), self.root).await?,
             Outcome::Applied(())
         );
-        query("DROP VIEW pg_temp.worker_registration")
-            .execute(&mut **tx)
-            .await?;
         Ok(())
     }
 
@@ -223,7 +208,6 @@ impl Tree {
 
     async fn close(&self) -> TestResult {
         ledger::drain(&self.f.pool, self.f.scope(), self.root).await?;
-        self.worker.expire(&self.f.pool).await?;
         assert!(
             query_scalar::<_, bool>(
                 "SELECT state='closed' FROM execution_root WHERE (application_id,id)=($1,$2)"
@@ -664,7 +648,7 @@ fn admission<'a>(
 
 #[tokio::test]
 async fn pinned_chat_session_rechecks_the_fleet_and_marks_the_run_root() -> TestResult {
-    let (f, worker) = setup(3).await?;
+    let (f, _) = setup(3).await?;
     nested_fleet::run(f.pool.clone(), f.app.0, None, async move {
         let outer = workflow(&step("caller", &f.agent(&[constant("inner")])));
         let selector = serde_json::from_value(f.agent(&[outer]))?;
@@ -707,7 +691,6 @@ async fn pinned_chat_session_rechecks_the_fleet_and_marks_the_run_root() -> Test
         assert!(f.marked(id.0).await?);
         runs::request_run_cancel(&f.pool, f.scope(), id).await?;
         ledger::drain(&f.pool, f.scope(), id.0).await?;
-        worker.expire(&f.pool).await?;
         Ok(())
     })
     .await

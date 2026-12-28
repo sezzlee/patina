@@ -176,7 +176,7 @@ async fn capped_unpriced_model_fails_before_sending() -> TestResult {
 async fn dispatch_uses_the_pinned_model_and_respects_revocation() -> TestResult {
     use patina_store::admin::applications::{UpdateApplication, update_application};
     let f = Fixture::new(None).await?;
-    let registration = f.registration(true).await?;
+    f.registration(true).await?;
     let defaults = json!({"rootDefaults":{
 
         "limits":{"executionMs":60000,"wallMs":120_000,"maxParallel":1,
@@ -186,9 +186,7 @@ async fn dispatch_uses_the_pinned_model_and_respects_revocation() -> TestResult 
         update_application(&f.pool, f.app, serde_json::from_value(defaults)?).await?,
         UpdateApplication::Updated(_)
     ));
-    let result = dispatch_before_and_after_revocation(&f).await;
-    registration.expire(&f.pool).await?;
-    let [before, after] = result?;
+    let [before, after] = dispatch_before_and_after_revocation(&f).await?;
     assert_eq!(before.len(), 1);
     assert_eq!(before[0].config.model_name, "scripted");
     assert!(after.is_empty());
@@ -316,6 +314,5 @@ async fn shared_budget_dispatches_large_output_parks_and_replays_the_answer_afte
     run_with_platform(&f.worker(), &resumed, None, &provider, false).await;
     assert_eq!(f.snapshot(run.fence.run_id).await?.status, "succeeded");
     assert!(provider.recorded().is_empty());
-    worker.expire(&f.pool).await?;
     Ok(())
 }

@@ -20,16 +20,6 @@ type Tx = Transaction<'static, Postgres>;
 async fn insert_owner(f: &Fixture, flow: WorkflowId, tx: &mut Tx, catalog: &str) -> TestResult {
     let worker = crate::ledger::nested_workflow::worker();
     worker.heartbeat(&f.pool, 120_000).await?;
-    query("SELECT set_config('test.worker',$1::uuid::text,true)")
-        .bind(worker.instance_id)
-        .execute(&mut **tx)
-        .await?;
-    query(
-        "CREATE TEMP VIEW worker_registration AS SELECT * FROM public.worker_registration
-           WHERE instance_id=current_setting('test.worker')::uuid",
-    )
-    .execute(&mut **tx)
-    .await?;
     query(WORKFLOW_CATALOG)
         .bind(worker.instance_id)
         .execute(&mut **tx)
@@ -38,9 +28,6 @@ async fn insert_owner(f: &Fixture, flow: WorkflowId, tx: &mut Tx, catalog: &str)
         mark_workflow_user_catalog_root(tx, f.scope("tenant"), flow.0).await?,
         Outcome::Applied(())
     );
-    query("DROP VIEW pg_temp.worker_registration")
-        .execute(&mut **tx)
-        .await?;
 
     let row: Value = query_scalar(
         "DELETE FROM workflow w WHERE (application_id,id)=($1,$2) RETURNING to_jsonb(w)",

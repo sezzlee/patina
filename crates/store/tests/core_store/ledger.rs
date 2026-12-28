@@ -10,9 +10,6 @@ pub(crate) async fn price_fixture(pool: &sqlx::PgPool) -> crate::common::TestRes
     Ok(())
 }
 
-#[path = "../common/split_fleet.rs"]
-pub(crate) mod split_fleet;
-
 #[tokio::test]
 async fn automatic_limit_resume_preserves_execution_until_reclaim() -> TestResult {
     let f = Fixture::new(1, None).await?;
@@ -119,7 +116,7 @@ async fn ledger_readiness_requires_maintenance_even_on_draining_workers() -> Tes
     };
     worker.heartbeat(&f.pool, 60_000).await?;
     super::run_messages::queue(&f).await?;
-    let mut tx = split_fleet::registration(&f.pool, f.id.0).await?;
+    let mut tx = f.pool.begin().await?;
     query("UPDATE worker_registration SET adapters=adapters #- '{patina,executionLedgerFormats}' WHERE instance_id=$1")
         .bind(worker.instance_id).execute(&mut *tx).await?;
     tx.commit().await?;
@@ -129,7 +126,7 @@ async fn ledger_readiness_requires_maintenance_even_on_draining_workers() -> Tes
             .is_none()
     );
     worker.heartbeat(&f.pool, 60_000).await?;
-    let mut tx = split_fleet::registration(&f.pool, f.id.0).await?;
+    let mut tx = f.pool.begin().await?;
     let ready = "SELECT worker_supports_coordination(adapters),
         execution_policy_fleet_ready('root-ledger-v2') FROM worker_registration WHERE instance_id=$1";
     assert_eq!(
@@ -150,7 +147,6 @@ async fn ledger_readiness_requires_maintenance_even_on_draining_workers() -> Tes
         (false, false)
     );
     tx.rollback().await?;
-    worker.expire(&f.pool).await?;
     Ok(())
 }
 
