@@ -1,0 +1,418 @@
+use super::*;
+
+#[tokio::test]
+async fn an_expired_bearer_for_an_attachment_fails_before_contacting_the_server() -> TestResult {
+    let fixture = Fixture::new(None).await?;
+    let (claim, _) = enqueue_docs(
+        &fixture,
+        vec![patina_contracts::v1::McpResourceAttachment {
+            uri: "docs://guide".into(),
+        }],
+    )
+    .await?;
+    query("UPDATE run_mcp_server SET bearer_expires_at = clock_timestamp() - interval '1 second' WHERE run_id = $1")
+        .bind(claim.fence.run_id.0)
+        .execute(&fixture.pool)
+        .await?;
+    let prepared = Gateways::default()
+        .prepare_external(
+            &fixture.pool,
+            claim.fence,
+            claim.external_servers,
+            Instant::now() + Duration::from_secs(5),
+        )
+        .await;
+    let Err(RunError::Failed(failure)) = prepared else {
+        return Err("an expired bearer must fail the run".into());
+    };
+    assert!(matches!(
+        failure.code,
+        patina_contracts::v1::FailureCode::ToolGatewayUnavailable
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn unreachable_tools_are_reported_by_search_but_an_unreachable_attachment_fails() -> TestResult
+{
+    use super::tool_calls::{ProviderScript, turn};
+    use crate::{agent::ModelSource, gateway::RunTools};
+
+    for required in [true, false] {
+        let fixture = Fixture::new(None).await?;
+        let resources = if required {
+            vec![patina_contracts::v1::McpResourceAttachment {
+                uri: "docs://guide".into(),
+            }]
+        } else {
+            Vec::new()
+        };
+        let (claim, _) = enqueue_at(&fixture, resources, "https://127.0.0.1/mcp", false).await?;
+        let prepared = Gateways::default()
+            .prepare_external(
+                &fixture.pool,
+                claim.fence,
+                claim.external_servers,
+                Instant::now() + Duration::from_secs(5),
+            )
+            .await;
+        if required {
+            let Err(RunError::Failed(failure)) = prepared else {
+                return Err("an unreachable resource must fail the run".into());
+            };
+            assert!(matches!(
+                failure.code,
+                patina_contracts::v1::FailureCode::ToolGatewayUnavailable
+            ));
+            assert_eq!(
+                failure.message,
+                "The external MCP server docs is unavailable."
+            );
+            continue;
+        }
+        let external = prepared
+            .map_err(|_| "tool-only discovery failed the run")?
+            .ok_or("missing external catalog")?;
+        let catalog = external
+            .catalog()
+            .map_err(|_| "invalid catalog")?
+            .with_discovery(true)?;
+        let provider = ProviderScript::new(
+            &catalog,
+            [
+                Ok(turn(&[("find", "search_tools", json!({"server":"docs"}))])),
+                Ok(Message::assistant().with_text("done")),
+            ],
+        );
+        let tools = RunTools {
+            reporting: None,
+            workspace: None,
+            gateway: None,
+            external: Some(&external),
+            platform: None,
+            skills: None,
+            delivery: None,
+        };
+        let worker = fixture.worker();
+        worker
+            .supervise(&claim, &CancellationToken::new(), |agent| {
+                let (provider, catalog, tools) = (&provider, &catalog, &tools);
+                async move {
+                    agent
+                        .execute_with_tools(ModelSource::ApiKey(provider), catalog, tools)
+                        .await
+                }
+            })
+            .await;
+        assert_eq!(
+            fixture.snapshot(claim.fence.run_id).await?.status,
+            "succeeded"
+        );
+        let results = provider.responses.lock().unwrap();
+        let result: Value = serde_json::from_str(&results[0][0].2)?;
+        assert_eq!(
+            result,
+            json!({"tools":[{"server":"docs","error":"unavailable","reason":"discovery_failed"}],"next_cursor":null})
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn three_failed_calls_stop_contacting_the_server_and_mark_it_unavailable() -> TestResult {
+    let fixture = Fixture::new(None).await?;
+    let (claim, server) = enqueue_with_server(&fixture).await?;
+    let live =
+        patina_store::gateway::external::live_servers(&fixture.pool, claim.fence, Some(server))
+            .await?
+            .pop()
+            .ok_or("missing server")?;
+    let name = "mcp_docs_search";
+    let tools = ExternalTools::fixture(&fixture.pool, claim.fence, server, name)
+        .with_connector(&live, task_fixture);
+    let cancellation = CancellationToken::new();
+    for attempt in 1..=4 {
+        let context = DispatchContext::new(&cancellation);
+        let DispatchOutcome::Failed(output) =
+            tools.dispatch(name, &json!({}), &context, None).await
+        else {
+            return Err("expected a failed call".into());
+        };
+        if attempt < 4 {
+            assert_eq!(
+                output.model,
+                patina_tools::mcp::GatewayError::Address.to_string()
+            );
+        } else {
+            assert_eq!(
+                output.model,
+                patina_tools::mcp::GatewayError::RateLimited(None).to_string()
+            );
+        }
+        assert_eq!(
+            tools.unavailable_servers().contains_key("docs"),
+            attempt >= 3
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_finished_run_cannot_call_an_external_tool() -> TestResult {
+    let fixture = Fixture::new(None).await?;
+    let (claim, server) = enqueue_with_server(&fixture).await?;
+    let tools = ExternalTools::fixture(&fixture.pool, claim.fence, server, "mcp_docs_search");
+    assert_eq!(
+        finish_run(&fixture.pool, claim.fence, Finished::Cancelled).await?,
+        FinishState::Finished
+    );
+    let cancellation = CancellationToken::new();
+    let context = DispatchContext::new(&cancellation);
+    let outcome = tools
+        .dispatch("mcp_docs_search", &json!({}), &context, None)
+        .await;
+    assert!(matches!(outcome, DispatchOutcome::RejectedWithMessage(_)));
+    assert!(!context.was_sent());
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_operator_change_during_the_run_stops_the_call_before_sending() -> TestResult {
+    let fixture = Fixture::new(None).await?;
+    let (claim, server) = enqueue_with_server(&fixture).await?;
+    let tools = ExternalTools::fixture(&fixture.pool, claim.fence, server, "mcp_docs_search");
+    let changes = [
+        "UPDATE mcp_server SET tool_ceiling = '{\"mode\":\"allowlist\",\"tools\":[\"fetch\"]}' WHERE id = $1",
+        "UPDATE mcp_server SET tool_ceiling = '{\"mode\":\"all\"}', url = 'https://moved.example/mcp' WHERE id = $1",
+    ];
+    for change in changes {
+        query(change).bind(server).execute(&fixture.pool).await?;
+        let cancellation = CancellationToken::new();
+        let context = DispatchContext::new(&cancellation);
+        let outcome = tools
+            .dispatch("mcp_docs_search", &json!({}), &context, None)
+            .await;
+        assert!(matches!(outcome, DispatchOutcome::RejectedWithMessage(_)));
+        assert!(!context.was_sent());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn external_tools_alone_allow_the_small_result_budget() -> TestResult {
+    let fixture = Fixture::new(None).await?;
+    let (claim, server) = enqueue_with_server(&fixture).await?;
+    let external = ExternalTools::fixture(&fixture.pool, claim.fence, server, "mcp_docs_search");
+    let tools = crate::gateway::RunTools {
+        reporting: None,
+        workspace: None,
+        gateway: None,
+        external: Some(&external),
+        platform: None,
+        skills: None,
+        delivery: None,
+    };
+    assert_eq!(
+        patina_tools::Dispatcher::min_output_bytes(&tools),
+        Some(128)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_required_prompt_fails_when_the_connection_needs_authorizing_again() -> TestResult {
+    let fixture = Fixture::new(None).await?;
+    let server: Uuid = query_scalar(
+        "INSERT INTO mcp_server (application_id, name, url, auth_modes, oauth_issuer, oauth_resource)
+         VALUES ($1, 'tracker', 'https://mcp.example/mcp', ARRAY['oauth_connection'],
+                 'https://auth.example', 'https://mcp.example/mcp')
+         RETURNING id",
+    )
+    .bind(fixture.app.0)
+    .fetch_one(&fixture.pool)
+    .await?;
+    let connection: Uuid = query_scalar(
+        "INSERT INTO mcp_oauth_connection (application_id, server_id, tenant_id, actor_id, issuer,
+                resource, client_generation, status, token_generation, key_id, sealed_access_token)
+         VALUES ($1, $2, 'tenant', 'actor', 'https://auth.example', 'https://mcp.example/mcp',
+                 1, 'active', 1, 'k1', 'v1.sealed')
+         RETURNING id",
+    )
+    .bind(fixture.app.0)
+    .bind(server)
+    .fetch_one(&fixture.pool)
+    .await?;
+    let admission = RunAdmission {
+        application_id: fixture.app,
+        session_id: fixture.session().await?,
+        idempotency_key: "external-oauth",
+        request_digest: &[3; 32],
+        include_receipt: true,
+        input: &json!({"kind": "text", "text": "list my issues"}),
+        instructions: None,
+        output_schema: None,
+        deadline_ms: Some(60_000),
+        max_output_tokens: 128,
+        model: None,
+        weight: 1,
+        unsupported_limit: None,
+        options: patina_store::runs::RunOptions::default(),
+    };
+    let selection = [McpServerSelection {
+        server_id: server,
+        auth_mode: McpAuthMode::OauthConnection,
+        bearer: None,
+        connection_id: Some(connection),
+        tools: McpToolSelection::All,
+        resources: Vec::new(),
+        prompt: Some(patina_contracts::v1::McpPromptSelection {
+            name: "issue".into(),
+            arguments: std::collections::BTreeMap::new(),
+        }),
+    }];
+    let requested = RequestedTools {
+        mcp_servers: &selection,
+        ..Default::default()
+    };
+    let outcome = accept_run_with_tools(&fixture.pool, &admission, requested).await?;
+    assert!(matches!(outcome, AcceptRunOutcome::Accepted(_)));
+    let claim = fixture.claim().await?;
+    query("UPDATE mcp_oauth_connection SET status = 'reauthorization_required' WHERE id = $1")
+        .bind(connection)
+        .execute(&fixture.pool)
+        .await?;
+    let prepared = Gateways::default()
+        .prepare_external(
+            &fixture.pool,
+            claim.fence,
+            claim.external_servers,
+            Instant::now() + Duration::from_secs(5),
+        )
+        .await;
+    let Err(RunError::Failed(failure)) = prepared else {
+        return Err("a connection that needs authorizing again must fail the run".into());
+    };
+    assert!(
+        failure.message.contains("must be authorized again"),
+        "{}",
+        failure.message
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn progress_reaches_the_run_events_at_most_once_a_second_and_only_forward() -> TestResult {
+    use patina_tools::mcp::Progress;
+    use tokio::{sync::watch, time::sleep};
+
+    use crate::gateway::progress;
+
+    let fixture = Fixture::new(None).await?;
+    let (claim, _) = enqueue_with_server(&fixture).await?;
+    let step = |progress: f64| {
+        Some(Progress {
+            progress,
+            total: Some(4.0),
+            message: (progress > 3.0).then(|| "almost".to_owned()),
+        })
+    };
+    let tool_call = Uuid::now_v7();
+    let (sender, updates) = watch::channel(None);
+    let started = Instant::now();
+    let output = progress::report(
+        &fixture.pool,
+        claim.fence,
+        Some(tool_call),
+        updates,
+        async {
+            for value in [1.0, 2.0, 3.0] {
+                sender.send_replace(step(value));
+                tokio::task::yield_now().await;
+            }
+            sleep(Duration::from_millis(1300)).await;
+            sender.send_replace(step(4.0));
+            sleep(Duration::from_millis(1300)).await;
+            "done"
+        },
+    )
+    .await;
+    assert_eq!(output, "done");
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "progress never holds the call back"
+    );
+    let reported: Vec<Value> = fixture
+        .events(claim.fence.run_id)
+        .await?
+        .into_iter()
+        .filter(|(_, kind, _)| kind == "mcp.progress")
+        .map(|(_, _, event)| event)
+        .collect();
+    assert!((2..=3).contains(&reported.len()), "{reported:?}");
+    let values: Vec<f64> = reported
+        .iter()
+        .map(|event| event["progress"].as_f64().unwrap_or_default())
+        .collect();
+    assert!(
+        values.windows(2).all(|pair| pair[0] < pair[1]),
+        "{values:?}"
+    );
+    assert_eq!(
+        reported.last(),
+        Some(&json!({"toolCallId": tool_call, "progress": 4.0, "total": 4.0, "message": "almost"}))
+    );
+
+    // The lease may already have lapsed over the waits above; either way the fence is gone.
+    finish_run(&fixture.pool, claim.fence, Finished::Cancelled).await?;
+    let (sender, updates) = watch::channel(None);
+    progress::report(
+        &fixture.pool,
+        claim.fence,
+        Some(tool_call),
+        updates,
+        async {
+            sender.send_replace(step(1.0));
+            sleep(Duration::from_millis(100)).await;
+            sender.send_replace(step(2.0));
+            sleep(Duration::from_millis(1200)).await;
+        },
+    )
+    .await;
+    let after: usize = fixture
+        .events(claim.fence.run_id)
+        .await?
+        .iter()
+        .filter(|(_, kind, _)| kind == "mcp.progress")
+        .count();
+    assert_eq!(
+        after,
+        reported.len(),
+        "a finished run takes no more progress"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_write_the_run_may_not_ask_for_is_refused_before_contacting_the_server() -> TestResult {
+    let fixture = Fixture::new(None).await?;
+    let (claim, server) = enqueue_with_server(&fixture).await?;
+    let tools = ExternalTools::write_fixture(&fixture.pool, claim.fence, server, "mcp_docs_create");
+    let cancellation = CancellationToken::new();
+    let context = DispatchContext::new(&cancellation).with_tool_call_id(Uuid::now_v7());
+    let outcome = tools
+        .dispatch("mcp_docs_create", &json!({}), &context, None)
+        .await;
+    let DispatchOutcome::RejectedWithMessage(message) = outcome else {
+        return Err("a bearer run's write must be refused with a message".into());
+    };
+    assert!(message.contains("approval"), "{message}");
+    assert!(!context.was_sent());
+    let approvals: i64 =
+        query_scalar("SELECT count(*) FROM run_input WHERE application_id = $1 AND run_id = $2")
+            .bind(claim.fence.application_id.0)
+            .bind(claim.fence.run_id.0)
+            .fetch_one(&fixture.pool)
+            .await?;
+    assert_eq!(approvals, 0, "nothing is put to the end user");
+    Ok(())
+}
