@@ -72,6 +72,8 @@ async fn deadline_rechecked_after_lock_wait_for_authorization_and_success() -> T
         });
         released?;
         denied?;
+        // A refused call can return before its rollback, and the sweep skips locked roots.
+        blocker(&f, root).await?.rollback().await?;
         assert_eq!(ledger::sweep(&f.pool, Some(f.id)).await?, 1);
         assert!(query_scalar::<_,bool>("SELECT status='running' AND result IS NULL AND coalesce(model_calls,0)=0 FROM run WHERE (application_id,id)=($1,$2)")
             .bind(f.id.0).bind(root).fetch_one(&f.pool).await?);
