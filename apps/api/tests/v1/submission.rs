@@ -63,8 +63,9 @@ async fn single_step_wait_matches_polling_and_persisted_events() -> TestResult {
 
     let answer = r#"{"private":"answer"}"#;
     let citation = "https://example.com/private";
-    let complete = async {
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let waiting = fixture.submit(session_id, key, "?wait=5", input);
+    tokio::pin!(waiting);
+    let record_events = async {
         let call = seed_model_call(&fixture.pool, run.fence, "gpt-4.1", false).await?;
         finish_model_call(
             &fixture.pool,
@@ -115,6 +116,14 @@ async fn single_step_wait_matches_polling_and_persisted_events() -> TestResult {
                 json!({"partId":"response","sourceId":"citation-1","url":citation,"title":"secret","citedText":"private"}),
             ]
         );
+        TestResult::Ok(())
+    };
+    tokio::select! {
+        biased;
+        reply = &mut waiting => panic!("wait returned before completion with {}", reply?.status),
+        result = tokio::time::timeout(DB_TIMEOUT, record_events) => result??,
+    }
+    let complete = async {
         finish_run(
             &fixture.pool,
             run.fence,
@@ -130,8 +139,7 @@ async fn single_step_wait_matches_polling_and_persisted_events() -> TestResult {
         .await?;
         TestResult::Ok(())
     };
-    let (terminal, finished) =
-        tokio::join!(fixture.submit(session_id, key, "?wait=5", input), complete);
+    let (terminal, finished) = tokio::join!(waiting, complete);
     finished?;
     let terminal = terminal?;
     assert_eq!(terminal.status, StatusCode::OK);

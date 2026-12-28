@@ -223,15 +223,14 @@ async fn long_profiles_resume_the_warning_boundary_after_handover() -> TestResul
         ..ProviderScript::new(&catalog, (1_usize..=4).map(poll))
     };
     let tools = FakeTools::default();
-    let worker = fixture.worker_with_grace(None, Duration::from_secs(10));
+    let worker = fixture.worker();
     let (provider, catalog_ref, tools_ref) = (&first_provider, &catalog, &tools);
-    worker
-        .supervise(&first, &stop, |agent| async move {
-            agent
-                .execute_with_tools(ModelSource::ApiKey(provider), catalog_ref, tools_ref)
-                .await
-        })
-        .await;
+    let supervise = worker.supervise(&first, &stop, |agent| async move {
+        agent
+            .execute_with_tools(ModelSource::ApiKey(provider), catalog_ref, tools_ref)
+            .await
+    });
+    timeout(DB_TIMEOUT, supervise).await?;
     assert_eq!(
         recover_expired_runs(&fixture.pool, Some(fixture.app)).await?,
         1
