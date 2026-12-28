@@ -2,7 +2,6 @@
 //! one third of each contiguous category with Python Random(135).sample.
 use super::*;
 
-#[path = "legacy.rs"]
 mod legacy;
 
 const TOOLS: &str = include_str!("../../../../../../apps/evals/data/discovery/catalog.tsv");

@@ -95,4 +95,4 @@ jobs:
       ROUTER_SIGNING_KEY: 2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a
       ROUTER_SIGNING_ISSUER: https://router.example/
       ROUTER_SIGNING_KID: ci
-      BOX_TESTS: (package(patina-runner) & binary(socket)) | (package(patina-launcher) & test(/^tests::(attachment_|workspace_route_|renewed_lease_|session_box::)/))
+      BOX_TESTS: (package(patina-runner) & binary(socket)) | (package(patina-launcher) & test(/^tests::(attachment|session_box)::/))
