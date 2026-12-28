@@ -10,7 +10,7 @@ use uuid::Uuid;
 use super::anomalies::Kind;
 use super::{Error, Event, Mode, Tick, append_events};
 use crate::ledger::workflow::Subtree;
-use crate::run::runs::cancel_run_in_transaction;
+use crate::run::runs::cancel::cancel_run_in_transaction;
 use patina_runtime::anomalies::RETRY_THRESHOLD;
 
 #[derive(Default)]
