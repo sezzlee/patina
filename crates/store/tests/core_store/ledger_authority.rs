@@ -223,18 +223,17 @@ async fn running_authority_root()
 
 #[tokio::test]
 async fn authority_refuses_a_root_whose_stored_depth_exceeds_three() -> TestResult {
-    let (f, worker, outcome, _) = admit_authority_root(Some(4)).await?;
+    let (_, _, outcome, _) = admit_authority_root(Some(4)).await?;
     assert!(matches!(
         outcome,
         AcceptRunOutcome::PolicyRefused(PolicyRefusal::VersionUnavailable)
     ));
-    worker.expire(&f.pool).await?;
     Ok(())
 }
 
 #[tokio::test]
 async fn automatic_drain_does_not_resolve_an_uncertain_operation() -> TestResult {
-    let (f, worker, run, _) = running_authority_root().await?;
+    let (f, _, run, _) = running_authority_root().await?;
     let root = run.run_id.0;
     let mut tx = blocker(&f, root).await?;
     ledger::cancel(&mut tx, f.scope("tenant"), root, root).await?;
@@ -251,7 +250,6 @@ async fn automatic_drain_does_not_resolve_an_uncertain_operation() -> TestResult
         assert_eq!(status, "needs_attention");
         assert_eq!(close(&f, root).await?, Outcome::Busy);
     }
-    worker.expire(&f.pool).await?;
     Ok(())
 }
 
@@ -289,6 +287,5 @@ async fn authority_binds_each_run_and_cancels_beyond_one_batch() -> TestResult {
         .bind(f.id.0).bind(id).fetch_one(&f.pool).await?;
     assert_eq!(pending, 0);
     assert_eq!(close(&f, id).await?, Outcome::Busy);
-    worker.expire(&f.pool).await?;
     Ok(())
 }

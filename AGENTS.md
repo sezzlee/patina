@@ -82,9 +82,9 @@ pnpm dev                    # API :3000, worker and panel :3100 on the patina_de
 
 `pnpm dev` (`deploy/dev/run.sh`) generates development keys once into `~/.config/patina/dev.env`. Antigravity sign-in also needs `ANTIGRAVITY_CLIENT_ID` and `ANTIGRAVITY_CLIENT_SECRET` added to that file.
 
-Run PostgreSQL tests in `patina-store`, `patina-api` and `patina-worker` with nextest and a role with `CREATEDB`. Set `TEST_DATABASE_URL` to a separate base database for each worktree or concurrent nextest run (`createdb -h localhost patina_<branch>`). The helper rejects plain `cargo test` because it runs multiple tests in one process.
+Run PostgreSQL tests in `patina-store`, `patina-api` and `patina-worker` with nextest and a role with `CREATEDB`. Set `TEST_DATABASE_URL` to a separate base database for each worktree or concurrent nextest run (`createdb -h localhost patina_<branch>`). When a branch's work is merged or abandoned, its base database and the databases the helper derived from it (`<base>_pt_...`) are dropped. The helper rejects plain `cargo test` because it runs multiple tests in one process.
 
-Use `patina_store::test_database::url().await?` for every pool and listener. The helper caches a migrated template per base database and migration digest. Each test gets a fresh copy in its nextest slot. All fixtures in the test share that copy. Migration tests can use `empty_url()` to start with an empty database.
+Use `patina_store::test_database::url().await?` for every pool and listener. The helper caches a migrated template per base database and migration digest. Each test gets a fresh copy in its nextest slot. All fixtures in the test share that copy. Migration tests can use `empty_url()` to start with an empty database. Only tests that share resources outside their databases are serialized in `.config/nextest.toml`.
 
 Export the test-only keys from the `env` block of `.github/workflows/ci.yml` (`GATEWAY_GRANT_KEY_HEX`, `MCP_OAUTH_KEY_*`, `ROUTER_PUBLIC_URL`, `ROUTER_SIGNING_*`). Without the signing key, gateway write tests reject the call before approval.
 

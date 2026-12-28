@@ -242,7 +242,7 @@ async fn split_child_with_workflow_tools_is_still_refused() -> TestResult {
 async fn nested_step_publication_and_admission_require_a_ready_fleet() -> TestResult {
     let f = Fixture::new().await?;
     nested_fleet::run(f.pool.clone(), f.app.0, None, async move {
-        let worker = f.register().await?;
+        f.register().await?;
         let old = f.register().await?;
         let nested = workflow(&step("caller", &f.agent(&[constant("inner")])));
         let body = json!({"kind":"workflow","definition":nested["definition"]});
@@ -317,7 +317,6 @@ async fn nested_step_publication_and_admission_require_a_ready_fleet() -> TestRe
         )
         .await?;
         crate::ledger::drain(&f.pool, f.scope(), outer.id.0).await?;
-        worker.expire(&f.pool).await?;
         Ok(())
     })
     .await

@@ -1284,7 +1284,6 @@ async fn write_consent_and_remote_cleanup_remain_bound_to_the_operation() -> Tes
     assert!(only_claim(&f, "after").await?.cancel);
     super::gateway::assert_operation_root(&f, pending.operation_id, initial.run_id.0).await?;
     assert_cancelled_bearer_task_removed(&f).await?;
-    worker.expire(&f.pool).await?;
     Ok(())
 }
 

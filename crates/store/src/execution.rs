@@ -135,7 +135,6 @@ impl WorkerRegistration {
             "subscriptionsResolved": self.subscriptions_resolved
         });
         let adapters = json!({ (adapter): capabilities });
-        // Queue tests use a private adapter to isolate candidates in a shared database.
         #[cfg(test)]
         let adapters = if adapter == ADAPTER {
             adapters

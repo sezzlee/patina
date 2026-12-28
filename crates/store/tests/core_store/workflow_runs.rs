@@ -181,7 +181,6 @@ async fn lowered_workflow_caps_bind_at_dispatch() -> TestResult {
         assert!(claim().await?.is_some());
         assert!(claim().await?.is_none());
         assert_eq!(query_scalar::<_,i64>("SELECT count(*) FROM run WHERE application_id=$1 AND workflow_id IS NOT NULL AND status='queued'").bind(fixture.id.0).fetch_one(&fixture.pool).await?,2);
-        registration.expire(&fixture.pool).await?;
     }
     Ok(())
 }
@@ -385,7 +384,6 @@ async fn locked_workflow_parent_does_not_idle_dispatch() -> TestResult {
         claim().await?.ok_or("missing workflow claim")?.fence.run_id,
         workflow_run.id
     );
-    worker.expire(pool).await?;
     Ok(())
 }
 
@@ -470,7 +468,6 @@ async fn workflow_claim_recovers_under_a_fresh_fence_beside_a_public_run() -> Te
         read_attempt(&fixture, next[0]).await?.session_id,
         run.session_id
     );
-    worker.expire(pool).await?;
     Ok(())
 }
 
@@ -556,7 +553,6 @@ async fn workflow_acceptance_checks_the_record_owner_and_deadline() -> TestResul
             .await?
             .is_none()
     );
-    worker.expire(pool).await?;
     Ok(())
 }
 
@@ -575,7 +571,6 @@ async fn workflow_claim_requires_a_running_parent_without_pending_cancellation()
         query(change).bind(fixture.id.0).bind(id.0).execute(pool).await?;
         assert!(claim_run(pool, &worker, Some(fixture.id), 60_000, 120_000).await?.is_none());
     }
-    worker.expire(pool).await?;
     Ok(())
 }
 
@@ -616,7 +611,6 @@ async fn workflow_expiring_in_queue_cannot_start() -> TestResult {
         expire_queued_runs(pool, Some(fixture.id), 120_000).await?,
         1
     );
-    worker.expire(pool).await?;
     Ok(())
 }
 
@@ -669,7 +663,6 @@ async fn mixed_workloads_share_one_tenant_execution_limit() -> TestResult {
             .await?,
             "queued"
         );
-        registration.expire(&f.pool).await?;
     }
     Ok(())
 }

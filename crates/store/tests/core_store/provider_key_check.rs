@@ -24,7 +24,6 @@ struct KeyFixture {
 }
 
 impl KeyFixture {
-    // Each test seals its key under its own key id, so a claim never takes another test's key.
     async fn new(checked_ago: Option<&str>) -> TestResult<Self> {
         let pool = test_pool().await?;
         let name = format!("check-{}", Uuid::now_v7());

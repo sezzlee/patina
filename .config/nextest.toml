@@ -9,39 +9,7 @@ slow-timeout = { period = "30s", terminate-after = 4 }
 platform = { host = 'cfg(target_os = "macos")' }
 leak-timeout = "10s"
 
-# These read every worker registration, so another test's worker changes their answer.
+# With PATINA_UPDATE_GOLDEN=1 this test and fresh_request_matches_golden write the same fresh.json.
 [[profile.default.overrides]]
-filter = '''
-    (package(patina-api) & (test(gateway_catalog_switch_rotates_once) | test(pinned_chat_gateway) | test(requires_ready_fleet) | test(admin_live) | test(profiles_follow_live_worker_availability) | test(rolling_worker_upgrade))) |
-    (package(patina-worker) & (test(direct_reads_stay_visible) | test(box_run_longer_than_every_launcher) |
-                               test(box_run_needing_named_hosts_fails_when_no_launcher_allows_them)))
-'''
-threads-required = 'num-test-threads'
-
-# A worker without team support affects concurrent team admission.
-[[profile.default.overrides]]
-filter = 'package(patina-worker) & test(dispatch_skips_team_without_capability)'
-threads-required = 'num-test-threads'
-
-# This worker test holds a table lock to stop a transaction between row locks.
-[[profile.default.overrides]]
-filter = 'package(patina-worker) & test(revocation_during_result_staging)'
-threads-required = 'num-test-threads'
-
-# Split, planning and nested workflow activation read all live registrations, including draining workers.
-[[profile.default.overrides]]
-filter = '''
-    (package(patina-worker) & (test(tests::children::) | test(workflow_calls::steps::) | test(workflow_calls::members::) | test(only_workflow_destinations_spend_workflow_allowance))) |
-    (package(patina-api) & (test(execution_plan_reads_scope) | test(plans::publication::) | test(split_profile_readiness) | test(admission_walks_transitive_dependencies)))
-'''
-threads-required = 'num-test-threads'
-
-# The unfiltered operator list spans all applications.
-[[profile.default.overrides]]
-filter = 'package(patina-api) & test(merged_problems_separate_applications)'
-threads-required = 'num-test-threads'
-
-# Reads the global, capped live board while the approval is pending.
-[[profile.default.overrides]]
-filter = 'test(forwarded_write_reopens_the_same_pin_on_a_new_worker_and_sends_once)'
+filter = 'package(patina-worker) & test(=agent::tests::children::disabled_split_preserves_existing_provider_request_bytes)'
 threads-required = 'num-test-threads'

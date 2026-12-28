@@ -384,7 +384,6 @@ async fn model_catalog_joins_discovery_and_effective_prices() -> TestResult {
         json!(["context_unknown", "thinking_unknown"])
     );
 
-    let mut price_ids = Vec::new();
     for (effective_from, output) in [
         (Utc::now(), "77"),
         (Utc::now() + chrono::Duration::days(1), "99"),
@@ -397,14 +396,9 @@ async fn model_catalog_joins_discovery_and_effective_prices() -> TestResult {
         )
         .await?;
         assert_eq!(price.status, StatusCode::CREATED, "{}", price.json);
-        price_ids.push(Uuid::parse_str(price.id("id"))?);
+        price.id("id");
     }
-    let after = admin(&router, "GET", &path, None).await;
-    query("DELETE FROM operator_model_price WHERE id = ANY($1)")
-        .bind(&price_ids)
-        .execute(&fixture.pool)
-        .await?;
-    let after = after?;
+    let after = admin(&router, "GET", &path, None).await?;
     assert_eq!(after.status, StatusCode::OK, "{}", after.json);
     assert_eq!(
         after.json["models"][1]["pricing"],
@@ -681,21 +675,7 @@ async fn admin_costs_catalog_fallback_is_pinned_before_an_operator_revision() ->
     .await?;
     assert_eq!(revision.status, StatusCode::CREATED, "{}", revision.json);
     let revision_id: Uuid = revision.id("id").parse()?;
-    let result =
-        assert_catalog_calls(&fixture, &router, run, model, catalog_call, revision_id).await;
-
-    // The price table is shared across applications. Leave this catalog alias
-    // without a custom price so the next test run still exercises fallback.
-    query("DELETE FROM operator_model_call WHERE application_id = $1 AND run_id = $2")
-        .bind(fixture.app)
-        .bind(run.run_id.0)
-        .execute(&fixture.pool)
-        .await?;
-    query("DELETE FROM operator_model_price WHERE id = $1")
-        .bind(revision_id)
-        .execute(&fixture.pool)
-        .await?;
-    result
+    assert_catalog_calls(&fixture, &router, run, model, catalog_call, revision_id).await
 }
 
 async fn assert_catalog_calls(

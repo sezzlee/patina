@@ -1345,28 +1345,6 @@ async fn login_and_refresh_issuer(approval: Arc<AtomicBool>) -> Server {
     .await
 }
 
-async fn keeper_pool_for_accounts(
-    pool: &sqlx::PgPool,
-    login: Uuid,
-    refresh: Uuid,
-) -> TestResult<sqlx::PgPool> {
-    // The keeper scans system-wide, so expose only this test's accounts through its connections.
-    Ok(sqlx::postgres::PgPoolOptions::new()
-        .after_connect(move |connection, _| {
-            Box::pin(async move {
-                query(sqlx::AssertSqlSafe(format!(
-                    "CREATE TEMP VIEW subscription_account AS SELECT * FROM public.subscription_account
-                 WHERE id IN ('{login}', '{refresh}')",
-                )))
-                .execute(connection)
-                .await?;
-                Ok(())
-            })
-        })
-        .connect_with(pool.connect_options().as_ref().clone())
-        .await?)
-}
-
 #[tokio::test]
 async fn keeper_refreshes_another_account_before_device_login_finishes() -> TestResult {
     let (fixture, key, refresh_id) = subscription(Utc::now() + chrono::Duration::hours(1)).await?;
@@ -1382,7 +1360,7 @@ async fn keeper_refreshes_another_account_before_device_login_finishes() -> Test
     let approved = Arc::new(AtomicBool::new(false));
     let issuer = login_and_refresh_issuer(Arc::clone(&approved)).await;
     let keeper = SubscriptionKeeper::new(
-        keeper_pool_for_accounts(&fixture.pool, id, refresh_id).await?,
+        fixture.pool.clone(),
         Arc::clone(&key),
         ChatGptAuth::with_issuer(&issuer.base)?,
         issuer.client(),

@@ -260,7 +260,6 @@ async fn team_spawn_and_authorization_lock_turn_before_job() -> TestResult {
         Ok(())
     };
     tokio::time::timeout(DB_TIMEOUT, async { tokio::try_join!(spawn, race) }).await??;
-    j.worker.expire(pool).await?;
     Ok(())
 }
 
@@ -314,7 +313,6 @@ async fn team_delivery_ignores_split_waits() -> TestResult {
            FROM split WHERE (application_id,parent_run_id,tool_call_id)=($1,$2,$3)")
         .bind(j.f.id.0).bind(j.lead.run_id.0).bind(call).execute(&j.f.pool).await?;
     super::assert_split_waiting(&j.f, j.lead.run_id).await?;
-    j.worker.expire(&j.f.pool).await?;
     Ok(())
 }
 
@@ -387,7 +385,6 @@ async fn pending_assignments_currently_count_against_root_parallelism_across_a_j
         j.command(lead, "fourth", "assign", "c").await?,
         Reply::Refused("Member busy or parallel limit reached.")
     ));
-    j.worker.expire(pool).await?;
     Ok(())
 }
 
@@ -431,7 +428,6 @@ async fn team_lead_and_assignee_cannot_call_their_own_agent() -> TestResult {
         assert_eq!(outcome, Outcome::CallCycle);
         assert_eq!(j.counts().await?.0, 2);
     }
-    j.worker.expire(&j.f.pool).await?;
     Ok(())
 }
 
@@ -471,7 +467,6 @@ async fn resumed_member_only_pauses_the_clock_when_the_last_running_turn_stops()
     assert_eq!(next.run_id, member.run_id);
     assert!(running().await?);
     j.finish(next).await?;
-    j.worker.expire(&f.pool).await?;
     Ok(())
 }
 
@@ -548,7 +543,6 @@ async fn team_atomic_batch_and_crash_replay_preserve_receipts_and_charges() -> T
     .fetch_one(&f.pool)
     .await?;
     assert_eq!(tokens, 11);
-    j.worker.expire(&f.pool).await?;
     Ok(())
 }
 
@@ -567,7 +561,6 @@ async fn team_wake_refusal_leaves_no_mail_but_inbox_only_send_survives() -> Test
             assert!(matches!(reply,Reply::Data(data) if data["delivery"]=="inbox"));
             assert_eq!(j.counts().await?, (1, 1, 1, 0, 1));
         }
-        j.worker.expire(&j.f.pool).await?;
     }
     Ok(())
 }
@@ -612,7 +605,6 @@ async fn team_member_cannot_regain_send_or_wake_an_ancestor() -> TestResult {
             ));
             assert_eq!(j.counts().await?, (2, 0, 1, 1, 0));
         }
-        j.worker.expire(&j.f.pool).await?;
     }
     Ok(())
 }
@@ -670,7 +662,6 @@ async fn team_cancel_or_revoke_stops_descendants_but_keeps_inflight_usage() -> T
                 .input_tokens,
             8
         );
-        j.worker.expire(pool).await?;
     }
     Ok(())
 }
@@ -715,7 +706,6 @@ async fn team_failed_or_cancelled_lead_stops_siblings_and_a_nested_wake() -> Tes
         .fetch_one(pool)
         .await?;
         assert_eq!(stopped, 3);
-        j.worker.expire(pool).await?;
     }
     Ok(())
 }
@@ -817,7 +807,6 @@ async fn split_question_belongs_to_the_member_not_the_team_lead() -> TestResult 
             .await?
             .is_none()
     );
-    j.worker.expire(&f.pool).await?;
     Ok(())
 }
 
@@ -860,7 +849,6 @@ async fn one_slot_team_member_splits_while_lead_waits() -> TestResult {
         );
         j.finish(next).await?;
     }
-    j.worker.expire(&f.pool).await?;
     Ok(())
 }
 
@@ -897,6 +885,5 @@ async fn team_turns_count_split_descendant_calls_and_refunds() -> TestResult {
         );
         assert_eq!(turns().await?, (9, 9, 0, 1));
     }
-    j.worker.expire(&f.pool).await?;
     Ok(())
 }

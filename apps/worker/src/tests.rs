@@ -1359,11 +1359,10 @@ async fn box_run_longer_than_every_launcher_fails_without_waiting() -> TestResul
         )
         .await?;
     let before = root_locker(&fixture, short).await?;
-    let failed = fail_unhostable_box_runs(&fixture.pool, Some(fixture.app)).await;
-    let plain_failed = fail_unhostable_box_runs(&fixture.pool, Some(plain_fixture.app)).await;
-    worker.expire(&fixture.pool).await?;
-    assert_eq!(failed?, 1);
-    assert_eq!(plain_failed?, 0);
+    let failed = fail_unhostable_box_runs(&fixture.pool, Some(fixture.app)).await?;
+    let plain_failed = fail_unhostable_box_runs(&fixture.pool, Some(plain_fixture.app)).await?;
+    assert_eq!(failed, 1);
+    assert_eq!(plain_failed, 0);
 
     let row = fixture.snapshot(long).await?;
     assert_eq!(row.status, "failed");
@@ -1436,7 +1435,7 @@ async fn box_run_needing_named_hosts_fails_when_no_launcher_allows_them() -> Tes
             60_000,
         )
         .await?;
-    let allowed = fail_unhostable_box_runs(&fixture.pool, Some(fixture.app)).await;
+    let allowed = fail_unhostable_box_runs(&fixture.pool, Some(fixture.app)).await?;
     worker
         .publish_box_capacity(
             &fixture.pool,
@@ -1449,10 +1448,9 @@ async fn box_run_needing_named_hosts_fails_when_no_launcher_allows_them() -> Tes
             60_000,
         )
         .await?;
-    let refused = fail_unhostable_box_runs(&fixture.pool, Some(fixture.app)).await;
-    worker.expire(&fixture.pool).await?;
-    assert_eq!(allowed?, 0);
-    assert_eq!(refused?, 1);
+    let refused = fail_unhostable_box_runs(&fixture.pool, Some(fixture.app)).await?;
+    assert_eq!(allowed, 0);
+    assert_eq!(refused, 1);
 
     let row = fixture.snapshot(networked).await?;
     assert_eq!(row.failure_code.as_deref(), Some("unsupported_capability"));
@@ -1553,7 +1551,7 @@ async fn offline_box_dispatch_skips_a_backlog_of_named_network_requests() -> Tes
     )
     .await?;
     let worker = f.registration(true).await?;
-    let dispatch = dispatch_run(
+    let Dispatch::PrepareBox(candidate) = dispatch_run(
         &f.pool,
         &worker,
         Some(f.app),
@@ -1564,24 +1562,8 @@ async fn offline_box_dispatch_skips_a_backlog_of_named_network_requests() -> Tes
             named_network: false,
         }),
     )
-    .await;
-
-    // The live board computes global totals even for an application-filtered
-    // sample. Retire this fixture's workers and remove its synthetic queue.
-    full.expire(&f.pool).await?;
-    worker.expire(&f.pool).await?;
-    let mut tx = f.pool.begin().await?;
-    query("DELETE FROM run WHERE application_id = $1")
-        .bind(f.app.0)
-        .execute(&mut *tx)
-        .await?;
-    query("DELETE FROM session WHERE application_id = $1")
-        .bind(f.app.0)
-        .execute(&mut *tx)
-        .await?;
-    tx.commit().await?;
-
-    let Dispatch::PrepareBox(candidate) = dispatch? else {
+    .await?
+    else {
         return Err("offline work starved".into());
     };
     assert_eq!(candidate.identity.run_id, offline);
