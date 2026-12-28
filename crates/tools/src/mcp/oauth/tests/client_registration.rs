@@ -56,19 +56,28 @@ async fn registration_accepts_a_basic_secret_and_reads_its_expiry() {
             .into_response()
         }))
         .await;
-        let registered = register_client(
-            &OAuthHttp::default(),
-            &fixture.server().await,
-            "Patina",
-            &redirect_uri(),
-        )
-        .await
-        .unwrap();
+        let server = fixture.server().await;
+        let registered = register_client(&OAuthHttp::default(), &server, "Patina", &redirect_uri())
+            .await
+            .unwrap();
         assert_eq!(
             registered.client_secret.as_deref().map(String::as_str),
             Some(SECRET)
         );
         assert_eq!(registered.secret_expires_at, expected);
+        assert_eq!(
+            registered.token_endpoint_auth_method,
+            TokenEndpointAuthMethod::ClientSecretBasic
+        );
+        let bound = stored_identity(
+            "dynamic",
+            registered.client_id.as_str(),
+            registered.client_secret,
+            registered.token_endpoint_auth_method,
+            &server,
+        )
+        .unwrap();
+        assert_eq!(bound.client_id(), "dyn-2");
     }
 }
 
@@ -136,18 +145,4 @@ async fn registration_reports_refusals_and_missing_endpoints() {
     .await
     .err();
     assert_eq!(error, Some(OAuthError::NoClientIdentity));
-}
-
-#[test]
-fn a_dynamic_client_binds_like_a_preregistered_one() {
-    let server = test_server();
-    let bound = stored_identity(
-        "dynamic",
-        "dyn-1",
-        Some(Zeroizing::new(SECRET.to_owned())),
-        TokenEndpointAuthMethod::ClientSecretBasic,
-        &server,
-    )
-    .unwrap();
-    assert_eq!(bound.client_id(), "dyn-1");
 }

@@ -159,6 +159,17 @@ impl Pool {
             tenant_id: tenant,
             actor_id: actor,
         };
+        self.enqueue_batch(std::iter::repeat_n(scope, count), profile, policy, 1)
+            .await
+    }
+
+    async fn enqueue_batch<'a>(
+        &self,
+        scopes: impl ExactSizeIterator<Item = ActorScope<'a>>,
+        profile: &ProfileId,
+        policy: Option<&Value>,
+        weight: i16,
+    ) -> TestResult<Vec<RunId>> {
         crate::execution::WorkerRegistration {
             instance_id: Uuid::nil(),
             slots: 1,
@@ -172,28 +183,26 @@ impl Pool {
                 .bind(&profile.0)
                 .fetch_one(&self.db)
                 .await?;
-        let mut ids = Vec::new();
-        for _ in 0..count {
-            // Admit with the service adapter and restore the test adapter before
-            // committing. Other queue tests cannot see these candidates.
-            let mut tx = self.db.begin().await?;
+        let mut ids = Vec::with_capacity(scopes.len());
+        let mut tx = self.db.begin().await?;
+        query("UPDATE profile_revision SET adapter='patina' WHERE profile_id=$1")
+            .bind(&profile.0)
+            .execute(&mut *tx)
+            .await?;
+        for scope in scopes {
             crate::session::sessions::lock_application_for_admission(
                 &mut tx,
-                app,
+                scope.application_id,
                 crate::session::sessions::AdmissionLock::Exclusive,
             )
             .await?;
-            query("UPDATE profile_revision SET adapter='patina' WHERE profile_id=$1")
-                .bind(&profile.0)
-                .execute(&mut *tx)
-                .await?;
             let CreateSessionOutcome::Created(session) =
                 create_session_in_transaction(&mut tx, scope, profile, 1, policy, None).await?
             else {
                 return Err("could not create a fairness test session".into());
             };
             let request = crate::run::runs::RunAdmission {
-                application_id: app,
+                application_id: scope.application_id,
                 session_id: session.id,
                 idempotency_key: "run",
                 request_digest: &[8; 32],
@@ -204,7 +213,7 @@ impl Pool {
                 deadline_ms: Some(deadline_ms),
                 max_output_tokens: 128,
                 model: None,
-                weight: 1,
+                weight,
                 unsupported_limit: None,
                 options: crate::run::runs::RunOptions::default(),
             };
@@ -213,14 +222,14 @@ impl Pool {
             else {
                 return Err("fairness run admission refused".into());
             };
-            query("UPDATE profile_revision SET adapter=$2 WHERE profile_id=$1")
-                .bind(&profile.0)
-                .bind(&self.adapter)
-                .execute(&mut *tx)
-                .await?;
-            tx.commit().await?;
             ids.push(accepted.run.id);
         }
+        query("UPDATE profile_revision SET adapter=$2 WHERE profile_id=$1")
+            .bind(&profile.0)
+            .bind(&self.adapter)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
         Ok(ids)
     }
 
