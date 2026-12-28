@@ -6,6 +6,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 LIMIT = 1000
 MARKER = "// file-length-exemption:"
+EXCLUSIONS = [
+    ":(exclude)vendor/**",  # Vendored dependencies.
+    ":(exclude,glob)packages/*/src/generated/**",  # OpenAPI clients and contracts.
+    ":(exclude)*.gen.ts",  # Generated modules, including TanStack route trees.
+    ":(exclude)apps/admin/src/components/ui/**",  # shadcn components.
+    ":(exclude)apps/admin/src/hooks/use-mobile.ts",  # shadcn sidebar hook.
+    ":(exclude)apps/admin/src/paraglide/**",  # Paraglide messages and declarations.
+]
 
 
 def check_file(path):
@@ -36,7 +44,8 @@ def check_file(path):
 
 def main():
     paths = subprocess.check_output(
-        ["git", "ls-files", "-z", "--", "*.rs", ":(exclude)vendor/**"], cwd=ROOT
+        ["git", "ls-files", "-z", "--", "*.rs", "*.ts", "*.tsx", *EXCLUSIONS],
+        cwd=ROOT,
     )
     failed = False
     for raw in paths.split(b"\0"):
@@ -49,7 +58,7 @@ def main():
             failed = True
     if failed:
         return 1
-    print("Rust file lengths OK")
+    print("Rust and TypeScript file lengths OK")
     return 0
 
 

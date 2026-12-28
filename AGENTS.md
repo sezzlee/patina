@@ -68,12 +68,12 @@ New modules use `foo.rs` with children in `foo/` instead of `foo/mod.rs`. Unit t
 
 Keep moves separate from behaviour or signature changes. Breaking up a long function takes its own PR.
 
-`just check` rejects tracked Rust files outside `vendor/` over 1000 lines unless the first line reads `// file-length-exemption: <reason>`. It rejects the exemption at 1000 lines or fewer. The limit signals when to review the file's structure. It sets no target size.
+`just check` and the `web` workflow reject tracked Rust and TypeScript files (`.rs`, `.ts`, `.tsx`) over 1000 lines unless the first line reads `// file-length-exemption: <reason>`. They skip `vendor/` and the generated paths listed in `scripts/check-file-length.py`. The check also rejects the exemption at 1000 lines or fewer. The limit signals when to review the file's structure. It sets no target size.
 
 ## Commands
 
 ```sh
-just check                  # Rust file lengths, checker tests, cargo fmt --check and clippy -D warnings
+just check                  # Rust and TypeScript file lengths, checker tests, cargo fmt --check and clippy -D warnings
 just test                   # cargo nextest run --workspace
 just test -p patina-runtime          # one crate
 just test -E 'test(fair_queue)'         # by test name

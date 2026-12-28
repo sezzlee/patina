@@ -8,10 +8,10 @@ import {
 import { profileModelNameSchema } from '@/lib/form-contracts';
 import { useQueries, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { CircleAlertIcon, ImageIcon } from 'lucide-react';
+import { CircleAlertIcon } from 'lucide-react';
 import { useCallback, useMemo, type ReactNode } from 'react';
 import type { ProfileFormApi } from '@/components/profile-revision-dialog';
-import { EMPTY, MAX_ALLOWED_MODELS, parseObject } from './profile-form-values';
+import { EMPTY, parseObject } from './profile-form-values';
 import { PageSection } from '@/components/page-section';
 import { credentialKindOf } from '@/lib/adapters';
 import { normalizeAsciiDashes } from '@/lib/identifiers';
@@ -28,14 +28,12 @@ import {
   type ComboboxOption,
 } from '@/components/combobox';
 import { toMessages, type Choice } from '@/components/form/fields';
-import { MultiSelectCombobox } from '@/components/multi-select-combobox';
 import { ManualModelBadge } from '@/components/profile/manual-model-badge';
 import {
   effortLabel,
   findMinMaxOutput,
   findUnsupportedEfforts,
   formatCompactTokenCount,
-  formatModelPricePair,
   selectedProfileModels,
 } from '@/components/profile/model-catalog';
 import { ModelEffortSection } from '@/components/profile/model-effort-section';
@@ -55,6 +53,9 @@ import { Separator } from '@/components/ui/separator';
 import { Spinner } from '@/components/ui/spinner';
 import { formatNumber, formatTimestamp } from '@/lib/format';
 import { credentialModelsQuery } from '@/queries';
+import { AllowedModelsField } from './allowed-models-field';
+import { renderCatalogMetadata, thinkingLabel } from './model-metadata';
+import { buildCatalogComboboxOptions } from './model-options';
 
 export type CredentialOption =
   | {
@@ -77,163 +78,6 @@ export type CredentialOption =
     };
 
 const EMPTY_PROVIDER_MODELS: readonly ProviderModel[] = [];
-
-function modelFamilyGroup(modelId: string): string {
-  const lower = modelId.toLowerCase();
-  if (lower.startsWith('gpt-5')) return 'GPT-5';
-  if (lower.startsWith('gpt-4')) return 'GPT-4';
-  if (lower.startsWith('gpt-')) return 'GPT';
-  if (/^o[134](-|$)/.test(lower)) return m.profiles_openai_series();
-  if (lower.includes('codex')) return 'Codex';
-  if (lower.startsWith('claude-')) {
-    if (lower.includes('opus')) return 'Claude Opus';
-    if (lower.includes('sonnet')) return 'Claude Sonnet';
-    if (lower.includes('haiku')) return 'Claude Haiku';
-    return 'Claude';
-  }
-  if (lower.startsWith('gemini-2.5')) return 'Gemini 2.5';
-  if (lower.startsWith('gemini-2.0') || lower.startsWith('gemini-2-')) {
-    return 'Gemini 2';
-  }
-  if (lower.startsWith('gemini-')) return 'Gemini';
-  return m.profiles_other();
-}
-
-function renderCatalogMetadata(model: AdminModel, exact = false): ReactNode {
-  const count = exact ? formatNumber : formatCompactTokenCount;
-  const parts: ReactNode[] = [];
-  if (model.inputTokenLimit !== undefined) {
-    parts.push(
-      <span key="input">
-        {m.profiles_input_limit({
-          count: count(model.inputTokenLimit),
-        })}
-      </span>,
-    );
-  }
-  if (
-    model.contextSource !== 'estimate' &&
-    model.contextWindow !== undefined &&
-    model.contextWindow > 0
-  ) {
-    parts.push(
-      <span key="context" className="tabular-nums">
-        {m.profiles_context({
-          count: count(model.contextWindow),
-        })}
-      </span>,
-    );
-  }
-  if (model.maxOutputTokens !== undefined && model.maxOutputTokens > 0) {
-    parts.push(
-      <span key="output" className="tabular-nums">
-        {m.profiles_output({
-          count: count(model.maxOutputTokens),
-        })}
-      </span>,
-    );
-  }
-  if (model.imageInput === true) {
-    parts.push(
-      <span
-        key="image"
-        title={m.profiles_image_input()}
-        className="inline-flex items-center"
-      >
-        <ImageIcon aria-hidden="true" className="size-3 shrink-0" />
-        <span className="sr-only">{m.profiles_image_input()}</span>
-      </span>,
-    );
-  }
-  if (model.pricing !== undefined) {
-    const sourceHint =
-      model.pricing.source === 'operator'
-        ? m.profiles_operator_price()
-        : m.profiles_catalog_price();
-    parts.push(
-      <span key="pricing" title={sourceHint} className="tabular-nums">
-        {formatModelPricePair(model.pricing)} / 1M
-      </span>,
-    );
-  }
-
-  if (parts.length === 0) {
-    return exact ? null : (thinkingLabel(model) ?? m.profiles_no_info());
-  }
-  return parts;
-}
-
-function buildCatalogComboboxOptions({
-  catalogModels,
-  pendingModels,
-  catalogLoading,
-}: {
-  catalogModels: readonly AdminModel[];
-  pendingModels: readonly ProviderModel[];
-  catalogLoading: boolean;
-}): ComboboxOption[] {
-  const seen = new Set<string>();
-  const options: ComboboxOption[] = [];
-
-  for (const model of catalogModels) {
-    seen.add(model.id);
-    const family = providerFamilyForModel(model.id);
-    const keywords: string[] = [];
-    if (model.displayName !== undefined && model.displayName !== model.id) {
-      keywords.push(model.displayName);
-    }
-    if (model.imageInput === true) {
-      keywords.push('image', m.profiles_image(), 'vision');
-    }
-    if (model.reasoningEfforts !== undefined) {
-      keywords.push(...model.reasoningEfforts);
-    }
-
-    const chipMeta =
-      model.contextSource !== 'estimate' &&
-      model.contextWindow !== undefined &&
-      model.contextWindow > 0
-        ? formatCompactTokenCount(model.contextWindow)
-        : undefined;
-
-    options.push({
-      value: model.id,
-      label: model.id,
-      mono: true,
-      group: modelFamilyGroup(model.id),
-      description: renderCatalogMetadata(model),
-      chipMeta,
-      keywords,
-      leading:
-        family === undefined ? undefined : (
-          <ProviderLogo provider={family} className="size-3.5" />
-        ),
-    });
-  }
-
-  if (catalogModels.length === 0) {
-    for (const model of pendingModels) {
-      if (seen.has(model.id)) continue;
-      seen.add(model.id);
-      const family = providerFamilyForModel(model.id);
-      options.push({
-        value: model.id,
-        label: model.id,
-        mono: true,
-        group: modelFamilyGroup(model.id),
-        description: catalogLoading
-          ? m.profiles_catalog_loading()
-          : m.profiles_no_info(),
-        leading:
-          family === undefined ? undefined : (
-            <ProviderLogo provider={family} className="size-3.5" />
-          ),
-      });
-    }
-  }
-
-  return options;
-}
 
 function CompactSection({
   title,
@@ -303,27 +147,6 @@ function modelWarning(code: ModelWarning, model: AdminModel) {
       return m.profiles_not_listed();
     case 'price_missing':
       return m.profiles_missing_price();
-  }
-}
-
-function thinkingLabel(model: AdminModel) {
-  switch (model.thinkingMode) {
-    case 'disabled':
-      return m.profiles_thinking_disabled();
-    case 'budget':
-      return m.profiles_thinking_budget();
-    case 'adaptive':
-      return m.profiles_thinking_adaptive();
-    case 'always_on_adaptive':
-      return m.profiles_thinking_always();
-    case 'level':
-      return m.profiles_thinking_level();
-    case 'variant':
-      return m.profiles_thinking_variant();
-    default:
-      return model.thinkingSupported
-        ? m.profiles_thinking_supported()
-        : undefined;
   }
 }
 
@@ -935,137 +758,5 @@ export function OutputLimitField({ form, catalog }: ModelProps) {
         );
       }}
     </form.Subscribe>
-  );
-}
-
-function AllowedModelsField({
-  defaultModel,
-  catalogModels,
-  pendingModels,
-  catalogLoading,
-  isVerifiedApiKey,
-  isManualModel,
-  value,
-  onChange,
-  errors,
-}: {
-  defaultModel: string;
-  catalogModels: readonly AdminModel[];
-  pendingModels: readonly ProviderModel[];
-  catalogLoading: boolean;
-  isVerifiedApiKey: boolean;
-  isManualModel: (modelId: string) => boolean;
-  value: readonly string[];
-  onChange: (value: string[]) => void;
-  errors: readonly unknown[];
-}) {
-  const options = useMemo(() => {
-    const filteredCatalog = catalogModels.filter(
-      ({ id }) => id !== defaultModel,
-    );
-    const filteredPending = pendingModels.filter(
-      ({ id }) => id !== defaultModel,
-    );
-    return buildCatalogComboboxOptions({
-      catalogModels: filteredCatalog,
-      pendingModels: filteredPending,
-      catalogLoading,
-    });
-  }, [catalogModels, pendingModels, catalogLoading, defaultModel]);
-
-  const filteredValue = value.filter((id) => id !== defaultModel);
-  const undiscoveredSelected = isVerifiedApiKey
-    ? filteredValue.filter((id) => isManualModel(id))
-    : [];
-
-  const resolveCustom = useCallback(
-    (query: string): ComboboxCustomAction | undefined => {
-      if (!profileModelNameSchema.safeParse(query).success) {
-        return undefined;
-      }
-      const label = m.profiles_manual({ model: query });
-      if (query === defaultModel) {
-        return {
-          kind: 'disabled',
-          label,
-          reason: m.profiles_already_default(),
-        };
-      }
-      if (isVerifiedApiKey) {
-        return {
-          kind: 'disabled',
-          label,
-          reason: m.profiles_undiscovered(),
-        };
-      }
-      return { kind: 'allow', label };
-    },
-    [defaultModel, isVerifiedApiKey],
-  );
-
-  const renderChipExtra = useCallback(
-    (item: string) =>
-      isManualModel(item) ? <ManualModelBadge compact /> : null,
-    [isManualModel],
-  );
-
-  const combinedErrors = [
-    ...(undiscoveredSelected.length > 0
-      ? [
-          {
-            message: `${undiscoveredSelected.join(', ')}: ${m.profiles_undiscovered()}.`,
-          },
-        ]
-      : []),
-    ...toMessages([...errors]),
-  ];
-
-  const hidePicker =
-    isVerifiedApiKey && options.length === 0 && filteredValue.length === 0;
-
-  return (
-    <Field data-invalid={combinedErrors.length > 0 || undefined}>
-      <FieldLabel className="sr-only" htmlFor="profile-allowed-models">
-        {m.profiles_allowed()}
-      </FieldLabel>
-      {hidePicker ? (
-        <p className="rounded-lg border border-dashed bg-muted/20 px-3 py-2.5 text-xs text-muted-foreground">
-          {m.profiles_no_additional()}
-        </p>
-      ) : (
-        <MultiSelectCombobox
-          id="profile-allowed-models"
-          values={filteredValue}
-          onValuesChange={onChange}
-          options={options}
-          placeholder={m.profiles_search_more()}
-          searchPlaceholder={m.common_search_models()}
-          emptyText={m.costs_no_model()}
-          maxSelected={MAX_ALLOWED_MODELS}
-          resolveCustom={resolveCustom}
-          isCustomChip={isManualModel}
-          renderChipExtra={renderChipExtra}
-          mono
-        />
-      )}
-      <FieldDescription>
-        {options.length === 0
-          ? isVerifiedApiKey
-            ? m.profiles_none_left()
-            : m.profiles_empty_manual({ max: String(MAX_ALLOWED_MODELS) })
-          : isVerifiedApiKey
-            ? m.profiles_more_count({
-                count: String(options.length),
-                max: String(MAX_ALLOWED_MODELS),
-              })
-            : m.profiles_more_manual({
-                count: String(options.length),
-                max: String(MAX_ALLOWED_MODELS),
-              })}
-      </FieldDescription>
-      {combinedErrors.length === 0 ? null : (
-        <FieldError errors={combinedErrors} />
-      )}
-    </Field>
   );
 }
