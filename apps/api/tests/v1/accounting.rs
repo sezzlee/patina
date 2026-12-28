@@ -1,15 +1,20 @@
 use patina_contracts::admin::ModelCallUsage;
 use patina_store::{
-    costs::{
-        ModelCall, ModelCallId, WebSearchUsage, finish_model_call, finish_model_call_with_estimate,
-        reserve_recovery_cost, start_model_call,
-    },
+    costs::{Completion, WebSearchUsage},
     execution::{
         ClaimedRun, Finished, LeaseState, RunFence, WorkerRegistration, append_run_event,
-        claim_run, finish_run,
+        finish_run,
+    },
+    ledger::{
+        Outcome,
+        provider::{Observation, Receipt, Settlement, settle_for_worker},
     },
     sessions::ActorScope,
     settlements::publish_pending,
+    test_support::{
+        claim_run,
+        provider::{measure, request, send},
+    },
     workflows::{SubmitWorkflowOutcome, advance_due_workflows, submit_workflow},
 };
 
@@ -41,14 +46,16 @@ pub(super) async fn claim(fixture: &Fixture) -> TestResult<ClaimedRun> {
     .ok_or_else(|| "expected claimed run".into())
 }
 
-async fn metered_run(fixture: &Fixture) -> TestResult<(RunFence, ModelCallId)> {
+async fn metered_run(fixture: &Fixture) -> TestResult<(RunFence, Receipt)> {
+    query("UPDATE profile_revision SET settings=settings||'{\"model\":\"gpt-4.1\"}' WHERE profile_id=$1")
+        .bind(&fixture.profile).execute(&fixture.pool).await?;
     let session = fixture.new_session().await?;
     let accepted = fixture
         .submit(session.id("id"), "metered", "", prompt("hello"))
         .await?;
     assert_eq!(accepted.status, StatusCode::ACCEPTED, "{}", accepted.json);
     let run = claim(fixture).await?;
-    Ok((run.fence, metered_call(fixture, run.fence).await?))
+    Ok((run.fence, metered_call(fixture, run.fence, 1).await?))
 }
 
 async fn claim_workflow_run(fixture: &Fixture) -> TestResult<ClaimedRun> {
@@ -141,12 +148,19 @@ async fn public_routes_hide_workflow_owned_runs() -> TestResult {
     Ok(())
 }
 
-async fn metered_call(fixture: &Fixture, run: RunFence) -> TestResult<ModelCallId> {
-    let ModelCall::Started(call) = start_model_call(&fixture.pool, run, "gpt-4.1", false).await?
-    else {
-        return Err("expected authorized call".into());
-    };
-    Ok(call)
+async fn metered_call(fixture: &Fixture, run: RunFence, step: i64) -> TestResult<Receipt> {
+    let mut input = request(run, step);
+    input.model = "gpt-4.1";
+    input.recovery_input = Some(5);
+    send(&fixture.pool, run, input).await
+}
+
+async fn record_usage(fixture: &Fixture, call: Receipt) -> TestResult {
+    assert_eq!(
+        measure(&fixture.pool, call, &measured_usage()).await?,
+        Outcome::Applied(Settlement { estimated: false })
+    );
+    Ok(())
 }
 
 fn measured_usage() -> ModelCallUsage {
@@ -161,17 +175,23 @@ fn measured_usage() -> ModelCallUsage {
 async fn late_cost_correction_does_not_duplicate_the_terminal_record() -> TestResult {
     let fixture = Fixture::new().await?;
     let (run, measured) = metered_run(&fixture).await?;
-    finish_model_call(&fixture.pool, measured, &measured_usage()).await?;
-    let call = metered_call(&fixture, run).await?;
-    reserve_recovery_cost(&fixture.pool, call, 5).await?;
-    finish_model_call_with_estimate(
-        &fixture.pool,
-        call,
-        &ModelCallUsage::default(),
-        WebSearchUsage::default(),
-        Some(12),
-    )
-    .await?;
+    record_usage(&fixture, measured).await?;
+    let call = metered_call(&fixture, run, 2).await?;
+    assert_eq!(
+        settle_for_worker(
+            &fixture.pool,
+            call,
+            Observation::Usage {
+                usage: &ModelCallUsage::default(),
+                search: WebSearchUsage::default(),
+                estimated_output: Some(12),
+                completion: Completion::default(),
+                response: None,
+            }
+        )
+        .await?,
+        Outcome::Applied(Settlement { estimated: true })
+    );
     finish_run(&fixture.pool, run, Finished::Cancelled).await?;
     publish_pending(&fixture.pool, Some(ApplicationId(fixture.app)), 100).await?;
     let snapshot = get(&fixture, "/v1/settlements/snapshot").await?;
@@ -184,8 +204,11 @@ async fn late_cost_correction_does_not_duplicate_the_terminal_record() -> TestRe
             .as_str()
             .ok_or("missing cursor")?,
     );
-    finish_model_call(&fixture.pool, call, &measured_usage()).await?;
-    finish_model_call(&fixture.pool, call, &measured_usage()).await?;
+    record_usage(&fixture, call).await?;
+    assert_eq!(
+        measure(&fixture.pool, call, &measured_usage()).await?,
+        Outcome::Replayed(Settlement { estimated: false })
+    );
     publish_pending(&fixture.pool, Some(ApplicationId(fixture.app)), 100).await?;
     let feed = get(&fixture, &feed_path).await?;
     assert_eq!(feed.status, StatusCode::OK, "{}", feed.json);
@@ -194,7 +217,7 @@ async fn late_cost_correction_does_not_duplicate_the_terminal_record() -> TestRe
         .ok_or("missing feed records")?;
     assert!(records.is_empty());
     let (next, second_call) = metered_run(&fixture).await?;
-    finish_model_call(&fixture.pool, second_call, &measured_usage()).await?;
+    record_usage(&fixture, second_call).await?;
     finish_run(&fixture.pool, next, Finished::Cancelled).await?;
     publish_pending(&fixture.pool, Some(ApplicationId(fixture.app)), 100).await?;
     let fresh = get(&fixture, &feed_path).await?;
@@ -209,33 +232,36 @@ async fn late_cost_correction_does_not_duplicate_the_terminal_record() -> TestRe
 async fn late_token_usage_preserves_a_recorded_search_charge() -> TestResult {
     let fixture = Fixture::new().await?;
     let (run, first_call) = metered_run(&fixture).await?;
-    finish_model_call(&fixture.pool, first_call, &measured_usage()).await?;
+    record_usage(&fixture, first_call).await?;
 
-    let model = format!("late-token-usage-{}", run.run_id.0);
+    let model = "gpt-4.1";
     query(
         "INSERT INTO operator_model_price
              (provider, model, effective_from, uncached_input, cache_read, cache_write, output)
          VALUES ('openai', $1, clock_timestamp(), 100, 100, 100, 100)",
     )
-    .bind(&model)
+    .bind(model)
     .execute(&fixture.pool)
     .await?;
-    let ModelCall::Started(call) = start_model_call(&fixture.pool, run, &model, false).await?
-    else {
-        return Err("expected an authorized search call".into());
-    };
-    reserve_recovery_cost(&fixture.pool, call, 5).await?;
-    finish_model_call_with_estimate(
-        &fixture.pool,
-        call,
-        &ModelCallUsage::default(),
-        WebSearchUsage {
-            requests: Some(1),
-            grounded_prompts: None,
-        },
-        Some(6),
-    )
-    .await?;
+    let call = metered_call(&fixture, run, 2).await?;
+    assert_eq!(
+        settle_for_worker(
+            &fixture.pool,
+            call,
+            Observation::Usage {
+                usage: &ModelCallUsage::default(),
+                search: WebSearchUsage {
+                    requests: Some(1),
+                    grounded_prompts: None,
+                },
+                estimated_output: Some(6),
+                completion: Completion::default(),
+                response: None,
+            }
+        )
+        .await?,
+        Outcome::Applied(Settlement { estimated: true })
+    );
     finish_run(&fixture.pool, run, Finished::Cancelled).await?;
     publish_pending(&fixture.pool, Some(run.application_id), 100).await?;
     let snapshot = get(&fixture, "/v1/settlements/snapshot").await?;
@@ -246,18 +272,19 @@ async fn late_token_usage_preserves_a_recorded_search_charge() -> TestResult {
             .ok_or("missing feed cursor")?
     );
 
-    finish_model_call(&fixture.pool, call, &measured_usage()).await?;
+    record_usage(&fixture, call).await?;
     publish_pending(&fixture.pool, Some(run.application_id), 100).await?;
     let feed = get(&fixture, &feed_path).await?;
     assert_eq!(feed.status, StatusCode::OK, "{}", feed.json);
     assert_eq!(feed.json["records"], json!([]));
     let recorded: (Option<i64>, Option<i64>, bool) = sqlx::query_as(
         "SELECT output_tokens, web_search_requests::bigint, web_search_cost_usd > 0
-         FROM operator_model_call WHERE (application_id, run_id, model) = ($1, $2, $3)",
+         FROM operator_model_call WHERE (application_id, run_id, model) = ($1, $2, $3) AND execution_charge_id = $4",
     )
     .bind(fixture.app)
     .bind(run.run_id.0)
-    .bind(&model)
+    .bind(model)
+    .bind(call.id())
     .fetch_one(&fixture.pool)
     .await?;
     assert_eq!(recorded, (Some(4), Some(1), true));
@@ -268,7 +295,7 @@ async fn late_token_usage_preserves_a_recorded_search_charge() -> TestResult {
 async fn per_call_accounting_keeps_the_run_usage_and_event() -> TestResult {
     let fixture = Fixture::new().await?;
     let (run, call) = metered_run(&fixture).await?;
-    finish_model_call(&fixture.pool, call, &measured_usage()).await?;
+    record_usage(&fixture, call).await?;
     let usage = json!({
         "inputTokens": 5, "outputTokens": 4,
         "observation": {

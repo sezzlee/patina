@@ -426,7 +426,7 @@ async fn compatible_claim_converts_preparation_and_delivers_absolute_deadline() 
     };
     worker.heartbeat(&f.pool, 60000).await?;
     let dispatch = || {
-        execution::dispatch_run(
+        patina_store::test_support::dispatch_run(
             &f.pool,
             &worker,
             Some(f.id),

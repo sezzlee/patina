@@ -1,8 +1,9 @@
 use super::{Fixture, TestResult, run_messages};
 use patina_contracts::admin::{CacheWarningStatus, ModelCallUsage, RunCostReport};
 use patina_store::{
-    costs::{ModelCall, finish_model_call, run_cost_report, start_model_call},
+    costs::run_cost_report,
     execution::{Finished, finish_run},
+    test_support::{finish_model_call, seed_model_call},
 };
 use serde_json::json;
 
@@ -10,11 +11,7 @@ async fn cache_run(usage: &[(Option<i64>, Option<i64>, Option<i64>)]) -> TestRes
     let fixture = Fixture::new(4, None).await?;
     let run = run_messages::claimed(&fixture).await?;
     for &(input_tokens, cache_read_tokens, cache_write_tokens) in usage {
-        let ModelCall::Started(call) =
-            start_model_call(&fixture.pool, run, "fixture", false).await?
-        else {
-            return Err("expected a call".into());
-        };
+        let call = seed_model_call(&fixture.pool, run, "fixture", false).await?;
         finish_model_call(
             &fixture.pool,
             call,

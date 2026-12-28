@@ -3,7 +3,7 @@ use patina_contracts::v1::{FailureCode, SessionFilePath};
 use patina_object_store::{ObjectStore, ObjectStoreError};
 use patina_store::{
     box_capacity::Dispatch,
-    execution::{ClaimedRun, RunFence, claim_with_ready_box, dispatch_run},
+    execution::{ClaimedRun, RunFence, claim_with_ready_box},
     retention::delete_pending_session_batch,
     runs::{AcceptRunOutcome, request_run_cancel},
     session_files::{
@@ -14,6 +14,7 @@ use patina_store::{
         CreateSessionOutcome, RequestSessionDeletionOutcome, create_session,
         request_session_deletion,
     },
+    test_support::dispatch_run,
 };
 use uuid::Uuid;
 

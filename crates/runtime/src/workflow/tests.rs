@@ -39,7 +39,13 @@ fn evaluate<'a>(
 ) -> WorkflowEvaluation<'a> {
     // Exercise each fixture with the tightest admitted ceiling, including partial replays.
     let bound = invocation_bound(definition, &limits(MAX_WORKFLOW_INVOCATIONS, 5)).unwrap();
-    let result = evaluate_workflow(definition, input, outcomes, bound.max(1));
+    let result = evaluate_with_rounds(
+        definition,
+        input,
+        outcomes,
+        bound.max(1),
+        &mut BTreeMap::new(),
+    );
     if let WorkflowEvaluation::Failed(failure) = &result {
         assert_ne!(failure.code, Code::InvocationLimit, "{failure:?}");
     }
@@ -174,12 +180,12 @@ fn keyed_items_progress_independently_and_reordering_changes_only_result_order()
     );
     assert_eq!(complete(evaluate(&plan, &json!([]), &all)), json!([]));
     failure(
-        evaluate_workflow(&plan, &input, &Outcomes::new(), 1),
+        evaluate_with_rounds(&plan, &input, &Outcomes::new(), 1, &mut BTreeMap::new()),
         Code::InvocationLimit,
         "audit[2]/doc/review",
     );
     failure(
-        evaluate_workflow(&plan, &input, &all, 3),
+        evaluate_with_rounds(&plan, &input, &all, 3, &mut BTreeMap::new()),
         Code::InvocationLimit,
         "audit[2]/doc/verify",
     );
@@ -790,14 +796,20 @@ fn invocation_bound_adds_only_the_largest_handler_to_the_failed_invocation() {
     let outcomes = Outcomes::from([("load".into(), WorkflowInvocationOutcome::Failed)]);
     assert_eq!(invocation_bound(&plan, &limits(3, 5)), Ok(3));
     assert_eq!(
-        asked(evaluate_workflow(&plan, &Value::Null, &outcomes, 3)),
+        asked(evaluate_with_rounds(
+            &plan,
+            &Value::Null,
+            &outcomes,
+            3,
+            &mut BTreeMap::new()
+        )),
         json!([
             ["load/catch/both/left", "L"],
             ["load/catch/both/right", "R"]
         ])
     );
     failure(
-        evaluate_workflow(&plan, &Value::Null, &outcomes, 2),
+        evaluate_with_rounds(&plan, &Value::Null, &outcomes, 2, &mut BTreeMap::new()),
         Code::InvocationLimit,
         "load/catch/both/right",
     );
@@ -898,7 +910,7 @@ fn invocation_bound_equals_consumption_for_fixed_sequences_and_parallel_branches
 fn replay_to_completion(plan: &WorkflowDefinition, input: &Value, limit: usize) -> usize {
     let mut outcomes = Outcomes::new();
     loop {
-        match evaluate_workflow(plan, input, &outcomes, limit) {
+        match evaluate_with_rounds(plan, input, &outcomes, limit, &mut BTreeMap::new()) {
             WorkflowEvaluation::Complete(_) => break,
             WorkflowEvaluation::Failed(error) => panic!("{error:?}"),
             WorkflowEvaluation::NeedsInvocations(requests) => {
@@ -918,7 +930,13 @@ fn replay_to_completion(plan: &WorkflowDefinition, input: &Value, limit: usize) 
     }
     if outcomes.len() > 1 {
         assert!(matches!(
-            evaluate_workflow(plan, input, &outcomes, outcomes.len() - 1),
+            evaluate_with_rounds(
+                plan,
+                input,
+                &outcomes,
+                outcomes.len() - 1,
+                &mut BTreeMap::new()
+            ),
             WorkflowEvaluation::Failed(WorkflowFailure {
                 code: Code::InvocationLimit,
                 ..

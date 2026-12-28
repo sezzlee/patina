@@ -150,13 +150,10 @@ pub async fn create_subscription_fee_revision(
     })
 }
 
-pub enum ModelCall {
-    Started(ModelCallId),
+pub(crate) enum ModelCall {
     CancelRequested,
     FenceLost,
     DeadlineExceeded,
-    LimitExceeded,
-    ProfileRevoked,
 }
 
 #[derive(Clone, Copy)]
@@ -318,77 +315,6 @@ const START_MODEL_CALL_SQL: &str = concat!(
          FROM active a",
     );
 
-/// Seed a call for accounting tests with arbitrary price and credential fixtures.
-/// No provider send takes place. Actual sends use `ledger::provider::authorize`.
-#[cfg(feature = "test-support")]
-pub async fn start_model_call(
-    pool: &PgPool,
-    run: RunFence,
-    model: &str,
-    subscription: bool,
-) -> Result<ModelCall, StoreError> {
-    let mut tx = pool.begin().await?;
-    if !crate::execution::workflow_dispatch_allowed(&mut tx, run).await? {
-        return Ok(ModelCall::CancelRequested);
-    }
-    crate::execution::lock_run_fence(&mut tx, run).await?;
-    match crate::execution::profile_granted(&mut tx, run).await? {
-        None => return Ok(ModelCall::FenceLost),
-        Some(false) => return Ok(ModelCall::ProfileRevoked),
-        Some(true) => {}
-    }
-    let call_id = Uuid::now_v7();
-    let charge_id = Uuid::now_v7();
-    let Some(node) = query_scalar(
-        "INSERT INTO execution_charge(application_id,root_id,id,node_id,kind,operation_key,request_digest,
-             decision_id,provider_attempt_number,run_id,attempt_id,fence,operator_call_id,purpose,state,created_at,settled_at)
-         SELECT r.application_id,r.execution_root_id,$4,r.execution_node_id,'model',$4::uuid::text,sha256(uuid_send($4)),
-             uuidv7(),1,r.id,a.id,r.fence,$5,'main','measured',statement_timestamp(),statement_timestamp()
-         FROM run r JOIN attempt a ON (a.run_id,a.fence)=(r.id,r.fence)
-         WHERE (r.application_id,r.id,r.fence)=($1,$2,$3) AND r.status='running'
-         RETURNING node_id")
-        .bind(run.application_id.0).bind(run.run_id.0).bind(run.fence).bind(charge_id).bind(call_id)
-        .fetch_optional(&mut *tx).await? else { return Ok(ModelCall::FenceLost); };
-    let outcome = insert_call(
-        &mut tx,
-        run,
-        model,
-        subscription,
-        true,
-        None,
-        Purpose::Main.into(),
-        (call_id, node, charge_id),
-    )
-    .await?;
-    if let Some((false, false, Some(_), _)) = outcome {
-        if count_exceeds_limit(&mut tx, run, false).await? {
-            return Ok(ModelCall::LimitExceeded);
-        }
-        if let Some(refusal) = crate::teams::charge_turn(&mut tx, run).await? {
-            return Ok(refusal);
-        }
-        if let Some(refusal) = check_delivery(&mut tx, run).await? {
-            return Ok(refusal);
-        }
-    }
-    tx.commit().await?;
-    match outcome {
-        Some((false, false, Some(id), previous_prefix_bytes)) => {
-            Ok(ModelCall::Started(ModelCallId {
-                previous_prefix_bytes,
-                application_id: run.application_id,
-                id,
-            }))
-        }
-        Some((true, _, _, _)) => Ok(ModelCall::CancelRequested),
-        Some((false, true, _, _)) => Ok(ModelCall::DeadlineExceeded),
-        None => Ok(ModelCall::FenceLost),
-        Some((false, false, None, _)) => Err(StoreError::Query(sqlx::Error::Protocol(
-            "model call id missing after insert".into(),
-        ))),
-    }
-}
-
 const FINISH_MODEL_CALL_SQL: &str = "WITH target AS (
        SELECT c.id, c.provider, c.model, c.credential_kind, c.price_revision_id,
               c.catalog_prices,
@@ -482,36 +408,12 @@ const FINISH_MODEL_CALL_SQL: &str = "WITH target AS (
            AND $3::bigint IS NOT NULL AND $6::bigint IS NOT NULL
        ))";
 
-/// Cancellation while awaiting stream headers leaves usage unknown.
-pub async fn interrupt_model_call(pool: &PgPool, call: ModelCallId) -> Result<(), StoreError> {
-    finish_observed_call(
-        pool,
-        call,
-        &ModelCallUsage::default(),
-        WebSearchUsage::default(),
-        None,
-        Completion {
-            stop: Some("interrupted"),
-            ..Completion::default()
-        },
-    )
-    .await
-}
-
-pub async fn finish_model_call(
-    pool: &PgPool,
-    call: ModelCallId,
-    usage: &ModelCallUsage,
-) -> Result<(), StoreError> {
-    finish_model_call_with_web_search(pool, call, usage, WebSearchUsage::default()).await
-}
-
 /// Records a prompt-cost estimate before a request can leave the worker. Exact provider
 /// usage replaces it when available. USD limits use the estimate after settlement when usage is missing.
 ///
 /// # Errors
 /// Returns an error if PostgreSQL fails.
-pub async fn reserve_recovery_cost(
+pub(crate) async fn reserve_recovery_cost(
     pool: impl sqlx::PgExecutor<'_>,
     call: ModelCallId,
     input_tokens: i64,
@@ -535,33 +437,6 @@ pub async fn reserve_recovery_cost(
     .execute(pool)
     .await?;
     Ok(())
-}
-
-pub async fn finish_model_call_with_web_search(
-    pool: &PgPool,
-    call: ModelCallId,
-    usage: &ModelCallUsage,
-    web_search: WebSearchUsage,
-) -> Result<(), StoreError> {
-    finish_model_call_with_estimate(pool, call, usage, web_search, None).await
-}
-
-pub async fn finish_model_call_with_estimate(
-    pool: &PgPool,
-    call: ModelCallId,
-    usage: &ModelCallUsage,
-    web_search: WebSearchUsage,
-    estimated_output_tokens: Option<i64>,
-) -> Result<(), StoreError> {
-    finish_observed_call(
-        pool,
-        call,
-        usage,
-        web_search,
-        estimated_output_tokens,
-        Completion::default(),
-    )
-    .await
 }
 
 #[derive(Default)]
@@ -603,7 +478,7 @@ pub async fn record_prefix(
     Ok(())
 }
 
-pub async fn finish_observed_call(
+pub(crate) async fn finish_observed_call(
     pool: impl sqlx::PgExecutor<'_>,
     call: ModelCallId,
     usage: &ModelCallUsage,

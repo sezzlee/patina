@@ -12,8 +12,11 @@ use patina_contracts::{
     admin::ProviderFailureDetail,
     v1::{FailureCode, RunFailure, RunResult},
 };
-use patina_store::execution::{
-    FinishState, Finished, RunFence, WorkerRegistration, append_run_event, claim_run, finish_run,
+use patina_store::{
+    execution::{
+        FinishState, Finished, RunFence, WorkerRegistration, append_run_event, finish_run,
+    },
+    test_support::claim_run,
 };
 use serde_json::{Value, json};
 use sqlx::{query, query_scalar};

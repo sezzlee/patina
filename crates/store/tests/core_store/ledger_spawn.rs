@@ -2,8 +2,9 @@ use crate::common::{Fixture, TestResult};
 use patina_contracts::{SessionId, WorkflowId};
 use patina_runtime::authority::{Authority, Choice, Permissions, Restrictions, Right, Subject};
 use patina_store::{
-    execution::{RunFence, WorkerRegistration, claim_run},
+    execution::{RunFence, WorkerRegistration},
     ledger::{self, Dimension, Outcome, Spawn, SpawnLimits, SpawnParent, Work, spawn_batch},
+    test_support::claim_run,
 };
 use serde_json::{Value, json};
 use sqlx::{query, query_scalar, types::Json};

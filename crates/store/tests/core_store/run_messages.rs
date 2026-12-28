@@ -1,13 +1,12 @@
 use super::*;
 use patina_contracts::{RunId, v1::SendRunMessageRequest};
 use patina_store::{
-    execution::{
-        RunFence, WorkerRegistration, claim_run, recover_expired_runs, release_for_recovery,
-    },
+    execution::{RunFence, WorkerRegistration, recover_expired_runs, release_for_recovery},
     run_messages::{
         CloseOutcome, EnqueueOutcome, RequestCommit, close, commit_request, enqueue, pending,
     },
     run_steps::{AppendStep, MAX_STEP_BYTES, StepKind},
+    test_support::claim_run,
 };
 
 pub(super) async fn claimed(fixture: &Fixture) -> TestResult<RunFence> {

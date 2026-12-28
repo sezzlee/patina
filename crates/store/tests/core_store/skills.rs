@@ -1,6 +1,6 @@
 use patina_contracts::{ApplicationId, RunId};
 use patina_store::{
-    execution::{LeaseState, WorkerRegistration, claim_run, release_for_recovery},
+    execution::{LeaseState, WorkerRegistration, release_for_recovery},
     run_steps::{AppendStep, LoadSteps, load},
     runs::{AcceptRunOutcome, accept_run, accept_run_in_transaction},
     skills::{
@@ -9,6 +9,7 @@ use patina_store::{
         record_skill_version, run_skill_file, run_skills, select_run_skills, set_default_version,
         set_shared_skill, skill_object_key, skill_usage,
     },
+    test_support::claim_run,
 };
 use serde_json::json;
 use sqlx::PgPool;

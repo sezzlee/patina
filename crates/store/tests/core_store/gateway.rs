@@ -4,9 +4,10 @@ use patina_contracts::{
     v1::{AnswerRunInputRequest, Approvals, FencedGrant, RotateGatewayGrant},
 };
 use patina_store::{
-    execution::{WorkerRegistration, claim_run},
+    execution::WorkerRegistration,
     gateway::{self, RotateOutcome, catalog},
     runs::{AcceptRunOutcome, RequestedTools, accept_run_with_tools, request_run_cancel},
+    test_support::claim_run,
 };
 use serde_json::json;
 use sqlx::{query, query_scalar};
@@ -637,8 +638,7 @@ fn grant() -> Result<FencedGrant, serde_json::Error> {
 
 async fn claim_boxed(fixture: &Fixture) -> TestResult<patina_store::execution::ClaimedRun> {
     use patina_store::{
-        box_capacity::Dispatch,
-        execution::{claim_with_ready_box, dispatch_run},
+        box_capacity::Dispatch, execution::claim_with_ready_box, test_support::dispatch_run,
     };
     let worker = WorkerRegistration {
         instance_id: Uuid::now_v7(),

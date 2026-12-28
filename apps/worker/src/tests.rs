@@ -28,11 +28,12 @@ use patina_store::{
     connect,
     execution::{
         ClaimedRun, FinishState, Finished, LeaseState, RunFence, WorkerBoxCapacity,
-        WorkerRegistration, append_run_event, claim_run, expire_queued_runs,
-        fail_unhostable_box_runs, finish_run, recover_expired_runs, renew_lease,
+        WorkerRegistration, append_run_event, expire_queued_runs, fail_unhostable_box_runs,
+        finish_run, recover_expired_runs, renew_lease,
     },
     runs::{AcceptRunOutcome, RunAdmission, accept_run, request_run_cancel},
     sessions::{ActorScope, CreateSessionOutcome, create_session},
+    test_support::claim_run,
 };
 use rmcp::model::{CallToolRequestParams, Tool};
 use serde_json::{Value, json};
@@ -1500,7 +1501,7 @@ async fn shutdown_drain_hands_a_straggler_back_to_the_queue() -> TestResult {
 async fn offline_box_dispatch_skips_a_backlog_of_named_network_requests() -> TestResult {
     use patina_store::{
         box_capacity::{BoxHosting, Dispatch},
-        execution::dispatch_run,
+        test_support::dispatch_run,
     };
     let f = Fixture::new(None).await?;
     query("UPDATE profile_revision SET settings=settings||'{\"sandboxMode\":\"always\"}' WHERE profile_id=$1")

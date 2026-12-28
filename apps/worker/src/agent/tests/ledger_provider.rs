@@ -273,8 +273,8 @@ async fn shared_root(f: &Fixture) -> TestResult<uuid::Uuid> {
 async fn shared_budget_dispatches_large_output_parks_and_replays_the_answer_after_resume()
 -> TestResult {
     use patina_store::{
-        execution::claim_run,
         limit_waits::{Resume, resume},
+        test_support::claim_run,
     };
     let f = Fixture::new(None).await?;
     price_scripted(&f).await?;

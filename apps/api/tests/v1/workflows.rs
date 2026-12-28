@@ -493,7 +493,7 @@ async fn record_workflow_spend(f: &Fixture, run: patina_store::execution::RunFen
 
 #[tokio::test]
 async fn workflow_resources_and_scoped_resume_share_a_receipt_with_admin() -> TestResult {
-    use patina_store::execution::{WorkerRegistration, claim_run};
+    use patina_store::{execution::WorkerRegistration, test_support::claim_run};
     let f = Fixture::new().await?;
     query("INSERT INTO operator_model_price(provider,model,effective_from,uncached_input,cache_read,cache_write,output)
         VALUES ('openai','workflow-usd','2000-01-01',1000000,1000000,1000000,1000000)
@@ -587,9 +587,10 @@ async fn finish_after_provider_wait(
     worker: &patina_store::execution::WorkerRegistration,
 ) -> TestResult {
     use patina_store::{
-        execution::{FinishState, Finished, claim_run, finish_run},
+        execution::{FinishState, Finished, finish_run},
         limit_waits::park,
         mcp_tasks::Parked,
+        test_support::claim_run,
     };
     assert_eq!(
         park(

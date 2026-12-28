@@ -10,7 +10,8 @@ use patina_contracts::{
     },
 };
 use patina_store::{
-    execution::{ClaimedRun, FinishState, Finished, claim_run, finish_run},
+    execution::{ClaimedRun, FinishState, Finished, finish_run},
+    test_support::claim_run,
     test_support::workflow_gateway::Gateway,
     workflows::{advance_due_workflows, get_workflow, list_workflow_invocations},
 };

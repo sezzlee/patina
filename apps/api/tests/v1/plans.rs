@@ -26,7 +26,7 @@ async fn claim(f: &Fixture) -> TestResult<RunFence> {
         subscriptions_resolved: false,
     };
     worker.heartbeat(&f.pool, 120_000).await?;
-    let claim = execution::claim_run(
+    let claim = patina_store::test_support::claim_run(
         &f.pool,
         &worker,
         Some(ApplicationId(f.app)),

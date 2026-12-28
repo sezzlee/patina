@@ -2,9 +2,10 @@ use super::*;
 use crate::tests::tool_calls::turn;
 use patina_contracts::v1::Team;
 use patina_store::{
-    execution::{claim_run, recover_expired_runs, release_for_recovery},
+    execution::{recover_expired_runs, release_for_recovery},
     runs::{AcceptRunOutcome, request_run_cancel},
     teams::{self, Reply},
+    test_support::claim_run,
     workflows::advance_due_workflows,
 };
 

@@ -7,8 +7,8 @@ use patina_store::ledger::Outcome;
 use patina_store::{
     events::{RunProgressOutcome, find_run_progress, list_run_events},
     execution::{
-        BoxToolAccess, FinishState, Finished, WorkerRegistration, claim_run, expire_queued_runs,
-        finish_run, recover_expired_runs, release_for_recovery,
+        BoxToolAccess, FinishState, Finished, WorkerRegistration, expire_queued_runs, finish_run,
+        recover_expired_runs, release_for_recovery,
     },
     gateway::{RotateOutcome, rotate_grant},
     runs::{
@@ -18,6 +18,7 @@ use patina_store::{
     session_files::{FileRefusal, list_session_files},
     sessions::{RequestSessionDeletionOutcome, find_session, request_session_deletion},
     settlements::{SettlementOffset, publish_pending, read_settlements, settlement_cursor_key},
+    test_support::claim_run,
     workflows::{list_workflow_events, record_workflow_invocations},
 };
 use serde_json::json;

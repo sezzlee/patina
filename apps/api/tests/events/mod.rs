@@ -9,9 +9,12 @@ use axum::{
 };
 use http_body_util::BodyExt as _;
 use patina_contracts::{ApplicationId, RunId, v1::RunResult};
-use patina_store::execution::{
-    FinishState, Finished, LeaseState, RunFence, WorkerRegistration, append_run_event, claim_run,
-    finish_run, recover_expired_runs,
+use patina_store::{
+    execution::{
+        FinishState, Finished, LeaseState, RunFence, WorkerRegistration, append_run_event,
+        finish_run, recover_expired_runs,
+    },
+    test_support::claim_run,
 };
 use serde_json::{Value, json};
 use sqlx::query;

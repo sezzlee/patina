@@ -13,7 +13,7 @@ use crate::box_capacity::BoxHosting;
 use crate::{
     connect,
     execution::{
-        ClaimedRun, Finished, WorkerAdmission, WorkerRegistration, claim_scoped_run, finish_run,
+        ClaimedRun, Finished, WorkerAdmission, WorkerRegistration, finish_run,
         recover_expired_for_adapter,
     },
     provider_capacity::{CooldownReason, record_run_cooldown},
@@ -22,6 +22,31 @@ use crate::{
 };
 
 use super::{ApplicationId, Uuid};
+
+async fn claim_scoped_run(
+    pool: &PgPool,
+    worker: &WorkerRegistration,
+    scope: DispatchScope<'_>,
+    lease_ms: i32,
+    max_queue_ms: i32,
+) -> Result<Option<ClaimedRun>, crate::StoreError> {
+    use crate::{box_capacity::Dispatch, execution::dispatch_scoped_run};
+
+    match dispatch_scoped_run(
+        pool,
+        worker,
+        scope,
+        lease_ms,
+        max_queue_ms,
+        BoxDispatch::Unavailable,
+    )
+    .await?
+    {
+        Dispatch::Claimed(run) => Ok(Some(*run)),
+        Dispatch::Idle => Ok(None),
+        Dispatch::PrepareBox(_) => panic!("unexpected box preparation for a scoped claim"),
+    }
+}
 
 #[tokio::test]
 async fn application_fairness_precedes_candidate_limit() -> TestResult {

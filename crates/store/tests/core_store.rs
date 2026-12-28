@@ -61,25 +61,29 @@ async fn metered_calls(
     tokens: i64,
 ) -> TestResult {
     use patina_contracts::admin::ModelCallUsage;
-    use patina_store::costs::{ModelCall, finish_model_call, start_model_call};
-    for _ in 0..3 {
-        let ModelCall::Started(call) = start_model_call(&app.pool, run, "gpt-4.1", false).await?
-        else {
-            return Err("expected model call".into());
-        };
-
-        finish_model_call(
-            &app.pool,
-            call,
-            &ModelCallUsage {
-                input_tokens: Some(tokens),
-                output_tokens: Some(tokens),
-                cache_read_tokens: Some(0),
-                cache_write_tokens: Some(0),
-                reasoning_tokens: Some(0),
-            },
-        )
-        .await?;
+    use patina_store::{
+        ledger::{Outcome, provider::Settlement},
+        test_support::provider::{measure, request, send},
+    };
+    for step in 1..=3 {
+        let mut input = request(run, step);
+        input.model = "gpt-4.1";
+        let receipt = send(&app.pool, run, input).await?;
+        assert_eq!(
+            measure(
+                &app.pool,
+                receipt,
+                &ModelCallUsage {
+                    input_tokens: Some(tokens),
+                    output_tokens: Some(tokens),
+                    cache_read_tokens: Some(0),
+                    cache_write_tokens: Some(0),
+                    reasoning_tokens: Some(0),
+                },
+            )
+            .await?,
+            Outcome::Applied(Settlement { estimated: false })
+        );
     }
     Ok(())
 }
@@ -215,11 +219,13 @@ async fn anomaly_baseline_needs_five_local_successes_and_survives_reclaim() -> T
 async fn single_step_persists_content_history_and_model_call_attribution() -> TestResult {
     use patina_contracts::v1::RunResult;
     use patina_store::{
-        costs::{ModelCall, start_model_call},
-        execution::{
-            FinishState, Finished, WorkerRegistration, append_run_event, claim_run, finish_run,
-        },
+        execution::{FinishState, Finished, WorkerRegistration, append_run_event, finish_run},
+        ledger::{Outcome, provider::Settlement},
         session_history::HistoryTurn,
+        test_support::{
+            claim_run,
+            provider::{measure, request, send},
+        },
     };
 
     let fixture = Fixture::new(4, None).await?;
@@ -283,10 +289,16 @@ async fn single_step_persists_content_history_and_model_call_attribution() -> Te
         &json!({"toolCallId": uuid::Uuid::now_v7(), "progress": 1, "message": "secret"}),
     )
     .await?;
-    assert!(matches!(
-        start_model_call(&fixture.pool, run.fence, "gpt-4.1", false).await?,
-        ModelCall::Started(_)
-    ));
+    let receipt = send(&fixture.pool, run.fence, request(run.fence, 1)).await?;
+    let usage = patina_contracts::admin::ModelCallUsage {
+        input_tokens: Some(5),
+        output_tokens: Some(1),
+        ..Default::default()
+    };
+    assert_eq!(
+        measure(&fixture.pool, receipt, &usage).await?,
+        Outcome::Applied(Settlement { estimated: false })
+    );
     let finished = finish_run(
         &fixture.pool,
         run.fence,
@@ -657,8 +669,9 @@ async fn run_event_outbox_and_receipt_commit_together() -> TestResult {
 #[tokio::test]
 async fn postgres_notifications_deliver_committed_dispatch_event_and_cancel_hints() -> TestResult {
     use patina_store::{
-        execution::{RunFence, WorkerRegistration, claim_run, run_has_cancel_request},
+        execution::{RunFence, WorkerRegistration, run_has_cancel_request},
         notifications::{DISPATCH, RUN_CANCEL, RUN_EVENT},
+        test_support::claim_run,
     };
     use sqlx::postgres::PgListener;
 

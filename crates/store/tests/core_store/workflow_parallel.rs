@@ -327,16 +327,23 @@ async fn unanswered_question_expires_and_restarts_the_workflow_clock() -> TestRe
 
 #[tokio::test]
 async fn sdk_cancellation_blocks_authorization_before_the_driver_ticks() -> TestResult {
-    use patina_store::costs::{ModelCall, start_model_call};
+    use patina_store::{
+        costs::Purpose,
+        ledger::{Outcome, provider::authorize},
+        test_support::provider::{pending, request},
+    };
     let mut s = Scenario::new(agent()).await?;
     s.tick().await?;
     let r = s.claim().await?;
+    let mut input = request(r.fence, 1);
+    input.generation = Purpose::WorkflowStep.generation(r.fence, 1, "");
+    let decision = pending(&s.fixture.pool, r.fence, input).await?;
     patina_store::workflows::cancel_workflow(&s.fixture.pool, s.fixture.scope("tenant"), s.id)
         .await?
         .ok_or("missing")?;
     assert!(matches!(
-        start_model_call(&s.fixture.pool, r.fence, "gpt-4.1", false).await?,
-        ModelCall::CancelRequested
+        authorize(&s.fixture.pool, &decision).await?,
+        Outcome::Stopped
     ));
     Ok(())
 }
