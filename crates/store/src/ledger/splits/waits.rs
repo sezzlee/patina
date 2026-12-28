@@ -4,7 +4,7 @@ use super::{Guard, JoinMode, Outcome, ResultOf, StoreError};
 use crate::{
     ledger::Transition,
     run::fence::RunFence,
-    waits::mcp_tasks::{self, Parked},
+    waits::{checkpoint, parking::Parked, wakeup},
 };
 use patina_contracts::{ApplicationId, RunId, v1::FailureCode};
 use serde_json::{Value, json};
@@ -260,12 +260,12 @@ impl Candidate {
             return Err(StoreError::LedgerInvariant);
         }
         let text = join(&group.group_key, &answers, remaining)?;
-        let sealed = mcp_tasks::seal_workflow_outcome(app, parent, &text)?;
+        let sealed = checkpoint::seal_workflow_outcome(app, parent, &text)?;
         query("UPDATE workflow_call SET state='ready',sealed_outcome=$4,completed_at=clock_timestamp()
                WHERE (application_id,parent_run_id,tool_call_id)=($1,$2,$3)")
             .bind(app.0).bind(parent.0).bind(self.tool_call_id).bind(sealed).execute(&mut *conn).await?;
         if wake.is_some() {
-            mcp_tasks::wake(conn, app, parent).await?;
+            wakeup::wake(conn, app, parent).await?;
         }
         Ok(())
     }

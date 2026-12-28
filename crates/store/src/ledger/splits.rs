@@ -60,7 +60,7 @@ impl Guard {
             return Ok(());
         };
         let ids: Vec<_> = self.split_owners().chain([self.node().id]).collect();
-        crate::waits::mcp_tasks::lock_input_workflow(
+        crate::waits::parking::lock_input_workflow(
             conn,
             patina_contracts::ApplicationId(self.root.app),
             RunId(parent),
@@ -115,7 +115,7 @@ impl Guard {
             if !stopped {
                 waits::seal_uncertain(conn, root, owner, child).await?;
             }
-            if crate::waits::mcp_tasks::stop_child_owner(conn, root.app, root.id, owner).await? {
+            if crate::waits::termination::stop_child_owner(conn, root.app, root.id, owner).await? {
                 ended.push(owner);
             }
             child = owner;

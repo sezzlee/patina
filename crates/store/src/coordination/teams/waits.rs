@@ -108,7 +108,7 @@ async fn deliver(pool: &PgPool, app: Option<Uuid>, batch: u32) -> Result<(), Sto
                 jsonb_build_object('runId',x.run_id,'member',x.outcome->'member','status','revoked')) AS answer)
             SELECT coalesce(jsonb_agg(answer ORDER BY run_id),'[]') FROM collected")
             .bind(a).bind(parent).bind(tasks).fetch_one(&mut *tx).await?;
-        let sealed = crate::waits::mcp_tasks::seal_workflow_outcome(
+        let sealed = crate::waits::checkpoint::seal_workflow_outcome(
             ApplicationId(a),
             RunId(parent),
             &results.to_string(),
@@ -116,7 +116,7 @@ async fn deliver(pool: &PgPool, app: Option<Uuid>, batch: u32) -> Result<(), Sto
         query("UPDATE workflow_call SET state='ready',sealed_outcome=$4,completed_at=clock_timestamp()
              WHERE (application_id,parent_run_id,tool_call_id)=($1,$2,$3)")
             .bind(a).bind(parent).bind(call).bind(sealed).execute(&mut *tx).await?;
-        crate::waits::mcp_tasks::wake(&mut tx, ApplicationId(a), RunId(parent)).await?;
+        crate::waits::wakeup::wake(&mut tx, ApplicationId(a), RunId(parent)).await?;
     }
     tx.commit().await?;
     Ok(())

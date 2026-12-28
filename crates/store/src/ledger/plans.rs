@@ -162,8 +162,7 @@ async fn lock_owner(
     }
     let guard = Guard { root, path };
     if let Some(id) = workflow {
-        crate::waits::mcp_tasks::lock_input_workflow(tx, scope.application_id, owner.run_id)
-            .await?;
+        crate::waits::parking::lock_input_workflow(tx, scope.application_id, owner.run_id).await?;
         query(
             "SELECT FROM workflow_invocation WHERE (application_id,workflow_id,run_id)=($1,$2,$3)
              FOR SHARE",

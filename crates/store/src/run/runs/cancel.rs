@@ -39,7 +39,7 @@ pub async fn cancel_run_in_transaction(
 ) -> Result<(), StoreError> {
     if let Some(guard) = crate::ledger::Guard::lock(tx, application_id, run_id).await? {
         guard.lock_split_runs(tx).await?;
-        crate::waits::mcp_tasks::lock_input_workflow(tx, application_id, run_id).await?;
+        crate::waits::parking::lock_input_workflow(tx, application_id, run_id).await?;
         guard.cancel(tx).await?;
     }
     // A terminal run takes no lock through either cancellation update.

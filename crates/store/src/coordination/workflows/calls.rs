@@ -408,7 +408,7 @@ pub(crate) async fn deliver(
             continue;
         }
         let status = super::reads::terminal(&row.status, row.result, row.failure)?;
-        let sealed = crate::waits::mcp_tasks::seal_workflow_outcome(
+        let sealed = crate::waits::checkpoint::seal_workflow_outcome(
             ApplicationId(a),
             RunId(r),
             &serde_json::to_string(&status)?,
@@ -427,7 +427,7 @@ pub(crate) async fn deliver(
         .bind(json!({"workflowId":child,"toolCallId":call,"status":row.status}))
         .execute(&mut *tx)
         .await?;
-        crate::waits::mcp_tasks::wake(&mut tx, ApplicationId(a), RunId(r)).await?;
+        crate::waits::wakeup::wake(&mut tx, ApplicationId(a), RunId(r)).await?;
     }
     tx.commit().await?;
     Ok(())
@@ -436,8 +436,8 @@ pub(crate) async fn deliver(
 pub(crate) async fn consume(
     tx: &mut Transaction<'_, Postgres>,
     run: RunFence,
-) -> Result<Option<(Uuid, String, crate::waits::mcp_tasks::WorkflowResume, bool)>, StoreError> {
-    use crate::waits::mcp_tasks::WorkflowResume;
+) -> Result<Option<(Uuid, String, crate::waits::checkpoint::WorkflowResume, bool)>, StoreError> {
+    use crate::waits::checkpoint::WorkflowResume;
     if let Some((call, sealed)) = query_as(
         "SELECT c.rejected_call_id,c.sealed_rejection FROM run_agent_checkpoint c
          JOIN run r ON (r.application_id,r.id)=(c.application_id,c.run_id)

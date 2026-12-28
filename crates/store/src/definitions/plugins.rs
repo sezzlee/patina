@@ -451,7 +451,7 @@ impl Install {
         if changed.rows_affected() == 0 {
             return Ok(PluginWrite::NotFound);
         }
-        crate::waits::mcp_tasks::end_for_server(&mut self.tx, self.app, id).await?;
+        crate::waits::termination::end_for_server(&mut self.tx, self.app, id).await?;
         oauth::retire_server_client(&mut self.tx, self.app, id).await?;
         for sql in [
             "DELETE FROM mcp_server_secret_header WHERE application_id=$1 AND server_id=$2",
