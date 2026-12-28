@@ -9,7 +9,6 @@ use patina_store::{
         subscriptions::{self, CreateSubscriptionAccount, SubmitLoginCallback},
     },
     execution::{Finished, WorkerRegistration, claim_run, finish_run},
-    migrate,
     subscriptions::{
         PasteLogin, PasteLoginUpdate, SignInUpdate, SubscriptionChore, claim_subscription_chore,
         complete_subscription_login, read_paste_login, read_subscription_sign_in,
@@ -20,12 +19,6 @@ use sqlx::{PgPool, query, query_as, query_scalar, raw_sql};
 use uuid::Uuid;
 
 use super::common::{Fixture, TestResult, test_pool};
-
-async fn migrated_pool() -> TestResult<PgPool> {
-    let pool = test_pool().await?;
-    migrate(&pool).await?;
-    Ok(pool)
-}
 
 async fn replay_migration_0027(pool: &PgPool) -> TestResult {
     let mut tx = pool.begin().await?;
@@ -79,7 +72,7 @@ async fn replay_migration_0027(pool: &PgPool) -> TestResult {
 
 #[tokio::test]
 async fn existing_chatgpt_account_keeps_working_after_migration_0027_shape() -> TestResult {
-    let pool = migrated_pool().await?;
+    let pool = test_pool().await?;
     replay_migration_0027(&pool).await?;
 
     let name = format!("store-sub-{}", Uuid::now_v7());
@@ -144,7 +137,7 @@ async fn existing_chatgpt_account_keeps_working_after_migration_0027_shape() -> 
 
 #[tokio::test]
 async fn paste_callback_requires_a_live_waiting_login_and_is_claimed_once() -> TestResult {
-    let pool = migrated_pool().await?;
+    let pool = test_pool().await?;
     let name = format!("paste-{}", Uuid::now_v7());
     let CreateSubscriptionAccount::Created(_) =
         subscriptions::create(&pool, &name, SubscriptionProvider::Antigravity).await?
@@ -322,7 +315,7 @@ async fn claim_and_check_claude_resolution(
 
 #[tokio::test]
 async fn claude_credential_ref_parses_and_resolves_only_to_claude_account() -> TestResult {
-    let pool = migrated_pool().await?;
+    let pool = test_pool().await?;
     let chatgpt_name = format!("same-name-{}", Uuid::now_v7());
     assert_eq!(
         SubscriptionProvider::parse_credential_ref(&format!("claude:{chatgpt_name}")),
@@ -411,7 +404,7 @@ async fn claude_credential_ref_parses_and_resolves_only_to_claude_account() -> T
 async fn a_keeper_claims_chores_only_for_providers_it_can_run() -> TestResult {
     use patina_store::subscriptions::claim_subscription_chore_of_kind;
 
-    let pool = migrated_pool().await?;
+    let pool = test_pool().await?;
     let name = format!("unconfigured-{}", Uuid::now_v7());
     let CreateSubscriptionAccount::Created(_) =
         subscriptions::create(&pool, &name, SubscriptionProvider::Antigravity).await?

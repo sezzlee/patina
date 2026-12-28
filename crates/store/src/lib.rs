@@ -41,6 +41,8 @@ pub mod settlements;
 pub mod skills;
 pub mod submissions;
 pub mod subscriptions;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_database;
 pub mod usage;
 pub mod workflows;
 
@@ -335,7 +337,7 @@ fn concurrent_index(mut sql: &str) -> Option<ConcurrentIndex<'_>> {
 
 #[cfg(test)]
 mod migration_tests {
-    use std::{env, error::Error};
+    use std::error::Error;
 
     use sqlx::{Connection as _, query, query_as};
     use uuid::Uuid;
@@ -344,8 +346,8 @@ mod migration_tests {
 
     #[tokio::test]
     async fn repairs_only_invalid_indexes_from_pending_migrations() -> Result<(), Box<dyn Error>> {
-        let url = env::var("TEST_DATABASE_URL").map_err(|_| "TEST_DATABASE_URL is required")?;
-        let mut conn = PgConnection::connect(&url)
+        let url = crate::test_database::url().await?;
+        let mut conn = PgConnection::connect(url)
             .await
             .map_err(|_| "test database connection failed")?;
         let schema = format!("repair_{}", Uuid::now_v7().simple());

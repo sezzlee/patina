@@ -5,7 +5,6 @@ use patina_store::{
         subscriptions::{self, RequestRefresh},
     },
     execution::{Finished, WorkerRegistration, claim_run, finish_run},
-    migrate,
     provider_key_check::{
         ClaimedKeyCheck, KeyCheckOutcome, RecordedKeyCheck, claim_key_check, record_key_check,
         request_key_check_for_run,
@@ -28,7 +27,6 @@ impl KeyFixture {
     // Each test seals its key under its own key id, so a claim never takes another test's key.
     async fn new(checked_ago: Option<&str>) -> TestResult<Self> {
         let pool = test_pool().await?;
-        migrate(&pool).await?;
         let name = format!("check-{}", Uuid::now_v7());
         let id = query_scalar(
             "INSERT INTO provider_key (name, provider, hint, key_id, sealed_secret, models,
@@ -365,7 +363,6 @@ async fn admin_lists_carry_the_latest_model_call_per_credential() -> TestResult 
 #[tokio::test]
 async fn an_admin_refresh_request_needs_an_active_account() -> TestResult {
     let pool = test_pool().await?;
-    migrate(&pool).await?;
     let name = format!("refresh-{}", Uuid::now_v7());
     query("INSERT INTO subscription_account (name, provider) VALUES ($1, 'chatgpt')")
         .bind(&name)

@@ -77,7 +77,7 @@ async fn application_reads_survive_a_changed_table_on_a_used_connection() -> Tes
     let fixture = Fixture::new(1, None).await?;
     let pool = sqlx::postgres::PgPoolOptions::new()
         .max_connections(1)
-        .connect(&std::env::var("TEST_DATABASE_URL")?)
+        .connect(patina_store::test_database::url().await?)
         .await?;
     query("CREATE TEMP TABLE application AS SELECT * FROM public.application WHERE id=$1")
         .bind(fixture.id.0)

@@ -25,11 +25,20 @@ async fn blocker(f: &Fixture, root: Uuid) -> TestResult<sqlx::Transaction<'_, sq
 }
 
 async fn wait_for_lock(tx: &mut sqlx::PgConnection) -> TestResult {
-    tokio::time::timeout(std::time::Duration::from_secs(5),async {
-        while !query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM pg_locks WHERE NOT granted AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))")
-            .fetch_one(&mut *tx).await? {tokio::task::yield_now().await;}
-        Ok::<_,sqlx::Error>(())
-    }).await??;
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT FROM pg_locks
+             WHERE database = (SELECT oid FROM pg_database WHERE datname = current_database())
+               AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))",
+        )
+        .fetch_one(&mut *tx)
+        .await?
+        {
+            tokio::task::yield_now().await;
+        }
+        Ok::<_, sqlx::Error>(())
+    })
+    .await??;
     Ok(())
 }
 

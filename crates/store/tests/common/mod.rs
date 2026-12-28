@@ -1,8 +1,8 @@
-use std::{env, error::Error};
+use std::error::Error;
 
 use patina_contracts::{ApplicationId, ProfileId, SessionId};
 use patina_store::{
-    StoreError, connect, migrate,
+    StoreError, connect,
     runs::RunAdmission,
     sessions::{ActorScope, CreateSessionOutcome, create_session},
 };
@@ -13,9 +13,8 @@ use uuid::Uuid;
 pub type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
 pub async fn test_pool() -> TestResult<PgPool> {
-    let url = env::var("TEST_DATABASE_URL")
-        .map_err(|_| "set TEST_DATABASE_URL to run PostgreSQL integration tests")?;
-    Ok(connect(&url).await.map_err(|err| match err {
+    let url = patina_store::test_database::url().await?;
+    Ok(connect(url).await.map_err(|err| match err {
         StoreError::Connect(sqlx::Error::Io(source)) => {
             format!("test database connection I/O error ({:?})", source.kind())
         }
@@ -46,7 +45,6 @@ impl Fixture {
         adapter: &str,
     ) -> TestResult<Self> {
         let pool = test_pool().await?;
-        migrate(&pool).await?;
         patina_store::execution::WorkerRegistration {
             instance_id: Uuid::nil(),
             slots: 1,

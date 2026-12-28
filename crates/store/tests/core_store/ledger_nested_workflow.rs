@@ -54,8 +54,7 @@ async fn admission(
     else {
         return Err("expected coordinated root".into());
     };
-    // Other tests leave incompatible registrations. A view keeps concurrent
-    // commits visible to the admission trigger without changing those workers.
+    // Limit the fleet to these two workers while keeping concurrent commits visible.
     query("SELECT set_config('test.fleet',$1::uuid[]::text,true)")
         .bind([capable.instance_id, old.instance_id])
         .execute(&mut *tx)
@@ -98,6 +97,7 @@ pub(super) async fn commit_when_blocking(mut tx: Tx) -> TestResult {
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         while !query_scalar::<_, bool>(
             "SELECT EXISTS(SELECT FROM pg_locks WHERE NOT granted AND locktype='advisory'
+             AND database=(SELECT oid FROM pg_database WHERE datname=current_database())
              AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))",
         )
         .fetch_one(&mut *tx)
@@ -236,13 +236,6 @@ pub(crate) const WORKFLOW_CATALOG: &str = "UPDATE worker_registration
 async fn workflow_user_catalog_serializes_first_chat_call_and_worker_registration() -> TestResult {
     use ledger::mark_workflow_user_catalog_root as mark;
     let f = Fixture::new(1, None).await?;
-    // Earlier tests leave marked roots in the shared database, which would refuse the old worker.
-    query(
-        "UPDATE execution_root SET state='closed',closed_at=clock_timestamp(),running_since=NULL,human_since=NULL
-         WHERE requires_workflow_user_catalog AND state<>'closed'",
-    )
-    .execute(&f.pool)
-    .await?;
     let (capable, old) = (worker(), worker());
     let (mut tx, root) = admission(&f, &capable, &old).await?;
     let scope = f.scope("tenant");
