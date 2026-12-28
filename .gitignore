@@ -3,7 +3,10 @@
 !/.agents/skills/
 /.agents/skills/*
 !/.agents/skills/test-audit/
-/.claude/
+/.claude/*
+!/.claude/skills/
+/.claude/skills/*
+!/.claude/skills/test-audit
 *-tokens.json
 node_modules/
 dist/

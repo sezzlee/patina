@@ -103,6 +103,14 @@ The toolchain is pinned in `rust-toolchain.toml`. `.github/workflows/ci.yml` run
 - Logs never contain credentials, connection strings, prompts or tool payloads.
 - Run Prettier before every commit: `pnpm format` (CI's `web` job runs `pnpm format:check`) plus `pnpm exec prettier --write` on changed Markdown outside its paths, such as `AGENTS.md`. Delegated implementers often skip it, so whoever lands their work runs it and then reruns the gates.
 
+## Tests
+
+Read `.agents/skills/test-audit/SKILL.md` before adding, changing or removing a test. When another agent will do that work, its brief requires reading the file first.
+
+For each new or changed test, the PR names the regression it catches. A regression test is run without the fix and seen to fail for the intended reason. If that was not observed, the PR says so.
+
+Report test runs with the command and its result line, and list what was not run. "Tests pass" without them does not count as verification.
+
 ## Evaluation
 
 Evaluations live in `apps/evals`. Python and Inspect AI drive Patina through `/v1`. A change to model-visible text, tools, limits or the loop becomes a default only after a recorded A/B comparison.
@@ -131,7 +139,7 @@ A change that adds, changes or removes behaviour an application or operator can 
 
 Third-party skills are not ours to redistribute, so they are not committed: `skills-lock.json` pins them, `npx skills install` puts them under `.agents/skills`, and git ignores them. Install or update them with that command and commit the updated lock file; never edit an installed copy by hand. Load each skill that matches the work before writing code, and name the skills you used in the handover. Where a skill conflicts with this file, this file wins.
 
-We maintain `test-audit`, `prompt-cache-guard`, `eval-authoring` and `eval-comparison`; none has an upstream package, so none is in `skills-lock.json`. `test-audit` is committed here in `.agents/skills/test-audit`; the other three are kept with the internal docs and linked into `.agents/skills` by maintainers. Edit them in place. Link them for Claude Code with `ln -s ../../.agents/skills/<name> .claude/skills/<name>`.
+We maintain `test-audit`, `prompt-cache-guard`, `eval-authoring` and `eval-comparison`; none has an upstream package, so none is in `skills-lock.json`. `test-audit` is committed here in `.agents/skills/test-audit`; the other three are kept with the internal docs and linked into `.agents/skills` by maintainers. Edit them in place. The Claude Code link for `test-audit` is committed too; link the others with `ln -s ../../.agents/skills/<name> .claude/skills/<name>`.
 
 | Skill                                                                                          | Load when                                                    |
 | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
