@@ -2052,7 +2052,7 @@ pub async fn expire_parked_runs(
 
 #[cfg(test)]
 mod tests {
-    use std::{env, error::Error};
+    use std::error::Error;
 
     use patina_contracts::{ApplicationId, ProfileId};
     use serde_json::{Value, json};
@@ -2060,7 +2060,7 @@ mod tests {
     use uuid::Uuid;
 
     use crate::{
-        connect, migrate,
+        connect,
         runs::{AcceptRunOutcome, RunAdmission, accept_run},
         sessions::{ActorScope, CreateSessionOutcome, create_session},
     };
@@ -2161,12 +2161,9 @@ mod tests {
 
     #[tokio::test]
     async fn claim_run_computes_effective_web_search() -> TestResult {
-        let url = env::var("TEST_DATABASE_URL")
-            .map_err(|_| "set TEST_DATABASE_URL to run PostgreSQL integration tests")?;
-        let pool = connect(&url)
+        let pool = connect(crate::test_database::url().await?)
             .await
             .map_err(|_| "test database connection failed")?;
-        migrate(&pool).await?;
 
         let (app, profile) = seed_web_search_fixture(&pool).await?;
         let worker = WorkerRegistration {

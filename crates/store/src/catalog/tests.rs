@@ -4,10 +4,9 @@ use serde_json::json;
 type TestResult<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 async fn catalog_fixture() -> TestResult<(PgPool, ApplicationId, CatalogVersion)> {
-    let pool = crate::connect(&std::env::var("TEST_DATABASE_URL")?)
+    let pool = crate::connect(crate::test_database::url().await?)
         .await
         .map_err(|_| "test database unavailable")?;
-    crate::migrate(&pool).await?;
     let app = ApplicationId(
         query_scalar("INSERT INTO application(name,max_active_runs) VALUES($1,4) RETURNING id")
             .bind(format!("catalog-{}", Uuid::now_v7()))

@@ -1,4 +1,4 @@
-use std::{collections::HashSet, env, error::Error};
+use std::{collections::HashSet, error::Error};
 
 use chrono::{TimeDelta, Utc};
 use patina_contracts::{ProfileId, RunId};
@@ -15,7 +15,6 @@ use crate::{
         ClaimedRun, Finished, WorkerAdmission, WorkerRegistration, claim_scoped_run, finish_run,
         recover_expired_for_adapter,
     },
-    migrate,
     provider_capacity::{CooldownReason, record_run_cooldown},
     runs::cancel_run_in_transaction,
     sessions::{ActorScope, CreateSessionOutcome, create_session_in_transaction},
@@ -479,11 +478,9 @@ struct Pool {
 
 impl Pool {
     async fn new() -> TestResult<Self> {
-        let url = env::var("TEST_DATABASE_URL").map_err(|_| "TEST_DATABASE_URL is required")?;
-        let db = connect(&url)
+        let db = connect(crate::test_database::url().await?)
             .await
             .map_err(|_| "could not connect to test PostgreSQL")?;
-        migrate(&db).await?;
         let adapter = format!("fair-dispatch-{}", Uuid::now_v7());
         let profile = ProfileId(adapter.clone());
         query("INSERT INTO profile (id, display_name) VALUES ($1, $1)")

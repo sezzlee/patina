@@ -22,11 +22,9 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> TestResult<Self> {
-        let url = std::env::var("TEST_DATABASE_URL")?;
-        let pool = crate::connect(&url)
+        let pool = crate::connect(crate::test_database::url().await?)
             .await
             .map_err(|_| "test database unavailable")?;
-        crate::migrate(&pool).await?;
         let profile = format!("pin-{}", Uuid::now_v7());
         let mut tx = pool.begin().await?;
         let app = ApplicationId(

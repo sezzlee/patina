@@ -315,8 +315,7 @@ async fn workflow_overshoot_pauses_driver_until_one_replayed_root_grant() -> Tes
         grant("exact", 21).await?,
         Resume::WaitingOnUsd { replayed: false }
     );
-    let mut listener =
-        sqlx::postgres::PgListener::connect(&std::env::var("TEST_DATABASE_URL")?).await?;
+    let mut listener = sqlx::postgres::PgListener::connect_with(&s.fixture.pool).await?;
     listener
         .listen(patina_store::notifications::WORKFLOW)
         .await?;

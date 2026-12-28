@@ -18,33 +18,19 @@ filter = '''
 '''
 threads-required = 'num-test-threads'
 
-# The driver scans across applications. Readiness and box hosting read the whole fleet.
-[[profile.default.overrides]]
-filter = 'package(patina-store) & binary(core_store) & (test(locked_head_yields_to_another_application) | test(ledger_readiness) | test(workflow_overshoot_pauses_driver) | test(ledger_box_failure))'
-threads-required = 'num-test-threads'
-
 # A worker without team support affects concurrent team admission.
 [[profile.default.overrides]]
 filter = 'package(patina-worker) & test(dispatch_skips_team_without_capability)'
 threads-required = 'num-test-threads'
 
-# These interleavings hold a table lock to stop a transaction between row locks.
+# This worker test holds a table lock to stop a transaction between row locks.
 [[profile.default.overrides]]
-filter = 'test(retrying_answer_during_second_park) | test(revocation_during_result_staging)'
-threads-required = 'num-test-threads'
-
-# Cost maintenance and subscription reports cross application boundaries.
-[[profile.default.overrides]]
-filter = 'package(patina-store) & (test(abandoned_cost_survives_maintenance) | test(monthly_fees_follow_subscription_provider))'
+filter = 'package(patina-worker) & test(revocation_during_result_staging)'
 threads-required = 'num-test-threads'
 
 # Split, planning and nested workflow activation read all live registrations, including draining workers.
 [[profile.default.overrides]]
 filter = '''
-    (package(patina-store) & test(workflows::pins::tests::)) |
-    (package(patina-store) & binary(core_store) & (test(split) | test(ledger::nested_workflow::) | test(readiness_checks_allowed_api_key_models_under_a_usd_limit) |
-        test(ledger::plans::) | test(unrelated_edges_and_nested_workflow_expansion) | test(workflow_call_refuses_two_destination_kinds) |
-        test(uncertain_child_write_blocks_parent_success_retry_and_root_close))) |
     (package(patina-worker) & (test(tests::children::) | test(workflow_calls::steps::) | test(workflow_calls::members::) | test(only_workflow_destinations_spend_workflow_allowance))) |
     (package(patina-api) & (test(execution_plan_reads_scope) | test(plans::publication::) | test(split_profile_readiness) | test(admission_walks_transitive_dependencies)))
 '''
@@ -53,11 +39,6 @@ threads-required = 'num-test-threads'
 # The unfiltered operator list spans all applications.
 [[profile.default.overrides]]
 filter = 'package(patina-api) & test(merged_problems_separate_applications)'
-threads-required = 'num-test-threads'
-
-# Mixed-fleet admission changes a live worker's advertised capabilities.
-[[profile.default.overrides]]
-filter = 'test(user_catalog_requires_execution_and_recovery_support) | test(workflow_user_catalog_is_immutable_scoped_and_retained_until_closure) | test(workflow_grant_is_sealed) | test(gateway_rotation_fails_only_workflows) | test(rotation_drains_non_gateway_child) | test(gateway_invalidation_fails_the_workflow) | test(gateway_node_inherits_workflow) | test(rotated_gateway_node)'
 threads-required = 'num-test-threads'
 
 # Reads the global, capped live board while the approval is pending.

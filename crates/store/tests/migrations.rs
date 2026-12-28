@@ -1,6 +1,6 @@
-use std::{env, error::Error};
+use std::error::Error;
 
-use patina_store::{StoreError, connect, migrate};
+use patina_store::{StoreError, connect, migrate, test_database};
 use sqlx::{
     AssertSqlSafe, Connection as _, PgConnection,
     migrate::{Migrate as _, MigrateError},
@@ -11,9 +11,7 @@ use uuid::Uuid;
 
 #[tokio::test]
 async fn applies_migrations_to_postgres() -> Result<(), Box<dyn Error>> {
-    let url = env::var("TEST_DATABASE_URL")
-        .map_err(|_| "set TEST_DATABASE_URL to run the PostgreSQL integration test")?;
-    let pool = connect(&url)
+    let pool = connect(test_database::empty_url().await?)
         .await
         .map_err(|_| "could not connect to PostgreSQL using TEST_DATABASE_URL")?;
 
@@ -69,16 +67,7 @@ async fn applies_migrations_to_postgres() -> Result<(), Box<dyn Error>> {
 #[tokio::test]
 async fn contract_migration_interrupts_retired_states_and_converts_failure_codes()
 -> Result<(), Box<dyn Error>> {
-    let options: PgConnectOptions = env::var("TEST_DATABASE_URL")?.parse()?;
-    let mut admin = PgConnection::connect_with(&options).await?;
-    let database = format!("patina_upgrade_{}", Uuid::now_v7().simple());
-    query(AssertSqlSafe(format!("CREATE DATABASE {database}")))
-        .execute(&mut admin)
-        .await?;
-    let result = upgrade_legacy_runs(options.database(&database)).await;
-    query(AssertSqlSafe(format!("DROP DATABASE {database}")))
-        .execute(&mut admin)
-        .await?;
+    let result = upgrade_legacy_runs(test_database::empty_url().await?.parse()?).await;
     assert_eq!(
         result?,
         [
@@ -189,13 +178,11 @@ async fn upgrade_legacy_runs(
 
 #[tokio::test]
 async fn migration_error_releases_the_session_advisory_lock() -> Result<(), Box<dyn Error>> {
-    let url = env::var("TEST_DATABASE_URL").map_err(|_| "TEST_DATABASE_URL is required")?;
     let pool = PgPoolOptions::new()
         .max_connections(1)
-        .connect(&url)
+        .connect(test_database::url().await?)
         .await
         .map_err(|_| "test database connection failed")?;
-    migrate(&pool).await?;
     raw_sql(
         "CREATE TEMP TABLE _sqlx_migrations (LIKE public._sqlx_migrations INCLUDING DEFAULTS);
          INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time)
@@ -221,13 +208,11 @@ async fn migration_error_releases_the_session_advisory_lock() -> Result<(), Box<
 
 #[tokio::test]
 async fn capacity_migrations_preserve_preexisting_baseline_rows() -> Result<(), Box<dyn Error>> {
-    let url = env::var("TEST_DATABASE_URL").map_err(|_| "TEST_DATABASE_URL is required")?;
-    let pool = connect(&url)
+    let pool = connect(test_database::url().await?)
         .await
         .map_err(|_| "test database connection failed")?;
-    migrate(&pool).await?;
     let mut tx = pool.begin().await?;
-    // Shadow the baseline tables with their shared database shapes. Roll back the isolated replay.
+    // Recreate the pre-migration columns without changing the public tables.
     raw_sql(
         "CREATE TEMP TABLE worker_registration (LIKE public.worker_registration INCLUDING DEFAULTS);
          CREATE TEMP TABLE provider_key (LIKE public.provider_key INCLUDING DEFAULTS INCLUDING INDEXES);
@@ -276,11 +261,9 @@ async fn migration_0030_moves_default_off_apps_to_live_and_keeps_cached()
 -> Result<(), Box<dyn Error>> {
     use sqlx::Acquire as _;
 
-    let url = env::var("TEST_DATABASE_URL").map_err(|_| "TEST_DATABASE_URL is required")?;
-    let pool = connect(&url)
+    let pool = connect(test_database::url().await?)
         .await
         .map_err(|_| "test database connection failed")?;
-    migrate(&pool).await?;
     let mut tx = pool.begin().await?;
     raw_sql(
         "CREATE TEMP TABLE application (LIKE public.application INCLUDING DEFAULTS INCLUDING CONSTRAINTS);
@@ -367,7 +350,7 @@ async fn migration_0030_moves_default_off_apps_to_live_and_keeps_cached()
 
 #[tokio::test]
 async fn pending_concurrent_index_recovers_both_crash_windows() -> Result<(), Box<dyn Error>> {
-    let mut conn = PgConnection::connect(&env::var("TEST_DATABASE_URL")?).await?;
+    let mut conn = PgConnection::connect(test_database::url().await?).await?;
     let schema = format!("restart_{}", Uuid::now_v7().simple());
     raw_sql(AssertSqlSafe(format!(
         "CREATE SCHEMA {schema}; SET search_path TO {schema},pg_catalog;
@@ -528,8 +511,7 @@ async fn verify_activation(
 #[tokio::test]
 async fn cutover_rejects_unfinished_runs_and_roots_but_preserves_finished_pins()
 -> Result<(), Box<dyn Error>> {
-    let url = env::var("TEST_DATABASE_URL").map_err(|_| "TEST_DATABASE_URL is required")?;
-    let mut conn = PgConnection::connect(&url)
+    let mut conn = PgConnection::connect(test_database::url().await?)
         .await
         .map_err(|_| "test database connection failed")?;
     // Exercise the migration's actual cutover in isolation, without replacing public functions.
