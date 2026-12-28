@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
-use crate::agent::{RunError, failure};
+use crate::run_error::{RunError, failure};
 
 /// A delivered result a parked run kept in object storage, by the path the model saw.
 #[derive(Deserialize)]

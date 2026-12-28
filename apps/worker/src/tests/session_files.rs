@@ -462,7 +462,7 @@ async fn workspace_recording_checks_stop_cancel_and_fence_before_publishing() ->
 #[tokio::test]
 async fn a_boxed_run_parks_only_after_its_workspace_is_saved_and_resumes_in_a_new_box() -> TestResult
 {
-    use crate::agent::{PendingPark, RunError};
+    use crate::run_error::{PendingPark, RunError};
     use patina_store::mcp_tasks::{Poll, Recorded, claim_due, record_poll};
 
     let fixture = Fixture::new(None).await?;
@@ -540,7 +540,7 @@ async fn a_boxed_run_parks_only_after_its_workspace_is_saved_and_resumes_in_a_ne
 
 #[tokio::test]
 async fn a_boxed_run_without_a_saved_workspace_does_not_park() -> TestResult {
-    use crate::agent::{PendingPark, RunError};
+    use crate::run_error::{PendingPark, RunError};
 
     let fixture = Fixture::new(None).await?;
     let (claim, server) = claim_task_workspace(&fixture).await?;
@@ -563,7 +563,7 @@ async fn a_boxed_run_without_a_saved_workspace_does_not_park() -> TestResult {
 
 #[tokio::test]
 async fn a_deadline_reached_before_parking_fails_the_run_with_deadline_exceeded() -> TestResult {
-    use crate::agent::{PendingPark, RunError};
+    use crate::run_error::{PendingPark, RunError};
 
     let fixture = Fixture::new(None).await?;
     let (claim, server) = super::external_mcp::enqueue_with_server(&fixture).await?;

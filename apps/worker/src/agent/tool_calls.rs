@@ -17,9 +17,8 @@ use serde_json::{Value, json};
 use tokio::time::timeout;
 use uuid::Uuid;
 
-use super::{
-    AgentRun, LeaseState, RunError, SANDBOX_LOST, append_run_event, context, discovery::UNAVAILABLE,
-};
+use super::{AgentRun, LeaseState, RunError, SANDBOX_LOST, append_run_event, context};
+use crate::gateway::UNAVAILABLE;
 
 const CONTEXT_REJECTION: &str =
     "The required tool result would exceed the remaining model context budget.";

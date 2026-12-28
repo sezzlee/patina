@@ -9,8 +9,8 @@ use zeroize::Zeroizing;
 
 use super::*;
 use crate::{
-    agent::RunError,
     gateway::{ExternalTools, Gateways},
+    run_error::RunError,
 };
 
 mod authentication;

@@ -61,7 +61,7 @@ async fn expired_grant_refuses_resume_but_removal_after_approval_settles_without
     assert_eq!(case.f.snapshot(run).await?.status, "succeeded");
     assert_eq!(
         provider.responses.lock().unwrap().last().unwrap()[0].2,
-        crate::agent::UNAVAILABLE
+        crate::gateway::UNAVAILABLE
     );
     let script = case.script.lock().unwrap();
     assert!(script.calls.is_empty());
@@ -140,7 +140,7 @@ async fn revised_write_while_waiting_closes_the_approval_without_dispatch() -> T
     assert_eq!(f.snapshot(run).await?.status, "succeeded");
     assert_eq!(
         provider.responses.lock().unwrap().last().unwrap()[0].2,
-        crate::agent::UNAVAILABLE
+        crate::gateway::UNAVAILABLE
     );
     assert!(case.script.lock().unwrap().calls.is_empty());
     Ok(())
@@ -168,7 +168,7 @@ async fn revoked_after_resolution_stops_both_effects_before_tools_call() -> Test
             .dispatch(definition.name(), &json!({}), &context)
             .await;
         assert!(
-            matches!(result,DispatchOutcome::RejectedWithMessage(message) if message==crate::agent::UNAVAILABLE)
+            matches!(result,DispatchOutcome::RejectedWithMessage(message) if message==crate::gateway::UNAVAILABLE)
         );
         assert!(!context.was_sent());
     }

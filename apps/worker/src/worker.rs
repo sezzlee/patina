@@ -42,11 +42,12 @@ use zeroize::Zeroizing;
 
 use crate::{
     admission::{Published, ResourceAdmission},
-    agent::{
-        AgentRun, BoxMutation, ContextTrimming, Interrupted, ModelSource, RemoteTools, RunError,
-        SANDBOX_LEASE_EXPIRED, SANDBOX_LOST, context_length_failure, failure, rate_limited_failure,
-    },
+    agent::{AgentRun, BoxMutation, ContextTrimming, Interrupted, ModelSource, RemoteTools},
     gateway::platform::{PlatformPreparation, PlatformServer, PlatformTools},
+    run_error::{
+        PendingPark, RunError, SANDBOX_LEASE_EXPIRED, SANDBOX_LOST, context_length_failure,
+        failure, rate_limited_failure,
+    },
     subscriptions::{SubscriptionBackends, SubscriptionSource, subscription_unavailable},
 };
 
@@ -1474,6 +1475,78 @@ impl Worker {
         }) {
             warn!("run completion write failed");
         }
+    }
+}
+
+impl PendingPark {
+    /// Parks the run under its fence.
+    pub(crate) async fn commit(
+        &self,
+        pool: &PgPool,
+        run: patina_store::execution::RunFence,
+        partial: Option<&patina_store::session_history::PartialTurn>,
+    ) -> RunError {
+        use patina_store::mcp_tasks::{Destination, Park, Parked, park_call_with_history};
+        use patina_tools::ParkedCall;
+
+        let remote;
+        let destination = match self.call.as_ref() {
+            ParkedCall::Member(any) => Destination::Member(*any),
+            ParkedCall::Children { group_id, mode } => Destination::Children {
+                group_id: *group_id,
+                mode: *mode,
+            },
+            ParkedCall::Workflow {
+                snapshot,
+                index,
+                digest,
+                input,
+            } => Destination::Workflow {
+                snapshot: *snapshot,
+                index: *index,
+                digest,
+                input,
+            },
+            ParkedCall::Box(request) => Destination::Box(request),
+            ParkedCall::Input(wait) => Destination::Input(wait),
+            ParkedCall::Task(task) => {
+                remote = Park {
+                    tool_call_id: self.tool_call_id,
+                    server_id: task.server_id,
+                    server_url: &task.server_url,
+                    operation_id: task.operation_id,
+                    grant_generation: task.grant_generation,
+                    task_id: &task.task_id,
+                    expires_at: crate::gateway::tasks::task_expiry(&task.created_at, task.ttl),
+                    poll_after: task.poll_after,
+                    checkpoint: &self.checkpoint,
+                };
+                Destination::Task(&remote)
+            }
+        };
+        let parked = park_call_with_history(
+            pool,
+            run,
+            self.tool_call_id,
+            &self.checkpoint,
+            destination,
+            partial,
+        )
+        .await;
+        let parked = if let Ok(Parked::WorkflowRefused(reason)) = parked {
+            patina_store::mcp_tasks::reject_workflow(
+                pool,
+                run,
+                self.tool_call_id,
+                &self.checkpoint,
+                reason,
+                partial,
+            )
+            .await
+        } else {
+            parked
+        };
+        RunError::park_result(&parked)
     }
 }
 

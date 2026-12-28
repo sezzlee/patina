@@ -1,6 +1,7 @@
 use super::*;
 use crate::{
-    agent::{BoxMutation, SANDBOX_LEASE_EXPIRED, SANDBOX_LOST},
+    agent::BoxMutation,
+    run_error::{SANDBOX_LEASE_EXPIRED, SANDBOX_LOST},
     worker::watch_box,
 };
 
