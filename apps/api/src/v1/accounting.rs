@@ -1,6 +1,6 @@
 mod cursor;
 #[cfg(feature = "openapi")]
-pub(super) mod openapi;
+pub(crate) mod openapi;
 
 use axum::{
     Json,
