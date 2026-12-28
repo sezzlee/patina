@@ -7,10 +7,8 @@ use patina_store::{
         plans::{self, Change},
     },
     sessions::ActorScope,
+    test_support::nested_fleet as fleet,
 };
-
-#[path = "../../../../crates/store/tests/common/nested_fleet.rs"]
-mod fleet;
 
 fn scope(f: &Fixture) -> ActorScope<'static> {
     ActorScope {

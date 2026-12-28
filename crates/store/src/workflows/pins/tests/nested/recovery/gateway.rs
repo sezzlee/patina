@@ -6,6 +6,7 @@ use crate::{
     run_inputs::{self, Decided},
     runs,
     sessions::ActorScope,
+    test_support::workflow_gateway::Gateway,
     workflows,
 };
 use chrono::TimeDelta;
@@ -177,7 +178,7 @@ async fn nested_write(
     scenario: impl AsyncFnOnce(Tree, RunFence) -> TestResult + 'static,
 ) -> TestResult {
     let (f, worker) = setup(3).await?;
-    let server = super::super::workflow_gateway::Gateway::start().await?;
+    let server = Gateway::start().await?;
     enable_write(&f, owned, &server.url).await?;
     let now = workflows::database_now(&f.pool).await?;
     let mut outer = step("caller", &caller(&f));

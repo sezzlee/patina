@@ -7,6 +7,7 @@ use patina_contracts::{
 };
 use patina_runtime::workflow::{WorkflowEvaluation, WorkflowInvocationRequest, evaluate_workflow};
 use patina_store::sessions::ActorScope;
+use patina_store::test_support::workflow_gateway;
 use patina_store::workflows::{
     RecordWorkflowInvocationsOutcome as Record, SubmitWorkflowOutcome as Submit,
     find_workflow_by_idempotency_key, get_workflow, list_workflow_events,
@@ -19,9 +20,6 @@ use crate::common::{Fixture, TestResult};
 
 #[path = "workflow_runs.rs"]
 mod runs;
-
-#[path = "../common/workflow_gateway.rs"]
-mod workflow_gateway;
 
 async fn enable_tools(f: &Fixture) -> TestResult {
     query("UPDATE profile_revision SET capabilities=capabilities||'{\"tools\":true}' WHERE profile_id=$1")

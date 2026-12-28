@@ -6,6 +6,7 @@ use crate::{
     mcp_tasks::{Destination, Parked, park_call, take_resume},
     runs,
     sessions::{self, AdmissionLock, CreateSessionOutcome},
+    test_support::nested_fleet,
     workflows::{self, CallRefusal, SubmitWorkflowOutcome},
 };
 use chrono::{DateTime, DurationRound, TimeDelta, Utc};
@@ -14,12 +15,8 @@ use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction, query, query_as, query_scalar};
 use uuid::Uuid;
 
-#[path = "../../../../tests/common/nested_fleet.rs"]
-pub(super) mod nested_fleet;
 mod recovery;
 mod visibility;
-#[path = "../../../../tests/common/workflow_gateway.rs"]
-mod workflow_gateway;
 
 type Tx = Transaction<'static, Postgres>;
 

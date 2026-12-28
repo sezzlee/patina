@@ -9,11 +9,10 @@ use patina_store::{
     catalog::{Publication, Publisher, publish},
     runs::{AcceptRunOutcome, find_run},
     sessions::{CreateSessionOutcome, create_agent_session},
+    test_support::nested_fleet as fleet,
     workflows::list_workflow_invocations,
 };
 use sqlx::{query, query_scalar};
-
-use super::workflow_calls::fleet;
 
 async fn configured(operator: bool, listed: bool, delegate: bool) -> TestResult<(Fixture, Value)> {
     let f = Fixture::new(None).await?;

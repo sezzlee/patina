@@ -153,9 +153,6 @@ async fn ledger_readiness_requires_maintenance_even_on_draining_workers() -> Tes
 #[path = "ledger_admission.rs"]
 mod admission;
 
-#[path = "../common/nested_fleet.rs"]
-pub(crate) mod fleet;
-
 #[path = "ledger_nested_workflow.rs"]
 pub(crate) mod nested_workflow;
 

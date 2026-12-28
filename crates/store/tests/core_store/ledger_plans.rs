@@ -1,4 +1,4 @@
-use super::{fleet, spawn::claim_parent};
+use super::spawn::claim_parent;
 use crate::common::{Fixture, TestResult};
 use patina_contracts::{SessionId, v1::AgentSelector};
 use patina_runtime::workflow::plan::{Plan, PlanError, Stage, Task};
@@ -14,6 +14,7 @@ use patina_store::{
     sessions::{
         self, ActorScope, CreateSessionOutcome, RequestSessionDeletionOutcome, create_agent_session,
     },
+    test_support::nested_fleet,
     workflows::delete_expired_workflows,
 };
 use serde_json::{Value, json};
@@ -24,7 +25,7 @@ pub(crate) async fn guarded(
     scenario: impl AsyncFnOnce(Fixture) -> TestResult + 'static,
 ) -> TestResult {
     let f = Fixture::new(16, None).await?;
-    fleet::run(
+    nested_fleet::run(
         f.pool.clone(),
         f.id.0,
         None,

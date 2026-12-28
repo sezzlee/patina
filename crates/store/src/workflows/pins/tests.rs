@@ -2,6 +2,7 @@ use super::Pins;
 use crate::{
     catalog::{self, AgentRole, CatalogError, Publication, Publisher, Refusal},
     sessions::{self, ActorScope, CreateSessionOutcome},
+    test_support::nested_fleet,
     workflows::{SubmitWorkflowOutcome, submit_workflow},
 };
 use patina_contracts::{ApplicationId, v1::CatalogVersion};
@@ -10,7 +11,6 @@ use sqlx::{PgPool, query, query_scalar};
 use uuid::Uuid;
 
 mod nested;
-use nested::nested_fleet;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
