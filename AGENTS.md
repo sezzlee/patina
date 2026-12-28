@@ -92,7 +92,7 @@ Investigate failures that only appear under concurrency before rerunning them.
 
 Tests never call a real provider. To try a credential by hand, `cargo run -p patina-providers --example smoke` sends one prompt (its header shows how); `chatgpt-login` signs in with the device code and writes the tokens to a file that `*-tokens.json` keeps out of git.
 
-The toolchain is pinned in `rust-toolchain.toml`. `.github/workflows/ci.yml` runs `just check` and `just test` on pull requests.
+The toolchain is pinned in `rust-toolchain.toml`. In `.github/workflows/ci.yml`, the `check` job runs `just check` and three `test` shards split the workspace tests. The box tests run once, as root, on shard 1.
 
 ## Conventions
 
