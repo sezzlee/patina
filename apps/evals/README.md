@@ -12,7 +12,7 @@ The recipe generates temporary keys with the quickstart setup script, runs the A
 
 ## CI
 
-The [Scripted evaluations workflow](../../.github/workflows/eval-scripted.yml) runs for relevant pull requests and supports manual dispatch. It checks production build files, caches a separate Rust image and starts PostgreSQL, API, worker and the fixture with [Compose](../../deploy/eval/compose.yaml). Pytest runs on the host, with the Docker bridge gateway address for the approval test. To run it manually, select **Scripted evaluations** under GitHub Actions and choose **Run workflow** on the branch to test. The job removes its services and volumes on exit.
+On relevant pull requests and manual runs, the [Scripted evaluations workflow](../../.github/workflows/eval-scripted.yml) splits pytest across two runners that each check production files, build the image and start their own [Compose deployment](../../deploy/eval/compose.yaml). Set `PATINA_EVAL_SHARD=1/2` or `PATINA_EVAL_SHARD=2/2` to run alternating tests locally, or leave it unset to run the full suite.
 
 ## Fixture and client
 
