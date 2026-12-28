@@ -61,6 +61,9 @@ impl Graph<'_> {
         // A future submission can select either write policy. A session
         // already has its policy, and an assignment has no gateway grant.
         if gateway {
+            if !target.supports_tools {
+                return None;
+            }
             if !self.pinned && target.approvals {
                 candidate.permissions.rights.insert(Right::ForwardApproval);
             }
@@ -215,6 +218,7 @@ async fn granted_profiles(
     // Activation runs this at schema 0150, before 0173 adds gateway_owns_writes.
     let rows=query_as::<_,Target>(concat!("SELECT p.settings,NULL::jsonb AS policy,NULL::jsonb AS agent,NULL::jsonb AS identity,
           p.profile_id,p.revision,p.credential_ref,coalesce(k.provider_key_id,k.subscription_account_id) AS credential_id,
+          p.capabilities @> '{\"tools\":true}' AS supports_tools,
           p.allowed_models,a.max_native_tools,a.max_web_search,a.allow_approval_forwarding AS approvals,(a.tool_gateway_url IS NOT NULL AND coalesce((to_jsonb(a)->>'gateway_owns_writes')::boolean,false)) AS gateway_owns_writes,
           p.max_model_calls,p.max_output_tokens,p.deadline_ms
           FROM application a JOIN application_profile ap ON ap.application_id=a.id
@@ -352,15 +356,15 @@ pub(crate) async fn targets(
     // A submitted workflow has no caller session. Check the entire plan
     // once from its root so a step never regains intersected permissions.
     let roots: Vec<(uuid::Uuid,Option<Value>,Value,Value)> = query_as(
-        "SELECT w.id,w.request->'policy',x.manifest->'stepWorkflows',
+        "SELECT w.id,w.request->'policy',coalesce(x.manifest->'stepWorkflows','null'::jsonb),
                 jsonb_build_array(jsonb_build_object('body',w.request#>'{definition,definition}',
                    'targets',w.targets,'digest',w.definition_identity->>'digest'))
          FROM workflow w JOIN execution_snapshot x ON (x.application_id,x.id)=(w.application_id,w.snapshot_id)
          WHERE w.application_id=$1 AND w.execution_parent_run_id IS NULL AND w.status='running'
-           AND x.manifest ? 'stepWorkflows' ORDER BY w.id")
+           AND (x.manifest ? 'stepWorkflows' OR w.request ? 'gatewayScopeId') ORDER BY w.id")
         .bind(app.0).fetch_all(&mut *conn).await?;
-    nested |= !roots.is_empty();
     for (id, policy, steps, plans) in roots {
+        nested |= !steps.is_null();
         let graph = Graph {
             steps: &steps,
             policy: policy.as_ref(),
@@ -406,7 +410,7 @@ async fn catalog_targets(
                     graph.workflows(None, &plan["targets"], true, &[])
                 } else {
                     graph
-                        .agent(None, &plan["caller"], true)
+                        .agent(None, &plan["caller"], plan["targets"].get(0).is_some())
                         .ok_or_else(|| "unavailable caller".to_owned())
                         .and_then(|a| {
                             graph.workflows(Some(&a), &plan["targets"], true, &[&plan["caller"]])

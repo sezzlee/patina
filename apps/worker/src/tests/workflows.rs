@@ -23,7 +23,7 @@ async fn configure(f: &Fixture, url: &str) -> TestResult<Value> {
         INSERT INTO mcp_server_policy(application_id,registration_generation,user_catalog_rules)
         SELECT id,gateway_registration_generation,$3 FROM app")
         .bind(f.app.0).bind(url).bind(json!({"read":[{"exact":"Read-Record"}],"write":[{"exact":"Write-Record"}]})).execute(&f.pool).await?;
-    query("UPDATE profile_revision SET settings=settings||$2 WHERE profile_id=$1")
+    query("UPDATE profile_revision SET capabilities=capabilities||'{\"tools\":true}', settings=settings||$2 WHERE profile_id=$1")
         .bind(&f.profile.0)
         .bind(json!({"toolPolicy":{"gateway":{"mode":"all"}}}))
         .execute(&f.pool)
@@ -368,6 +368,46 @@ async fn execute_prepared(
 }
 
 #[tokio::test]
+async fn direct_write_timeout_after_approval_never_replays_the_sent_call() -> TestResult {
+    let gate = Arc::new(tool_calls::WorkflowGate::default());
+    gate.hold_call.store(true, Ordering::SeqCst);
+    let (f, calls, _server, mut workflow) =
+        scripted_fixture(Effect::Write, "saved", Some(gate), None).await?;
+    workflow["definition"]["root"]["timeoutMs"] = json!(1250);
+    workflow["definition"]["root"]["retry"] =
+        json!({"maxAttempts":2,"initialDelayMs":0,"backoffRate":1,"maxDelayMs":0});
+    let id = submit_direct(&f, workflow).await?;
+    tick(&f, 1).await?;
+    let claim = f.claim().await?;
+    Box::pin(dispatch_direct(&f, &claim)).await?;
+    tool_calls::answer_write(
+        &f,
+        claim.fence.run_id,
+        patina_contracts::v1::AnswerRunInputRequest::Approve,
+    )
+    .await?;
+    let resumed = f.claim().await?;
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        Box::pin(dispatch_direct(&f, &resumed)),
+    )
+    .await??;
+    tick(&f, 2).await?;
+    let page = list_workflow_invocations(&f.pool, f.scope(), id, 0, 10)
+        .await?
+        .ok_or("missing invocations")?;
+    let step = &page.invocations[0];
+    assert_eq!(step.attempts, 1);
+    assert!(matches!(
+        step.failure.as_ref().map(|f| &f.code),
+        Some(WorkflowInvocationFailureCode::ToolOutcomeUncertain)
+    ));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(tick(&f, 3).await?, 0);
+    Ok(())
+}
+
+#[tokio::test]
 async fn direct_step_fails_closed_on_changed_effect() -> TestResult {
     direct_step(Effect::Read, true).await
 }
@@ -568,8 +608,15 @@ async fn workflow_refuses_direct_and_agent_attempts_without_a_live_user_catalog_
             let workflow = get_workflow(&f.pool, f.scope(), id)
                 .await?
                 .ok_or("missing workflow")?;
-            assert!(matches!(workflow.status, WorkflowStatus::Failed { failure }
-                if failure.code == patina_contracts::v1::WorkflowFailureCode::InvocationFailed));
+            let WorkflowStatus::Failed { failure } = workflow.status else {
+                return Err("expected failed workflow".into());
+            };
+            assert_eq!(
+                failure.code,
+                patina_contracts::v1::WorkflowFailureCode::ToolGatewayUnavailable,
+                "{}",
+                failure.message
+            );
             let runs: i64 =
                 query_scalar("SELECT count(*) FROM run WHERE application_id=$1 AND workflow_id=$2")
                     .bind(f.app.0)

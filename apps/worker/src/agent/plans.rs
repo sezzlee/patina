@@ -150,7 +150,9 @@ impl<'a> Limits<'a> {
             Outcome::FenceLost => return Err(RunError::FenceLost),
             Outcome::Applied(_) | Outcome::Replayed(_) => return Err(RunError::Store),
             Outcome::UnpricedModel => rejected("unpriced_model"),
-            Outcome::Unavailable | Outcome::Unconfigured => rejected("planning_unavailable"),
+            Outcome::Unavailable | Outcome::GatewayUnavailable | Outcome::Unconfigured => {
+                rejected("planning_unavailable")
+            }
             Outcome::NotFound if self.capacity.revision == 0 => self.conflict("revision_conflict"),
             Outcome::NotFound => rejected("target_unavailable"),
             Outcome::Busy => rejected("capacity_busy"),

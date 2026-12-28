@@ -104,6 +104,11 @@ impl Tick {
                 "Workflow invocation limit exceeded.",
                 None,
             ),
+            Outcome::GatewayUnavailable => failed(
+                Code::ToolGatewayUnavailable,
+                "The workflow gateway is unavailable.",
+                None,
+            ),
             _ => failed(
                 Code::InvocationFailed,
                 "The invocation profile is unavailable.",

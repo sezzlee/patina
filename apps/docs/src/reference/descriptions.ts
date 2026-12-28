@@ -1,10 +1,14 @@
 const translations: Record<string, string> = {
+  'Requires a per-user catalog and a profile with tools enabled.':
+    'Kullanıcıya özel katalog ve araç kullanımını destekleyen bir profil gerekir.',
+  'Maximum gateway call time in milliseconds. Time before the step’s run starts and time spent waiting for approval do not count. Waiting for a free gateway slot or a rate-limit cooldown counts.':
+    'Gateway çağrısının milisaniye cinsinden azami süresi. Adımın run’ı başlamadan önce geçen süre ve onay bekleme süresi sayılmaz. Gateway’de boş yer açılması veya hız sınırının kalkması için beklenen süre sayılır.',
   'Only the owning application can approve a per-user gateway write.':
     'Kullanıcıya özel gateway yazmasını yalnızca isteğin sahibi uygulama onaylayabilir.',
   'Available only to the owning application for an open, confirmed write. Withhold approval if applicationOnly is true and this field is absent.':
     'Yalnızca isteğin sahibi uygulama, açık ve doğrulanmış bir yazma için bu alanı görebilir. applicationOnly doğruysa ve bu alan yoksa onay vermeyin.',
-  'Lowercase SHA-256 of the gateway-catalog-v1 projection. Required for per-user registrations, omitted for static gateways. Workflows reject this mode.':
-    'gateway-catalog-v1 biçimindeki kataloğun küçük harfli SHA-256 özeti. Kullanıcıya özel kataloglarda zorunludur. Sabit gateway için göndermeyin. İş akışları bu modu kabul etmez.',
+  'Lowercase SHA-256 of the gateway-catalog-v1 projection. Required for per-user registrations, omitted for static gateways.':
+    'gateway-catalog-v1 biçimindeki kataloğun küçük harfli SHA-256 özeti. Kullanıcıya özel kataloglarda zorunludur. Sabit gateway için göndermeyin.',
   'Projected MCP definition. The application gateway supplies the source fields and effect in each tool\'s `_meta["patina/gateway"]`. Names are unique across the offer. Third-party annotations never establish a read.':
     'Kullanıcıya sunulan MCP tanımı. Uygulama gateway’i her aracın `_meta["patina/gateway"]` alanında kaynak bilgilerini ve etkiyi belirtir. Adlar katalogda benzersizdir. Üçüncü tarafın beyanı tek başına okuma izni sağlamaz.',
   'Published workflow version and receipt.':

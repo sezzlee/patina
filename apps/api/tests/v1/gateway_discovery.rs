@@ -454,15 +454,136 @@ async fn workflow_catalog_rechecks_subject_scope_policy_and_registration_after_l
 }
 
 #[tokio::test]
-async fn workflow_catalog_pins_the_agent_subset_and_missing_names() -> TestResult {
+async fn team_lead_can_rotate_its_gateway_grant_but_an_assigned_member_cannot() -> TestResult {
     let f = Fixture::new().await?;
     let gateway = registered_gateway(&f).await?;
     rotate_catalog(&f).await?;
-    let body = workflow_request(
+    query("UPDATE profile_revision SET settings=settings||'{\"callModels\":[\"fixture\"]}', deadline_ms=60000 WHERE profile_id=$1")
+        .bind(&f.profile).execute(&f.pool).await?;
+    let member = |name: &str| {
+        json!({"name":name,"agent":{"type":"inline","definition":{"formatVersion":1,
+        "profile":{"id":f.profile,"revision":1}}},"send":true,"wake":true,"assign":name=="lead"})
+    };
+    let team = call(
+        &f.router,
+        f.request("POST", "/v1/teams"),
+        Some(json!({
+            "members":[member("lead"),member("editor")],
+            "limits":{"maxMessages":4,"maxParallel":2,"maxTasks":3,"maxTurns":8,"durationMs":60000}
+        })),
+    )
+    .await?;
+    let session = team.json["members"][0]["sessionId"]
+        .as_str()
+        .ok_or("lead session")?;
+    let root = f
+        .submit(session, "start", "", user_submission(&gateway, OFFER)?)
+        .await?;
+    assert_eq!(root.status, StatusCode::ACCEPTED, "{}", root.json);
+    let lead = super::accounting::claim(&f).await?;
+    let path = format!("/v1/runs/{}/gateway-grant", lead.fence.run_id.0);
+    let current = call(&f.router, f.request("GET", &path), None).await?;
+    assert_eq!(current.status, StatusCode::OK);
+    let mut expected = current.json;
+    expected.as_object_mut().ok_or("grant")?.remove("runId");
+    let rotation = json!({"expected":expected,"productFence":2,"token":"replacement-team-token"});
+    let rotated = call(&f.router, f.request("POST", &path), Some(rotation.clone())).await?;
+    assert_eq!(rotated.status, StatusCode::OK, "{}", rotated.json);
+    assert_eq!(rotated.json["grantGeneration"], 2);
+    let sent = patina_store::teams::command(
+        &f.pool,
+        lead.fence,
+        "assign",
+        &json!({"action":"assign","member":"editor","text":"review"}),
+    )
+    .await?;
+    assert!(matches!(sent, patina_store::teams::Reply::Data(_)));
+    let child = super::accounting::claim(&f).await?;
+    let path = format!("/v1/runs/{}/gateway-grant", child.fence.run_id.0);
+    assert_eq!(
+        call(&f.router, f.request("POST", &path), Some(rotation))
+            .await?
+            .status,
+        StatusCode::NOT_FOUND
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn workflow_gateway_requires_tools_even_for_an_already_published_agent_step() -> TestResult {
+    let f = Fixture::new().await?;
+    let gateway = registered_gateway(&f).await?;
+    rotate_catalog(&f).await?;
+    query("UPDATE application SET catalog_management=true WHERE id=$1")
+        .bind(f.app)
+        .execute(&f.pool)
+        .await?;
+    let mut body = workflow_request(
+        &gateway,
+        &json!({"kind":"agent","id":"review","gateway":true,"prompt":["Read"],
+        "agent":{"type":"inline","definition":{"formatVersion":1,"profile":{"id":f.profile,"revision":1}}}}),
+    )?;
+    let definition = json!({"kind":"workflow","definition":body["definition"]["definition"]});
+    let publish = |key: &'static str| {
+        call(
+            &f.router,
+            f.request("POST", "/v1/catalog")
+                .header("idempotency-key", key),
+            Some(json!({"name":key,"displayName":"Review","body":definition})),
+        )
+    };
+    let published = publish("original").await?;
+    assert_eq!(published.status, StatusCode::OK, "{}", published.json);
+    query("UPDATE profile_revision SET capabilities=capabilities||'{\"tools\":false}' WHERE profile_id=$1")
+        .bind(&f.profile).execute(&f.pool).await?;
+    let validation = call(
+        &f.router,
+        f.request("POST", "/v1/catalog/validate"),
+        Some(json!({"body":definition})),
+    )
+    .await?;
+    assert_eq!(validation.status, StatusCode::OK);
+    assert_eq!(
+        validation.json["issues"][0]["code"], "unsupported_capability",
+        "{}",
+        validation.json
+    );
+    let new = publish("another").await?;
+    let inline = submit_workflow(&f, body.clone()).await?;
+    body["definition"] = json!({"type":"catalog","id":published.id("entryId"),"version":1});
+    for refused in [new, inline, submit_workflow(&f, body).await?] {
+        assert_eq!(
+            refused.status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{}",
+            refused.json
+        );
+        assert_eq!(refused.json["code"], "unsupported_capability");
+    }
+    assert_eq!(gateway.script.lock().unwrap().listed, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn workflow_catalog_pins_the_agent_subset_and_missing_names() -> TestResult {
+    use patina_store::execution::{FinishState, Finished, finish_run};
+    let f = Fixture::new().await?;
+    let gateway = registered_gateway(&f).await?;
+    rotate_catalog(&f).await?;
+    let mut body = workflow_request(
         &gateway,
         &json!({"kind":"agent","id":"review","gateway":true,"prompt":["Read"],
         "agent":{"type":"inline","definition":{"formatVersion":1,"profile":{"id":f.profile,"revision":1},"tools":{"gateway":["records.get","records.absent","other.get"]}}}}),
     )?;
+    body["limits"]["maxAttempts"] = json!(2);
+    let mut review = body["definition"]["definition"]["root"].take();
+    review["retry"] =
+        json!({"maxAttempts":2,"initialDelayMs":30000,"backoffRate":1,"maxDelayMs":30000});
+    let mut pending = review.clone();
+    pending["id"] = json!("later");
+    pending["agent"]["definition"]["tools"]["gateway"] = json!(["records.other"]);
+    body["definition"]["definition"]["root"] =
+        json!({"kind":"parallel","id":"both","branches":[review,pending]});
     let accepted = submit_workflow(&f, body.clone()).await?;
     assert_eq!(accepted.status, StatusCode::ACCEPTED, "{}", accepted.json);
     query("UPDATE mcp_server_policy SET user_catalog_rules='{}' WHERE application_id=$1")
@@ -470,39 +591,43 @@ async fn workflow_catalog_pins_the_agent_subset_and_missing_names() -> TestResul
         .execute(&f.pool)
         .await?;
     let workflow = Uuid::parse_str(accepted.id("id"))?;
-    let step = async {
-        loop {
-            patina_store::workflows::advance_due_workflows(
-                &f.pool,
-                Some(ApplicationId(f.app)),
-                chrono::Utc::now() + chrono::TimeDelta::seconds(1),
-                1,
-                Duration::from_secs(1),
-            )
-            .await?;
-            let run: Option<Uuid> =
-                query_scalar("SELECT id FROM run WHERE application_id=$1 AND workflow_id=$2")
-                    .bind(f.app)
-                    .bind(workflow)
-                    .fetch_optional(&f.pool)
-                    .await?;
-            if let Some(run) = run {
-                return TestResult::Ok(run);
-            }
-        }
+    let advance = |seconds| {
+        patina_store::workflows::advance_due_workflows(
+            &f.pool,
+            Some(ApplicationId(f.app)),
+            chrono::Utc::now() + chrono::TimeDelta::seconds(seconds),
+            1,
+            Duration::from_secs(1),
+        )
     };
-    let step = tokio::time::timeout(Duration::from_secs(20), step).await??;
+    let path = format!("/v1/workflows/{workflow}/invocations");
+    let invocations = || call(&f.router, f.request("GET", &path), None);
+    assert_eq!(advance(1).await?, 1);
+    let claim = super::accounting::claim(&f).await?;
+    let step = claim.fence.run_id.0;
     let (scope,missing,count):(Uuid,Value,i64)=query_as(
         "SELECT c.gateway_scope_id,r.unavailable_tools,(SELECT count(*) FROM run_user_gateway_catalog WHERE application_id=$1)
         FROM run r JOIN run_gateway_catalog_pin c ON (c.application_id,c.run_id)=(r.application_id,r.id)
         WHERE (r.application_id,r.id)=($1,$2)").bind(f.app).bind(step).fetch_one(&f.pool).await?;
-    let page = call(
-        &f.router,
-        f.request("GET", &format!("/v1/workflows/{workflow}/invocations")),
-        None,
-    )
-    .await?;
+    let page = invocations().await?;
+    assert_eq!(page.json["invocations"][0]["runId"], json!(step));
     assert_eq!(page.json["invocations"][0]["unavailableTools"], missing);
+    let pending = &page.json["invocations"][1];
+    assert_eq!(pending["attempts"], 0);
+    assert_eq!(
+        pending["unavailableTools"],
+        json!([{"name":"records.other","reason":"not_offered"}])
+    );
+    assert_eq!(
+        finish_run(&f.pool, claim.fence, Finished::Cancelled).await?,
+        FinishState::Finished
+    );
+    assert_eq!(advance(3).await?, 1);
+    let page = invocations().await?;
+    let retry = &page.json["invocations"][0];
+    assert_eq!(retry["attempts"], 1);
+    assert!(retry["runId"].is_null());
+    assert_eq!(retry["unavailableTools"], missing);
     let detail = super::admin::run_detail(&f, &step.to_string()).await?;
     assert_eq!(
         detail["unavailableTools"],

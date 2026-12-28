@@ -71,15 +71,15 @@ async fn lock_owner<'a>(
     pool: &'a PgPool,
     scope: ActorScope<'_>,
     id: Uuid,
-    kind: &str,
+    kinds: &[&str],
 ) -> Result<Option<Transaction<'a, Postgres>>, StoreError> {
     let mut tx = pool.begin().await?;
     lock_registration(&mut tx, scope.application_id).await?;
     let owner = query(
-        "SELECT FROM execution_root WHERE (application_id,id,tenant_id,actor_id,kind)=($1,$2,$3,$4,$5)
+        "SELECT FROM execution_root WHERE (application_id,id,tenant_id,actor_id)=($1,$2,$3,$4) AND kind=ANY($5)
          AND ledger_format=2 AND state='open' AND stop_reason IS NULL AND cancel_requested_at IS NULL
          AND wall_deadline_at>clock_timestamp() FOR NO KEY UPDATE")
-        .bind(scope.application_id.0).bind(id).bind(scope.tenant_id).bind(scope.actor_id).bind(kind)
+        .bind(scope.application_id.0).bind(id).bind(scope.tenant_id).bind(scope.actor_id).bind(kinds)
         .fetch_optional(&mut *tx).await?;
     Ok(owner.map(|_| tx))
 }
@@ -90,7 +90,7 @@ pub async fn rotate_workflow_grant(
     workflow: WorkflowId,
     request: &RotateWorkflowGatewayGrant,
 ) -> Result<RotateOutcome<Version>, StoreError> {
-    let Some(mut tx) = lock_owner(pool, scope, workflow.0, "workflow").await? else {
+    let Some(mut tx) = lock_owner(pool, scope, workflow.0, &["workflow"]).await? else {
         return Ok(RotateOutcome::NotFound);
     };
     let Some(current) = standalone(&mut tx, scope, workflow).await? else {
@@ -110,7 +110,7 @@ pub async fn rotate_grant(
     run: RunId,
     request: &RotateGatewayGrant,
 ) -> Result<RotateOutcome, StoreError> {
-    let Some(mut tx) = lock_owner(pool, scope, run.0, "run").await? else {
+    let Some(mut tx) = lock_owner(pool, scope, run.0, &["run", "team_job"]).await? else {
         return Ok(RotateOutcome::NotFound);
     };
     let Some(row): Option<GrantRow> = query_as(ROTATABLE_GRANT)

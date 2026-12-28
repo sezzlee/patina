@@ -267,6 +267,7 @@ pub(crate) async fn resolve(
                     definition,
                     &plan.targets[node]["agent"],
                     policy,
+                    gateway,
                 )
                 .await?
                 else {

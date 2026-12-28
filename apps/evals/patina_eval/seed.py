@@ -31,6 +31,7 @@ def seed(
     settings=None,
     gateway=None,
     gateway_owns_writes=False,
+    supports_tools=True,
     split=None,
     nested=None,
 ):
@@ -133,7 +134,7 @@ def seed(
             "capabilities": {
                 "textStreaming": True,
                 "imageInput": True,
-                "tools": True,
+                "tools": supports_tools,
                 "approvals": bool(gateway) and gateway_owns_writes is False,
                 "structuredOutput": False,
             },

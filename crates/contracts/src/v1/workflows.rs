@@ -143,6 +143,7 @@ pub struct WorkflowAgentNode {
     )]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub limits: Option<RunLimits>,
+    /// Requires a per-user catalog and a profile with tools enabled.
     #[serde(default)]
     pub gateway: bool,
     #[serde(

@@ -23,6 +23,12 @@ mod runs;
 #[path = "../common/workflow_gateway.rs"]
 mod workflow_gateway;
 
+async fn enable_tools(f: &Fixture) -> TestResult {
+    query("UPDATE profile_revision SET capabilities=capabilities||'{\"tools\":true}' WHERE profile_id=$1")
+        .bind(&f.profile.0).execute(&f.pool).await?;
+    Ok(())
+}
+
 async fn register_gateway(f: &Fixture, url: &str) -> TestResult {
     crate::ledger::nested_workflow::worker()
         .heartbeat(&f.pool, 120_000)
@@ -183,6 +189,7 @@ async fn invalid_workflow_or_elapsed_deadline_does_not_consume_the_key() -> Test
 #[tokio::test]
 async fn workflow_grant_is_sealed_without_a_plaintext_copy() -> TestResult {
     let fixture = Fixture::new(1, None).await?;
+    enable_tools(&fixture).await?;
     let server = workflow_gateway::Gateway::start().await?;
     let token = "workflow-test-only-bearer";
     let mut wire = submission(&fixture);
@@ -231,6 +238,7 @@ async fn gateway_rotation_fails_only_workflows_with_a_stale_sealed_grant() -> Te
     let fixture = Fixture::new(1, None).await?;
     let pool = &fixture.pool;
     let scope = fixture.scope("tenant");
+    enable_tools(&fixture).await?;
     let server = workflow_gateway::Gateway::start().await?;
     register_gateway(&fixture, &server.url).await?;
     let mut wire = submission(&fixture);

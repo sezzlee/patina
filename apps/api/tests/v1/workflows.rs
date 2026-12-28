@@ -639,6 +639,53 @@ async fn finish_after_provider_wait(
     Ok(())
 }
 
+#[tokio::test]
+async fn pinned_chat_gateway_step_losing_tools_blocks_call_and_readiness() -> TestResult {
+    use patina_store::mcp_tasks::{Destination, Parked, park_call};
+    let f = Fixture::new().await?;
+    query("INSERT INTO profile_revision(profile_id,revision,adapter_kind,adapter,capabilities,settings,deadline_ms,max_output_tokens)
+        SELECT profile_id,2,adapter_kind,adapter,capabilities,settings,60000,max_output_tokens FROM profile_revision WHERE profile_id=$1 AND revision=1")
+        .bind(&f.profile).execute(&f.pool).await?;
+    let mut flow = definition(&f)["definition"].take();
+    flow["definition"]["root"]["gateway"] = json!(true);
+    flow["definition"]["root"]["agent"]["definition"]["profile"]["revision"] = json!(2);
+    let (_gateway, caller) = super::gateway_discovery::workflow_caller(&f, &flow).await?;
+    let (snapshot, pins) = patina_store::workflows::workflow_targets(&f.pool, caller)
+        .await?
+        .ok_or("pin")?;
+    query("UPDATE profile_revision SET capabilities=capabilities||'{\"tools\":false}' WHERE profile_id=$1 AND revision=2")
+        .bind(&f.profile).execute(&f.pool).await?;
+    let result = park_call(
+        &f.pool,
+        caller,
+        uuid::Uuid::now_v7(),
+        "checkpoint",
+        Destination::Workflow {
+            snapshot,
+            index: 0,
+            digest: pins[0]["digest"].as_str().ok_or("digest")?,
+            input: &json!({}),
+        },
+    )
+    .await?;
+    assert_eq!(
+        result,
+        Parked::WorkflowRefused(patina_store::workflows::CallRefusal::Unavailable)
+    );
+    let row = patina_store::admin::readiness::check(&f.pool)
+        .await?
+        .applications
+        .into_iter()
+        .find(|row| row.application_id == caller.application_id)
+        .ok_or("readiness")?;
+    assert!(
+        row.blockers.iter().any(|b| b.contains("step review")),
+        "{:?}",
+        row.blockers
+    );
+    Ok(())
+}
+
 async fn park_called_workflow(
     f: &Fixture,
 ) -> TestResult<(
@@ -648,6 +695,8 @@ async fn park_called_workflow(
     use patina_store::mcp_tasks::{Destination, Parked, park_call};
     let mut flow = definition(f)["definition"].take();
     flow["definition"]["root"]["gateway"] = json!(true);
+    flow["definition"]["root"]["agent"]["definition"]["tools"] =
+        json!({"gateway":["records.set-private-731","records.absent"]});
     let (gateway, caller) = super::gateway_discovery::workflow_caller(f, &flow).await?;
     let (snapshot, pins) = patina_store::workflows::workflow_targets(&f.pool, caller)
         .await?
@@ -725,6 +774,10 @@ async fn nested_approval_remains_bound_to_asking_run() -> TestResult {
     let page = read(&format!("{ROOT}/{inner}/invocations")).await?;
     let invocation = &page.json["invocations"][0];
     assert_eq!(invocation["runId"], json!(step.run_id));
+    assert_eq!(
+        invocation["unavailableTools"],
+        json!([{"name":"records.absent","reason":"not_offered"}])
+    );
     assert_eq!(invocation["pendingInputs"][0]["inputId"], json!(input));
     assert_eq!(invocation["pendingInputs"][0]["source"], "gateway");
 

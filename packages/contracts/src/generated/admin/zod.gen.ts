@@ -509,7 +509,8 @@ export const zGatewayCatalogSettings = z.object({
     recentFailed: z.int(),
     recentRuns: z.int(),
     recentWaiting: z.int(),
-    revision: z.string()
+    revision: z.string(),
+    workflowFleet: zCatalogFleet
 });
 
 export const zGatewayEffect = z.enum(['read', 'write']);

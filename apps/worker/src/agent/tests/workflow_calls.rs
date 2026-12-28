@@ -465,7 +465,7 @@ async fn refusal_session(
         json!({"kind":"map","id":"docs","maxItems":101,"items":{"kind":"literal","value":[]},
                 "body":{"kind":"agent","id":"child","prompt":["read"],
                     "agent":{"type":"inline","definition":{"formatVersion":1,"profile":profile}}}})
-    } else if *reason == CallRefusal::GatewayUnavailable {
+    } else if *reason == CallRefusal::Unavailable {
         json!({"kind":"agent","id":"child","gateway":true,"prompt":["read"],
                    "agent":{"type":"inline","definition":{"formatVersion":1,"profile":profile}}})
     } else {
@@ -574,7 +574,7 @@ async fn workflow_refusals_are_tool_results_and_leave_no_child() -> TestResult {
     for (count, attempts, reason) in [
         (16, 1, CallRefusal::CallLimit),
         (10, 100, CallRefusal::AttemptLimit),
-        (0, 0, CallRefusal::GatewayUnavailable),
+        (0, 0, CallRefusal::Unavailable),
         (0, 0, CallRefusal::InvalidInput),
         (
             0,
@@ -633,8 +633,6 @@ async fn workflow_refusals_are_tool_results_and_leave_no_child() -> TestResult {
                 serde_json::from_str::<Value>(&result)?,
                 json!({"code":"plan_limit_exceeded","details":details})
             );
-        } else if reason == CallRefusal::GatewayUnavailable {
-            assert_eq!(result, "The workflow is unavailable.");
         } else {
             assert_eq!(result, reason.to_string());
         }

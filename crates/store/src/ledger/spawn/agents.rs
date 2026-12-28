@@ -288,17 +288,20 @@ impl Item<'_> {
         }
         let mut missing = Vec::new();
         let grant = if let Some(id) = workflow.filter(|_| r.input["gateway"] == true) {
+            if !target.supports_tools {
+                return Ok(Outcome::AuthorityExceeded);
+            }
             let Some(grant) =
                 crate::gateway::workflow_grant(tx, scope.application_id, WorkflowId(id)).await?
             else {
-                return Ok(Outcome::AuthorityExceeded);
+                return Ok(Outcome::GatewayUnavailable);
             };
             let Some(node) = r.input["nodeId"].as_str() else {
                 return Ok(Outcome::InvalidLimits);
             };
             let Some(sqlx::types::Json(pin)) = query_scalar::<_,Option<sqlx::types::Json<crate::ledger::workflow::AgentGrant>>>(
                 "SELECT user_catalog_agent_rights->$3::text FROM workflow WHERE (application_id,id)=($1,$2)")
-                .bind(scope.application_id.0).bind(id).bind(node).fetch_one(&mut **tx).await? else {return Ok(Outcome::AuthorityExceeded)};
+                .bind(scope.application_id.0).bind(id).bind(node).fetch_one(&mut **tx).await? else {return Ok(Outcome::GatewayUnavailable)};
             candidate.permissions.rights.extend(pin.rights);
             missing = pin.missing;
             Some(grant)

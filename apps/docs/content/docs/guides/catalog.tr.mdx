@@ -125,7 +125,11 @@ Patina yayında kullanıcı araçlarını listelemeden kaydı, kuralları ve ça
 
 Çalışmayacak dallar ve hata yakalayıcıları dahil her doğrudan hedef zorunludur. Eksik, izinsiz veya farklı kaynaktaki araç `403 authority_exceeded` döndürür. İzinli aracın etkisi veya şeması farklıysa `422 unsupported_capability` döner. Ayrı bir iş akışının hedefleri çağrı sırasında, çağıran beklemeye alınmadan önce denetlenir.
 
-`gateway: true` seçilen ajan adımı izinli araçlarla devam eder. Kabulde eksik olan adlar adımın `unavailableTools` alanında görünür. Sonraki değişiklikler bu listeyi etkilemez. Yeniden denemeler ve iç çağrılar ilk teklifi paylaşır ve yetkiyi genişletemez. Tanımı değişmiş doğrudan adım `tool_contract_changed` ile durur. Ajanlar değişmeyen araçları korur, yeni araç edinmez.
+`gateway: true` olan ajan adımlarında seçilen profil revizyonunun `capabilities.tools` değeri `true` olmalıdır. Aksi durumda doğrulama `unsupported_capability` hatası bildirir. Yayımlama ve çalıştırma istekleri aynı hata koduyla HTTP 422 döndürür. Bu kural daha önce yayımlanmış sürümler için de geçerlidir.
+
+Doğrudan araç adımı ajan profili gerektirmez. Gateway çağrısında `timeoutMs` ile geçerli gateway zaman aşımı sınırından kısa olanı uygulanır. Adımın run’ı başlamadan önce geçen süre ve onay bekleme süresi sayılmaz. Gateway’de boş yer açılması veya hız sınırının kalkması için beklenen süre sayılır. Adım planlanırken gateway devre dışıysa veya sabitlenen kataloğa erişilemiyorsa iş akışı `tool_gateway_unavailable` hatasıyla durur.
+
+Ajan adımı izinli araçlarla devam eder. Kabulde eksik olan adlar adımın `unavailableTools` alanında görünür. Liste ilk denemeden önce, yeniden deneme için beklerken ve adım tamamlandıktan sonra aynı kalır. Yeniden denemeler ve iç çağrılar ilk teklifi paylaşır ve yetkiyi genişletemez. Tanımı değişmiş doğrudan adım `tool_contract_changed` ile durur. Ajanlar değişmeyen araçları korur, yeni araç edinmez.
 
 `gatewayOwnsWrites` açıkken kayıtlı gateway yazma yetkisini varsayılan olarak denetler. `approvals: "forward"` adımın onay istemesini sağlar. `"decline"` yazmayı engeller. İletilen özel onayı isteyen run üzerinden okuyup yanıtlayın. Sonucu belirsiz bir yazma işlemi otomatik olarak yinelenmez.
 

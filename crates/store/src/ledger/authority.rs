@@ -33,6 +33,7 @@ pub(super) struct Target {
     allowed_models: Vec<String>,
     max_native_tools: String,
     max_web_search: String,
+    pub(super) supports_tools: bool,
     approvals: bool,
     gateway_owns_writes: bool,
     pub(super) max_model_calls: Option<i32>,
@@ -87,6 +88,7 @@ impl Target {
     ) -> Result<Option<Self>, StoreError> {
         Ok(query_as(concat!("SELECT p.settings,s.execution_policy AS policy,s.agent_body AS agent,s.agent_identity AS identity,
           p.profile_id,p.revision,p.credential_ref,coalesce(k.provider_key_id,k.subscription_account_id) AS credential_id,
+          p.capabilities @> '{\"tools\":true}' AS supports_tools,
           p.allowed_models,a.max_native_tools,a.max_web_search,a.allow_approval_forwarding AS approvals,(a.tool_gateway_url IS NOT NULL AND a.gateway_owns_writes) AS gateway_owns_writes,
           p.max_model_calls,p.max_output_tokens,p.deadline_ms
           FROM application a JOIN session s ON s.application_id=a.id
@@ -107,9 +109,11 @@ impl Target {
         agent: &patina_contracts::v1::AgentDefinition,
         identity: &Value,
         policy: Option<&Value>,
+        gateway: bool,
     ) -> Result<Option<Self>, StoreError> {
-        Ok(query_as(concat!("SELECT p.settings,$4::jsonb AS policy,$5::jsonb AS agent,$6::jsonb AS identity,
+        let target = query_as::<_, Self>(concat!("SELECT p.settings,$4::jsonb AS policy,$5::jsonb AS agent,$6::jsonb AS identity,
           p.profile_id,p.revision,p.credential_ref,coalesce(k.provider_key_id,k.subscription_account_id) AS credential_id,
+          p.capabilities @> '{\"tools\":true}' AS supports_tools,
           p.allowed_models,a.max_native_tools,a.max_web_search,a.allow_approval_forwarding AS approvals,(a.tool_gateway_url IS NOT NULL AND a.gateway_owns_writes) AS gateway_owns_writes,
           p.max_model_calls,p.max_output_tokens,p.deadline_ms
           FROM application a JOIN application_profile ap ON ap.application_id=a.id
@@ -119,7 +123,8 @@ impl Target {
           AND (p.credential_ref IS NULL OR k.provider_key_id IS NOT NULL OR (a.allow_subscription AND k.subscription_account_id IS NOT NULL))
           FOR SHARE OF ap,p"))
           .bind(app).bind(&agent.profile.id.0).bind(i32::try_from(agent.profile.revision.get()).map_err(|_|StoreError::InvalidPolicy)?)
-          .bind(policy).bind(sqlx::types::Json(agent)).bind(identity).fetch_optional(conn).await?)
+          .bind(policy).bind(sqlx::types::Json(agent)).bind(identity).fetch_optional(conn).await?;
+        Ok(target.filter(|t| !gateway || t.supports_tools))
     }
 
     fn subject(&self) -> Result<Subject, StoreError> {
@@ -335,7 +340,7 @@ impl Target {
                 continue;
             }
             let Some(target) =
-                Self::workflow_agent(conn, app, &definition, &identity, None).await?
+                Self::workflow_agent(conn, app, &definition, &identity, None, false).await?
             else {
                 continue;
             };
@@ -451,46 +456,49 @@ pub(crate) async fn resolve_root(
     let mut unavailable = Vec::new();
     if let Some(grant) = gateway {
         let submitted = requested.gateway.ok_or(StoreError::LedgerInvariant)?;
-        let digest = submitted.catalog_digest();
-        match user_catalog::registration(
-            conn,
-            scope,
-            patina_tools::mcp::user_catalog::CatalogScope::Session(run.session_id),
-            run.idempotency_key,
-            grant.registration,
-            digest,
-        )
-        .await?
-        {
-            Registration::Refused(reason) => return Ok(RootAuthority::CatalogRefused(reason)),
-            Registration::Dynamic(pending) => {
-                if !target.permits_gateway() {
-                    return Ok(RootAuthority::Exceeded);
-                }
-                let Some(listed) = requested.listed else {
-                    return Ok(RootAuthority::CatalogRequired(pending));
-                };
-                if let Err(reason) = listed.matches(&pending, submitted) {
-                    return Ok(RootAuthority::CatalogRefused(reason));
-                }
-                unavailable = listed.grant(
-                    &mut a.permissions,
-                    target.requested_gateway_tools(),
-                    |name, ceiling| target.allows_gateway(name, ceiling),
-                );
+        if let Some(digest) = submitted.catalog_digest() {
+            let pending = match user_catalog::registration(
+                conn,
+                scope,
+                patina_tools::mcp::user_catalog::CatalogScope::Session(run.session_id),
+                run.idempotency_key,
+                grant.registration,
+                digest,
+            )
+            .await?
+            {
+                Registration::Refused(reason) => return Ok(RootAuthority::CatalogRefused(reason)),
+                Registration::Dynamic(pending) => pending,
+            };
+            if !target.permits_gateway() {
+                return Ok(RootAuthority::Exceeded);
             }
-            Registration::Static => {
-                if requested.listed.is_some() {
-                    return Ok(RootAuthority::Exceeded);
-                }
-                if target.permits_gateway()
-                    && crate::gateway::catalog::discovery_required(conn, scope.application_id)
-                        .await?
-                {
-                    return Ok(RootAuthority::GatewayDiscoveryRequired);
-                }
-                target.gateway(conn, app, grant, &mut a.permissions).await?;
+            let Some(listed) = requested.listed else {
+                return Ok(RootAuthority::CatalogRequired(pending));
+            };
+            if let Err(reason) = listed.matches(&pending, submitted) {
+                return Ok(RootAuthority::CatalogRefused(reason));
             }
+            unavailable = listed.grant(
+                &mut a.permissions,
+                target.requested_gateway_tools(),
+                |name, ceiling| target.allows_gateway(name, ceiling),
+            );
+        } else {
+            if user_catalog::requires_digest(conn, scope.application_id).await? {
+                return Ok(RootAuthority::CatalogRefused(
+                    patina_tools::mcp::user_catalog::Refusal::MissingDigest,
+                ));
+            }
+            if requested.listed.is_some() {
+                return Ok(RootAuthority::Exceeded);
+            }
+            if target.permits_gateway()
+                && crate::gateway::catalog::discovery_required(conn, scope.application_id).await?
+            {
+                return Ok(RootAuthority::GatewayDiscoveryRequired);
+            }
+            target.gateway(conn, app, grant, &mut a.permissions).await?;
         }
     } else if requested.listed.is_some() {
         return Ok(RootAuthority::Exceeded);

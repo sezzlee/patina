@@ -144,6 +144,7 @@ pub struct PolicyInputs {
     agent_gateway: Option<Value>,
     run_gateway: Option<Value>,
     pub timeout_seconds: i32,
+    pub step_timeout_ms: Option<i32>,
 }
 
 impl PolicyInputs {
@@ -171,6 +172,7 @@ pub(super) const INPUTS: &str = "
     SELECT CASE WHEN s.gateway_target IS NOT NULL THEN jsonb_build_object('mode','allowlist','tools',jsonb_build_array(s.gateway_target#>>'{contract,name}'))
  ELSE p.settings #> '{toolPolicy,gateway}' END AS profile_gateway,s.agent_body#>'{tools,gateway}' AS agent_gateway,
            s.execution_policy #> '{tools,gateway}' AS run_gateway,
+           CASE WHEN s.gateway_target IS NOT NULL THEN (r.input->>'timeoutMs')::integer END AS step_timeout_ms,
            LEAST(a.max_gateway_tool_timeout_seconds,
                  COALESCE((s.execution_policy ->> 'gatewayToolTimeoutSeconds')::integer,
                           (p.settings ->> 'gatewayToolTimeoutSeconds')::integer, 60)) AS timeout_seconds
@@ -617,6 +619,7 @@ mod tests {
                 agent_gateway,
                 run_gateway,
                 timeout_seconds: 60,
+                step_timeout_ms: None,
             };
             assert_eq!(inputs.permits_gateway(), expected);
             assert_eq!(inputs.allows_tool("Lookup", &ceiling), expected);
