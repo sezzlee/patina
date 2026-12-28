@@ -2,8 +2,8 @@
 //! root and parent locks as parking and cancellation.
 use super::{Guard, JoinMode, Outcome, ResultOf, StoreError};
 use crate::{
-    execution::RunFence,
     ledger::Transition,
+    run::fence::RunFence,
     waits::mcp_tasks::{self, Parked},
 };
 use patina_contracts::{ApplicationId, RunId, v1::FailureCode};

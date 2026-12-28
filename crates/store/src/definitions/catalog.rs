@@ -21,7 +21,7 @@ pub async fn workers_compatible(
         "SELECT NOT EXISTS (SELECT FROM worker_registration WHERE NOT draining AND expires_at > clock_timestamp()
             AND adapters ? $1 AND adapters->$1->>'catalogVersion' IS DISTINCT FROM '1')",
     )
-    .bind(crate::execution::ADAPTER)
+    .bind(crate::access::profiles::ADAPTER)
     .fetch_one(connection)
     .await?)
 }

@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use crate::{
     StoreError,
-    execution::{RunFence, lock_run_fence},
+    run::fence::{RunFence, lock_run_fence},
     session::session_files::{session_file_prefix, track_prefix},
 };
 

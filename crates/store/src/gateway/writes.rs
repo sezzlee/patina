@@ -7,7 +7,7 @@ use uuid::Uuid;
 use super::{GrantRow, LiveGateway, catalog, lock_live_grant, open_gateway};
 use crate::{
     StoreError,
-    execution::{RunFence, lock_run_fence},
+    run::fence::{RunFence, lock_run_fence},
 };
 
 #[derive(Clone, Copy)]

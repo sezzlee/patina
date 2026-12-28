@@ -3,7 +3,7 @@ use sqlx::{PgConnection, query, query_as, query_scalar};
 use uuid::Uuid;
 
 use super::{Deadline, Node, Outcome, ResultOf, Root, StoreError, Tx, clock::Time};
-use crate::{access::scope::ActorScope, execution::RunFence};
+use crate::{access::scope::ActorScope, run::fence::RunFence};
 
 #[derive(Clone, Copy)]
 pub enum Wait {

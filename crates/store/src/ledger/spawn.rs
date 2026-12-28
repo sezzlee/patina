@@ -4,7 +4,7 @@
 use crate::{
     StoreError,
     access::scope::ActorScope,
-    execution::RunFence,
+    run::fence::RunFence,
     session::sessions::{AdmissionLock, lock_application_for_admission},
 };
 use patina_contracts::{RunId, SessionId, WorkflowId, v1::AgentSelector};

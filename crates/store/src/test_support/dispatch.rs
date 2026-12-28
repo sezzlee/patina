@@ -3,8 +3,9 @@ use sqlx::PgPool;
 
 use crate::{
     StoreError,
-    box_capacity::{BoxHosting, Dispatch},
-    execution::{ClaimedRun, WorkerRegistration, dispatch_run_with_session_host},
+    box_capacity::hosting::{BoxHosting, Dispatch},
+    execution::{dispatch_run_with_session_host, fleet::WorkerRegistration},
+    run::claim::ClaimedRun,
 };
 
 /// Claim work without a box host. Only idle dispatch returns None.

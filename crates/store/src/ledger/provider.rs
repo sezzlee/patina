@@ -11,7 +11,8 @@ use crate::{
     StoreError,
     access::scope::ActorScope,
     accounting::costs::{self, Generation, ModelCallId},
-    execution::{self, RunFence},
+    execution,
+    run::fence::RunFence,
     session::sessions::{AdmissionLock, lock_application_for_admission},
 };
 

@@ -12,7 +12,7 @@ use super::{
 };
 use crate::{
     access::scope::ActorScope,
-    execution::RunFence,
+    run::fence::RunFence,
     session::sessions::{AdmissionLock, lock_application_for_admission},
 };
 use patina_contracts::{RunId, v1::AgentSelector};

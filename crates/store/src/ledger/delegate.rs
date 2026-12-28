@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     access::scope::ActorScope,
-    execution::RunFence,
+    run::fence::RunFence,
     run::{
         evidence::{FinishedTool, finish_tool},
         run_steps::{AppendStep, StepKind, append_locked},

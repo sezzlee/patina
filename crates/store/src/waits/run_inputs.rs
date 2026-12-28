@@ -1,8 +1,8 @@
 // file-length-exemption: Input creation, answers and expiry use the same binding to resume the waiting call.
 use crate::{
     StoreError,
-    execution::RunFence,
     gateway::{GrantKey, external_writes, writes},
+    run::fence::RunFence,
     session::sessions::ActorScope,
 };
 use chrono::{DateTime, Utc};

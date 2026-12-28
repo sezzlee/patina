@@ -2,7 +2,37 @@ use serde_json::Value;
 use sqlx::{FromRow, PgPool, query_as, query_scalar};
 use uuid::Uuid;
 
-use crate::{StoreError, execution::RunFence};
+use crate::{StoreError, run::fence::RunFence};
+
+#[derive(FromRow)]
+pub struct SealedProviderKey {
+    pub provider: String,
+    pub sealed_secret: Vec<u8>,
+    pub key_id: String,
+}
+
+pub async fn find_provider_key(
+    pool: &PgPool,
+    run: RunFence,
+    name: &str,
+) -> Result<Option<SealedProviderKey>, StoreError> {
+    Ok(query_as(
+        "SELECT key.provider, key.sealed_secret, key.key_id FROM run r
+         JOIN session s ON (s.application_id, s.id) = (r.application_id, r.session_id)
+         LEFT JOIN profile_revision p ON (p.profile_id, p.revision) = (s.profile_id, s.profile_revision)
+         JOIN provider_key key ON p.credential_ref = 'apikey:' || key.name
+         JOIN attempt a ON a.run_id = r.id AND a.fence = r.fence AND a.provider_key_id = key.id
+         WHERE r.application_id = $1 AND r.id = $2 AND r.fence = $3
+           AND r.status = 'running' AND r.lease_expires_at > clock_timestamp()
+           AND key.name = $4 AND key.revoked_at IS NULL",
+    )
+    .bind(run.application_id.0)
+    .bind(run.run_id.0)
+    .bind(run.fence)
+    .bind(name)
+    .fetch_optional(pool)
+    .await?)
+}
 
 #[derive(FromRow)]
 pub struct ClaimedKeyCheck {

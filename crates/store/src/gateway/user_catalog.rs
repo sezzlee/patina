@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use super::{GrantRow, LiveGateway, catalog, writes};
-use crate::execution::RunFence;
+use crate::run::fence::RunFence;
 use patina_contracts::{
     RunId,
     v1::{

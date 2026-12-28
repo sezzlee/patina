@@ -20,8 +20,8 @@ use zeroize::Zeroizing;
 
 use crate::{
     StoreError,
-    execution::{RunFence, lock_run_fence},
     gateway::GrantKey,
+    run::fence::{RunFence, lock_run_fence},
     run::run_steps::{AppendStep, StepKind, append_locked},
 };
 

@@ -7,7 +7,36 @@ use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 use sqlx::FromRow;
 
+use super::profiles::ADAPTER;
 use crate::StoreError;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoxToolAccess {
+    None,
+    Full,
+}
+
+impl BoxToolAccess {
+    #[must_use]
+    pub fn enabled(self) -> bool {
+        self == Self::Full
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EffectiveSearchMode {
+    Cached,
+    Live,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EffectiveWebSearch {
+    Off,
+    Enabled {
+        mode: EffectiveSearchMode,
+        domains: Vec<String>,
+    },
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EnvelopeViolation {
@@ -331,9 +360,7 @@ pub(crate) fn effective_web_search(
     settings: &Value,
     execution_policy: Option<&Value>,
     max_web_search: &str,
-) -> crate::execution::EffectiveWebSearch {
-    use crate::execution::{EffectiveSearchMode, EffectiveWebSearch};
-
+) -> EffectiveWebSearch {
     let Some(maximum) = web_search_mode(max_web_search) else {
         return EffectiveWebSearch::Off;
     };
@@ -377,9 +404,7 @@ pub(crate) fn box_tool_access(
     enabled: bool,
     execution_policy: Option<&Value>,
     maximum: &str,
-) -> crate::execution::BoxToolAccess {
-    use crate::execution::BoxToolAccess;
-
+) -> BoxToolAccess {
     if enabled
         && native_tools(maximum) == Some(NativeTools::Full)
         && execution_policy.is_none_or(|p| {
@@ -400,10 +425,10 @@ pub(crate) fn refuse_policy(
     settings: &Value,
     policy: Option<&Value>,
 ) -> Result<Option<PolicyRefusal>, StoreError> {
-    let rust_box = adapter == crate::execution::ADAPTER
+    let rust_box = adapter == ADAPTER
         && patina_contracts::admin::SandboxMode::from_settings(settings)
             != patina_contracts::admin::SandboxMode::Off;
-    if policy.is_some() && adapter != crate::execution::ADAPTER {
+    if policy.is_some() && adapter != ADAPTER {
         return Ok(Some(PolicyRefusal::PolicyUnsupported));
     }
     let subscription = credential_ref.and_then(SubscriptionProvider::split_credential_ref);
@@ -422,19 +447,17 @@ pub(crate) fn refuse_policy(
         if !violations.is_empty() {
             return Ok(Some(PolicyRefusal::PolicyOutsideEnvelope { violations }));
         }
-        if adapter == crate::execution::ADAPTER
+        if adapter == ADAPTER
             && !rust_box
             && (policy.tools.native == Some(NativeTools::Full) || policy.network.is_some())
         {
             return Ok(Some(PolicyRefusal::PolicyUnsupported));
         }
         if policy.approvals == Some(Approvals::Forward)
-            && (adapter != crate::execution::ADAPTER || policy.gateway_approval_kind.is_none())
+            && (adapter != ADAPTER || policy.gateway_approval_kind.is_none())
         {
             Some(UnsupportedFeature::ApprovalForwarding)
-        } else if adapter != crate::execution::ADAPTER
-            && policy.tools.gateway.is_some_and(|g| g.grants_tools())
-        {
+        } else if adapter != ADAPTER && policy.tools.gateway.is_some_and(|g| g.grants_tools()) {
             Some(UnsupportedFeature::Gateway)
         } else {
             None
@@ -444,10 +467,10 @@ pub(crate) fn refuse_policy(
             .pointer("/toolPolicy/gateway")
             .map(GatewayPolicy::deserialize)
             .transpose()?
-            .filter(|gateway| adapter != crate::execution::ADAPTER && gateway.grants_tools())
+            .filter(|gateway| adapter != ADAPTER && gateway.grants_tools())
             .map(|_| UnsupportedFeature::Gateway)
     };
-    let unsupported_subscription = subscription.is_some() && adapter != crate::execution::ADAPTER;
+    let unsupported_subscription = subscription.is_some() && adapter != ADAPTER;
     Ok(feature
         .or(unsupported_subscription.then_some(UnsupportedFeature::Subscription))
         .map(PolicyRefusal::UnsupportedFeature))

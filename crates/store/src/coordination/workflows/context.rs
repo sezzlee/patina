@@ -8,7 +8,7 @@ use sqlx::{FromRow, PgPool, query, query_as};
 use uuid::Uuid;
 
 use super::{WorkflowStoreError, append_events};
-use crate::execution::{RunFence, lock_run_fence};
+use crate::run::fence::{RunFence, lock_run_fence};
 
 #[derive(FromRow)]
 pub struct WorkflowTurn {

@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use crate::{
     StoreError,
-    execution::{RunFence, lock_run_fence},
+    run::fence::{RunFence, lock_run_fence},
 };
 
 pub struct KeeperLease {

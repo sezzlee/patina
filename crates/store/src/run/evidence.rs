@@ -4,7 +4,7 @@ use patina_contracts::{
     v1::{ExecutionRoots, ExecutionTree},
 };
 
-use crate::{StoreError, execution::RunFence};
+use crate::{StoreError, run::fence::RunFence};
 use sqlx::{PgPool, query};
 use uuid::Uuid;
 

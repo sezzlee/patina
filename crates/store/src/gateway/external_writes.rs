@@ -11,7 +11,7 @@ use uuid::Uuid;
 use super::writes::{self, PendingWrite};
 use crate::{
     StoreError,
-    execution::{RunFence, lock_run_fence},
+    run::fence::{RunFence, lock_run_fence},
 };
 
 #[derive(Clone, Copy)]

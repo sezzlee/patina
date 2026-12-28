@@ -4,11 +4,11 @@ use sqlx::PgPool;
 
 use crate::{
     accounting::costs::{Completion, Purpose, WebSearchUsage},
-    execution::RunFence,
     ledger::{
         Outcome,
         provider::{self, Checkpoint, Decision, Observation, Receipt, Request, Settlement},
     },
+    run::fence::RunFence,
 };
 
 type TestResult<T> = Result<T, Box<dyn std::error::Error>>;

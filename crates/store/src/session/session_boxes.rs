@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 use crate::{
     StoreError,
-    execution::{QueuedRun, RunFence},
+    run::{claim::QueuedRun, fence::RunFence},
 };
 
 const DEFAULT_IDLE_MS: i32 = 86_400_000;
@@ -192,7 +192,7 @@ async fn reserve_on_host(
     .bind(run.run_id.0)
     .bind(id)
     .bind(idle_ms)
-    .bind(i64::from(crate::box_capacity::BOX_PREPARE_TIMEOUT_MS) + 70_000)
+    .bind(i64::from(crate::box_capacity::preparation::BOX_PREPARE_TIMEOUT_MS) + 70_000)
     .execute(tx)
     .await?;
     Ok(Placement::Persistent(Reservation {

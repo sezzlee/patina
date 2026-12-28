@@ -3,7 +3,7 @@ use sqlx::{PgConnection, query, query_as, query_scalar};
 use uuid::Uuid;
 
 use super::{Deadline, Guard, Outcome, StoreError, Transition, clock::Time};
-use crate::execution::RunFence;
+use crate::run::fence::RunFence;
 
 pub(crate) enum PoolState {
     Stopped,

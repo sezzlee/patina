@@ -1,6 +1,6 @@
 //! Caller bindings are read under the caller's existing fence. The park and
 //! spawn paths already hold their locks, so this lookup takes no row locks.
-use crate::{StoreError, execution::RunFence};
+use crate::{StoreError, run::fence::RunFence};
 use serde_json::Value;
 use sqlx::{FromRow, PgConnection, query_as};
 use uuid::Uuid;

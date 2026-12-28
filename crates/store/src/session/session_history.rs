@@ -6,7 +6,7 @@ use sqlx::{
     AssertSqlSafe, FromRow, PgConnection, PgPool, query, query_as, query_scalar, types::Json,
 };
 
-use crate::{StoreError, execution::RunFence};
+use crate::{StoreError, run::fence::RunFence};
 
 pub struct HistoryItem {
     pub turn_first_seq: i64,

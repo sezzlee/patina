@@ -5,7 +5,7 @@ use sqlx::{PgConnection, PgPool, query, query_as, types::Json};
 
 use crate::{
     StoreError,
-    execution::{RunFence, lock_run_fence},
+    run::fence::{RunFence, lock_run_fence},
 };
 
 #[derive(sqlx::FromRow)]

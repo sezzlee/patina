@@ -13,8 +13,8 @@ use zeroize::Zeroizing;
 use super::{bearer_associated_data, content_associated_data};
 use crate::{
     StoreError,
-    execution::RunFence,
     gateway::{GrantKey, oauth::KeyRing},
+    run::fence::RunFence,
 };
 
 /// Why a run's server selection was refused at acceptance.

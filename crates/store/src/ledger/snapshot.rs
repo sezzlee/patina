@@ -1,5 +1,5 @@
 use super::{CounterCapacity, Dimension, Root, StoreError};
-use crate::{access::scope::ActorScope, execution::RunFence};
+use crate::{access::scope::ActorScope, run::fence::RunFence};
 use chrono::{DateTime, Utc};
 use patina_contracts::{
     ApplicationId,

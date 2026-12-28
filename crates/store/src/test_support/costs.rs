@@ -7,7 +7,7 @@ use crate::{
     accounting::costs::{
         Completion, ModelCallId, Purpose, WebSearchUsage, finish_observed_call, insert_call,
     },
-    execution::RunFence,
+    run::fence::RunFence,
 };
 
 /// Insert a charge and its priced call for reports with arbitrary model and credential fixtures.
