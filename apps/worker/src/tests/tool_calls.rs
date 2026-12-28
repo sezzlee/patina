@@ -1145,7 +1145,7 @@ struct FakeTools {
 
 #[tokio::test]
 async fn resume_reuses_model_response_and_committed_tool_result_after_handover() -> TestResult {
-    use patina_store::execution::{claim_run, recover_expired_runs};
+    use patina_store::{execution::recover_expired_runs, test_support::claim_run};
 
     let fixture = Fixture::new(None).await?;
     let run = fixture.enqueue(120_000).await?;
@@ -1677,7 +1677,7 @@ fn assert_warning_replayed(first_provider: &ProviderScript, provider: &ProviderS
 
 #[tokio::test]
 async fn long_profiles_resume_the_warning_boundary_after_handover() -> TestResult {
-    use patina_store::execution::{claim_run, recover_expired_runs};
+    use patina_store::{execution::recover_expired_runs, test_support::claim_run};
 
     let fixture = Fixture::new(None).await?;
     let run = fixture.enqueue(120_000).await?;
@@ -3235,8 +3235,9 @@ pub(crate) async fn claim_box_tool_run(
     use super::{LEASE, QUEUE};
     use patina_store::{
         box_capacity::Dispatch,
-        execution::{claim_with_ready_box, dispatch_run},
+        execution::claim_with_ready_box,
         sessions::{CreateSessionOutcome, create_session},
+        test_support::dispatch_run,
     };
 
     let fixture = Fixture::new(None).await?;
@@ -4575,7 +4576,8 @@ async fn park_native(fixture: &Fixture) -> TestResult<(ClaimedRun, ProviderScrip
 async fn ready_native(fixture: &Fixture) -> TestResult<ClaimedRun> {
     use patina_store::{
         box_capacity::{BoxHosting, Dispatch},
-        execution::{claim_with_ready_box, dispatch_run},
+        execution::claim_with_ready_box,
+        test_support::dispatch_run,
     };
     let worker = fixture.registration(true).await?;
     let app = Some(fixture.app);
@@ -4935,7 +4937,7 @@ async fn on_demand_preparation_uses_remaining_budget_and_counts_only_current_fai
 {
     use patina_store::{
         box_capacity::{BoxHosting, Dispatch, record_box_start_failure, release_box_preparation},
-        execution::dispatch_run,
+        test_support::dispatch_run,
     };
     let fixture = sandbox_fixture("on_demand").await?;
     let id = fixture.enqueue(60_000).await?;

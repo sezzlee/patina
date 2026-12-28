@@ -10,9 +10,10 @@ use patina_contracts::{ApplicationId, v1::RunResult};
 use patina_store::{
     execution::{
         FinishState, Finished, RunFence, WorkerBoxCapacity, WorkerRegistration, append_run_event,
-        claim_run, finish_run,
+        finish_run,
     },
     notifications::RunWakeups,
+    test_support::claim_run,
 };
 use serde_json::{Value, json};
 use sqlx::{query, query_scalar};

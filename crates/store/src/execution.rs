@@ -497,68 +497,6 @@ mod fair_dispatch;
 pub(crate) use fair_dispatch::mapped_provider_scopes;
 use fair_dispatch::{DispatchScope, next_fair_run};
 
-pub async fn claim_run(
-    pool: &PgPool,
-    worker: &WorkerRegistration,
-    application: Option<ApplicationId>,
-    lease_ms: i32,
-    max_queue_ms: i32,
-) -> Result<Option<ClaimedRun>, StoreError> {
-    claim_scoped_run(
-        pool,
-        worker,
-        DispatchScope {
-            adapter: ADAPTER,
-            application,
-        },
-        lease_ms,
-        max_queue_ms,
-    )
-    .await
-}
-
-async fn claim_scoped_run(
-    pool: &PgPool,
-    worker: &WorkerRegistration,
-    scope: DispatchScope<'_>,
-    lease_ms: i32,
-    max_queue_ms: i32,
-) -> Result<Option<ClaimedRun>, StoreError> {
-    match dispatch_scoped_run(
-        pool,
-        worker,
-        scope,
-        lease_ms,
-        max_queue_ms,
-        BoxDispatch::Unavailable,
-    )
-    .await?
-    {
-        Dispatch::Claimed(run) => Ok(Some(*run)),
-        Dispatch::Idle | Dispatch::PrepareBox(_) => Ok(None),
-    }
-}
-
-pub async fn dispatch_run(
-    pool: &PgPool,
-    worker: &WorkerRegistration,
-    application: Option<ApplicationId>,
-    lease_ms: i32,
-    max_queue_ms: i32,
-    box_hosting: Option<BoxHosting>,
-) -> Result<Dispatch, StoreError> {
-    dispatch_run_with_session_host(
-        pool,
-        worker,
-        application,
-        lease_ms,
-        max_queue_ms,
-        box_hosting,
-        None,
-    )
-    .await
-}
-
 pub async fn dispatch_run_with_session_host(
     pool: &PgPool,
     worker: &WorkerRegistration,
@@ -2063,11 +2001,12 @@ mod tests {
         connect,
         runs::{AcceptRunOutcome, RunAdmission, accept_run},
         sessions::{ActorScope, CreateSessionOutcome, create_session},
+        test_support::claim_run,
     };
 
     use super::{
         ADAPTER, EffectiveSearchMode, EffectiveWebSearch, FinishState, Finished,
-        WorkerRegistration, claim_run, finish_run,
+        WorkerRegistration, finish_run,
     };
 
     type TestResult<T = ()> = Result<T, Box<dyn Error>>;

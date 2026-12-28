@@ -4,9 +4,10 @@ use patina_runtime::authority::Restrictions;
 use patina_store::{
     PolicyRefusal,
     admin::applications::{UpdateApplication, update_application},
-    execution::{WorkerRegistration, claim_run},
+    execution::WorkerRegistration,
     ledger::{Call, spawn},
     runs::{AcceptRunOutcome, accept_run},
+    test_support::claim_run,
 };
 use serde_json::{Value, json};
 

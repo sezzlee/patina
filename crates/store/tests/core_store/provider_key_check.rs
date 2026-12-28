@@ -4,11 +4,12 @@ use patina_store::{
         provider_keys::{self, RequestCheck},
         subscriptions::{self, RequestRefresh},
     },
-    execution::{Finished, WorkerRegistration, claim_run, finish_run},
+    execution::{Finished, WorkerRegistration, finish_run},
     provider_key_check::{
         ClaimedKeyCheck, KeyCheckOutcome, RecordedKeyCheck, claim_key_check, record_key_check,
         request_key_check_for_run,
     },
+    test_support::claim_run,
 };
 use serde_json::json;
 use sqlx::{PgPool, query, query_as, query_scalar};

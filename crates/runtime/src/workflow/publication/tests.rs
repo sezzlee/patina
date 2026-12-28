@@ -1,6 +1,6 @@
 use super::*;
 use crate::workflow::{
-    WorkflowEvaluation, WorkflowInvocationOutcome, canonical_digest, evaluate_workflow,
+    WorkflowEvaluation, WorkflowInvocationOutcome, canonical_digest, evaluate_with_rounds,
     invocation_bound, output_validator,
 };
 use patina_contracts::v1::validate_workflow_output_schema;
@@ -255,11 +255,12 @@ fn evaluation_renders_new_inputs_and_the_whole_second_branch_then_returns_ordere
     let limits = workflow.limits.as_ref().unwrap();
     assert_eq!(invocation_bound(&workflow, limits).unwrap(), 4);
     let run = |outcomes: &_| {
-        evaluate_workflow(
+        evaluate_with_rounds(
             &workflow,
             &json!({"document":"new","policy":"rules"}),
             outcomes,
             limits.max_invocations,
+            &mut BTreeMap::new(),
         )
     };
     let mut outcomes = BTreeMap::new();

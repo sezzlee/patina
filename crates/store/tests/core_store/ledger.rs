@@ -121,7 +121,7 @@ async fn ledger_readiness_requires_maintenance_even_on_draining_workers() -> Tes
         .bind(worker.instance_id).execute(&mut *tx).await?;
     tx.commit().await?;
     assert!(
-        execution::claim_run(&f.pool, &worker, Some(f.id), 120_000, 120_000)
+        patina_store::test_support::claim_run(&f.pool, &worker, Some(f.id), 120_000, 120_000)
             .await?
             .is_none()
     );

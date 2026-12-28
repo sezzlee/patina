@@ -1,28 +1,40 @@
 use super::*;
 use patina_contracts::admin::ModelCallUsage;
-use patina_store::costs::{ModelCall, finish_model_call, start_model_call};
+use patina_store::{
+    costs::{Completion, WebSearchUsage},
+    ledger::{
+        Outcome,
+        provider::{Observation, Receipt, Settlement, settle_for_worker},
+    },
+    test_support::{
+        finish_model_call,
+        provider::{measure, request, send},
+        seed_model_call,
+    },
+};
 
-async fn metered_ordinary() -> TestResult<(Fixture, ClaimedRun)> {
+async fn metered_ordinary() -> TestResult<(Fixture, ClaimedRun, Receipt)> {
     let (f, _) = setup().await?;
+    query("UPDATE profile_revision SET settings=settings||'{\"model\":\"gpt-4.1\"}' WHERE profile_id=$1")
+        .bind(&f.profile.0).execute(&f.pool).await?;
     super::super::ordinary(&f, "tenant", "ordinary").await?;
     let registration = worker(&f).await?;
     let run = claim_run(&f.pool, &registration, Some(f.id), 60_000, 120_000)
         .await?
         .ok_or("missing claim")?;
     registration.expire(&f.pool).await?;
-    Ok((f, run))
+    let mut input = request(run.fence, 1);
+    input.model = "gpt-4.1";
+    input.recovery_input = Some(20);
+    let receipt = send(&f.pool, run.fence, input).await?;
+    Ok((f, run, receipt))
 }
 
 #[tokio::test]
 async fn abandoned_cost_survives_maintenance_until_exact_usage() -> TestResult {
-    use patina_store::costs::{cost_report, reserve_recovery_cost, run_cost_report, top_cost_runs};
-    let (f, run) = metered_ordinary().await?;
+    use patina_store::costs::{cost_report, run_cost_report, top_cost_runs};
+    let (f, run, receipt) = metered_ordinary().await?;
     let pool = &f.pool;
-    let ModelCall::Started(call) = start_model_call(pool, run.fence, "gpt-4.1", false).await?
-    else {
-        return Err("call denied".into());
-    };
-    reserve_recovery_cost(pool, call, 20).await?;
     finish_run(pool, run.fence, Finished::Cancelled).await?;
     let today = Utc::now().date_naive();
     let filter = serde_json::from_value(
@@ -66,55 +78,78 @@ async fn abandoned_cost_survives_maintenance_until_exact_usage() -> TestResult {
         cache_write_tokens: Some(0),
         ..Default::default()
     };
-    finish_model_call(pool, call, &usage).await?;
-    finish_model_call(pool, call, &usage).await?;
+    assert_eq!(
+        measure(pool, receipt, &usage).await?,
+        Outcome::Applied(Settlement { estimated: false })
+    );
+    assert_eq!(
+        measure(pool, receipt, &usage).await?,
+        Outcome::Replayed(Settlement { estimated: false })
+    );
     check("0.00001", Some(0.0)).await?;
     Ok(())
 }
 
 #[tokio::test]
 async fn execution_totals_reconcile_late_measurements_and_search_once() -> TestResult {
-    use patina_store::{
-        costs::{
-            WebSearchUsage, finish_model_call_with_web_search, interrupt_model_call,
-            reserve_recovery_cost,
-        },
-        evidence::{Access, tree},
-    };
-    let (f, run) = metered_ordinary().await?;
-    let ModelCall::Started(call) = start_model_call(&f.pool, run.fence, "gpt-4.1", false).await?
-    else {
-        return Err("call denied".into());
-    };
+    use patina_store::evidence::{Access, tree};
+    let (f, run, receipt) = metered_ordinary().await?;
     let totals = async || -> TestResult<Value> {
         let trace = tree(&f.pool, Access::Operator(f.id), run.fence.run_id.0)
             .await?
             .unwrap();
         Ok(json!(trace)["totals"][0].clone())
     };
-    reserve_recovery_cost(&f.pool, call, 20).await?;
-    interrupt_model_call(&f.pool, call).await?;
+    assert_eq!(
+        settle_for_worker(
+            &f.pool,
+            receipt,
+            Observation::Usage {
+                usage: &ModelCallUsage::default(),
+                search: WebSearchUsage::default(),
+                estimated_output: None,
+                completion: Completion {
+                    stop: Some("interrupted"),
+                    ..Default::default()
+                },
+                response: None,
+            }
+        )
+        .await?,
+        Outcome::Applied(Settlement { estimated: true })
+    );
     let partial = totals().await?;
     assert_eq!(partial["estimatedInputTokens"], 20);
     assert!(partial["inputTokens"].is_null());
     assert!(partial["costUsd"].is_null());
-    for _ in 0..2 {
-        finish_model_call_with_web_search(
-            &f.pool,
-            call,
-            &ModelCallUsage {
-                input_tokens: Some(5),
-                output_tokens: Some(0),
-                cache_read_tokens: Some(0),
-                cache_write_tokens: Some(0),
-                ..Default::default()
-            },
-            WebSearchUsage {
-                requests: Some(2),
-                grounded_prompts: None,
-            },
-        )
-        .await?;
+    for expected in [
+        Outcome::Applied(Settlement { estimated: false }),
+        Outcome::Replayed(Settlement { estimated: false }),
+    ] {
+        assert_eq!(
+            settle_for_worker(
+                &f.pool,
+                receipt,
+                Observation::Usage {
+                    usage: &ModelCallUsage {
+                        input_tokens: Some(5),
+                        output_tokens: Some(0),
+                        cache_read_tokens: Some(0),
+                        cache_write_tokens: Some(0),
+                        ..Default::default()
+                    },
+                    search: WebSearchUsage {
+                        requests: Some(2),
+                        grounded_prompts: None,
+                    },
+                    estimated_output: None,
+                    completion: Completion::default(),
+                    response: None,
+                }
+            )
+            .await?,
+            expected
+        );
     }
     let exact = totals().await?;
     assert_eq!(exact["modelCalls"], 1);
@@ -129,7 +164,7 @@ async fn execution_totals_reconcile_late_measurements_and_search_once() -> TestR
 #[tokio::test]
 async fn cache_excludes_one_first_call_per_workflow_child_and_never_warns_on_the_root_total()
 -> TestResult {
-    use patina_store::costs::{cost_report, start_model_call};
+    use patina_store::costs::cost_report;
     let mut scenario = Scenario::new(json!({"kind":"map","id":"documents","maxItems":3,
         "items":{"kind":"input","path":[]},"body":agent()}))
     .await?;
@@ -138,11 +173,7 @@ async fn cache_excludes_one_first_call_per_workflow_child_and_never_warns_on_the
         let run = scenario.claim().await?;
         let pool = &scenario.fixture.pool;
         for cached in [0, read] {
-            let ModelCall::Started(call) =
-                start_model_call(pool, run.fence, "fixture", false).await?
-            else {
-                return Err("expected call".into());
-            };
+            let call = seed_model_call(pool, run.fence, "fixture", false).await?;
             finish_model_call(
                 pool,
                 call,

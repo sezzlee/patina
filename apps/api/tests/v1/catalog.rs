@@ -591,9 +591,10 @@ async fn team_catalog_member_keeps_the_selected_version_after_publication_and_ar
 #[tokio::test]
 async fn team_snapshot_allows_answering_a_woken_member() -> TestResult {
     use patina_store::{
-        execution::{WorkerRegistration, claim_run},
+        execution::WorkerRegistration,
         mcp_tasks::{Destination, Parked, park_call},
         teams,
+        test_support::claim_run,
     };
     let f = Fixture::new().await?;
     query("UPDATE profile_revision SET settings=settings||'{\"askUser\":true,\"callModels\":[\"fixture\"]}', deadline_ms=60000 WHERE profile_id=$1")

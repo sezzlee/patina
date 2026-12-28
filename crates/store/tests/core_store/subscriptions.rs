@@ -8,12 +8,13 @@ use patina_store::{
         provider_capacity::{self, SetCredentialCapacity},
         subscriptions::{self, CreateSubscriptionAccount, SubmitLoginCallback},
     },
-    execution::{Finished, WorkerRegistration, claim_run, finish_run},
+    execution::{Finished, WorkerRegistration, finish_run},
     subscriptions::{
         PasteLogin, PasteLoginUpdate, SignInUpdate, SubscriptionChore, claim_subscription_chore,
         complete_subscription_login, read_paste_login, read_subscription_sign_in,
         record_paste_login, record_subscription_login_code, release_subscription_chore,
     },
+    test_support::claim_run,
 };
 use sqlx::{PgPool, query, query_as, query_scalar, raw_sql};
 use uuid::Uuid;

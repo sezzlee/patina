@@ -5,7 +5,9 @@ use patina_contracts::{
     WorkflowId,
     v1::{PositiveInt, SubmitWorkflowRequest, WorkflowEventBody, WorkflowStatus},
 };
-use patina_runtime::workflow::{WorkflowEvaluation, WorkflowInvocationRequest, evaluate_workflow};
+use patina_runtime::workflow::{
+    WorkflowEvaluation, WorkflowInvocationRequest, evaluate_with_rounds,
+};
 use patina_store::sessions::ActorScope;
 use patina_store::test_support::workflow_gateway;
 use patina_store::workflows::{
@@ -51,11 +53,12 @@ fn submission(fixture: &Fixture) -> Value {
 }
 
 fn evaluate(request: &SubmitWorkflowRequest) -> TestResult<Vec<WorkflowInvocationRequest<'_>>> {
-    let WorkflowEvaluation::NeedsInvocations(requests) = evaluate_workflow(
+    let WorkflowEvaluation::NeedsInvocations(requests) = evaluate_with_rounds(
         request.definition.inline().ok_or("expected inline")?,
         &request.input,
         &BTreeMap::new(),
         request.limits.max_invocations,
+        &mut BTreeMap::new(),
     ) else {
         return Err("expected ready invocations".into());
     };

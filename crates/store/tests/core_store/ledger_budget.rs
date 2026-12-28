@@ -6,24 +6,13 @@ use patina_contracts::{
     v1::{LimitReason, ResumeRunRequest},
 };
 use patina_store::{
-    costs::{Completion, Purpose, WebSearchUsage},
+    costs::{Completion, WebSearchUsage},
     execution::RunFence,
     ledger::{Reader, provider::*, resource_snapshot},
     limit_waits::{Resume, park, resume},
     mcp_tasks::Parked,
+    test_support::provider::{request, send},
 };
-
-fn request(run: RunFence, step: i64) -> Request<'static> {
-    Request {
-        generation: Purpose::Main.generation(run, step, ""),
-        delegation: None,
-        model: "fixture",
-        subscription: false,
-        recovery_input: Some(1),
-        checkpoint: b"request",
-        context_remaining: None,
-    }
-}
 
 impl Tree {
     fn lead_run(&self) -> RunFence {
@@ -45,15 +34,7 @@ impl Tree {
     }
 
     async fn send(&self, run: RunFence, input: Request<'_>) -> TestResult<Receipt> {
-        let pool = &self.f.pool;
-        let Outcome::Applied(Checkpoint::Pending(d)) = checkpoint(pool, run, input).await? else {
-            return Err("checkpoint refused".into());
-        };
-        let Outcome::Applied(receipt) = authorize(pool, &d).await? else {
-            return Err("authorization refused".into());
-        };
-        assert_eq!(dispatch(pool, run, receipt).await?, Outcome::Applied(()));
-        Ok(receipt)
+        send(&self.f.pool, run, input).await
     }
 
     async fn observe(

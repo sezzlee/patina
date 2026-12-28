@@ -177,8 +177,8 @@ fn without_sample_time(mut run: Value) -> Value {
 async fn single_step_wait_matches_polling_and_persisted_events() -> TestResult {
     use patina_contracts::v1::{RunResult, WebCitation};
     use patina_store::{
-        costs::{ModelCall, finish_model_call, start_model_call},
-        execution::{Finished, WorkerRegistration, append_run_event, claim_run, finish_run},
+        execution::{Finished, WorkerRegistration, append_run_event, finish_run},
+        test_support::{claim_run, finish_model_call, seed_model_call},
     };
 
     let fixture = Fixture::new().await?;
@@ -229,11 +229,7 @@ async fn single_step_wait_matches_polling_and_persisted_events() -> TestResult {
     let citation = "https://example.com/private";
     let complete = async {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        let ModelCall::Started(call) =
-            start_model_call(&fixture.pool, run.fence, "gpt-4.1", false).await?
-        else {
-            return Err("expected model call".into());
-        };
+        let call = seed_model_call(&fixture.pool, run.fence, "gpt-4.1", false).await?;
         finish_model_call(
             &fixture.pool,
             call,
@@ -1979,8 +1975,9 @@ async fn submit_seals_the_caller_bearer_for_a_registered_mcp_server() -> TestRes
 #[tokio::test]
 async fn box_wait_is_application_scoped_and_requires_no_input() -> TestResult {
     use patina_store::{
-        execution::{WorkerRegistration, claim_run},
+        execution::WorkerRegistration,
         mcp_tasks::{Destination, Parked, park_call},
+        test_support::claim_run,
     };
     let fixture = Fixture::new().await?;
     query("UPDATE profile_revision SET credential_ref=NULL,deadline_ms=60000 WHERE profile_id=$1")

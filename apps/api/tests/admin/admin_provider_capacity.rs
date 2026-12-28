@@ -8,8 +8,9 @@ use chrono::{TimeZone as _, Utc};
 use patina_api::router_with_admin;
 use patina_contracts::{ApplicationId, v1::RunResult};
 use patina_store::{
-    execution::{FinishState, Finished, RunFence, WorkerRegistration, claim_run, finish_run},
+    execution::{FinishState, Finished, RunFence, WorkerRegistration, finish_run},
     provider_capacity::{CooldownReason, record_run_cooldown},
+    test_support::claim_run,
 };
 use serde_json::{Value, json};
 use sqlx::{query, query_scalar};

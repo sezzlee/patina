@@ -9,11 +9,14 @@ use chrono::{Datelike as _, Days, NaiveDate, Utc};
 use patina_api::router_with_admin;
 use patina_contracts::{ApplicationId, admin::ModelCallUsage, v1::RunResult};
 use patina_store::{
-    costs::{
-        ModelCall, ModelCallId, WebSearchUsage, finish_model_call,
-        finish_model_call_with_web_search, start_model_call,
+    costs::{ModelCallId, WebSearchUsage},
+    execution::{FinishState, Finished, RunFence, WorkerRegistration, finish_run},
+    ledger::{Outcome, provider::authorize},
+    test_support::{
+        claim_run, finish_model_call, finish_model_call_with_web_search,
+        provider::{pending as pending_decision, request},
+        seed_model_call,
     },
-    execution::{FinishState, Finished, RunFence, WorkerRegistration, claim_run, finish_run},
 };
 use serde_json::{Value, json};
 use sqlx::{query, query_scalar};
@@ -194,7 +197,7 @@ async fn reported_usage_is_grouped_separately_from_model_costs() -> TestResult {
     let router = router(&fixture);
     let (run, _) = claim_with_key(&fixture).await?;
     // The fallback test temporarily overrides the price of gpt-4o-2024-05-13.
-    let call = start(&fixture, run, "gpt-4o", false).await?;
+    let call = seed_model_call(&fixture.pool, run, "gpt-4o", false).await?;
     finish_model_call(
         &fixture.pool,
         call,
@@ -560,20 +563,6 @@ async fn claim_with_key(fixture: &Fixture) -> TestResult<(RunFence, Uuid)> {
     Ok((run.fence, key))
 }
 
-async fn start(
-    fixture: &Fixture,
-    run: RunFence,
-    model: &str,
-    subscription: bool,
-) -> TestResult<ModelCallId> {
-    let ModelCall::Started(call) =
-        start_model_call(&fixture.pool, run, model, subscription).await?
-    else {
-        return Err("expected model call".into());
-    };
-    Ok(call)
-}
-
 #[tokio::test]
 async fn admin_costs_run_and_period_pin_call_prices_and_count_unknowns() -> TestResult {
     let fixture = Fixture::new().await?;
@@ -588,7 +577,7 @@ async fn admin_costs_run_and_period_pin_call_prices_and_count_unknowns() -> Test
     .await?;
     assert_eq!(initial.status, StatusCode::CREATED, "{}", initial.json);
     let (run, key) = claim_with_key(&fixture).await?;
-    let first = start(&fixture, run, &model, false).await?;
+    let first = seed_model_call(&fixture.pool, run, &model, false).await?;
     let revised = admin(
         &router,
         "POST",
@@ -597,10 +586,10 @@ async fn admin_costs_run_and_period_pin_call_prices_and_count_unknowns() -> Test
     )
     .await?;
     assert_eq!(revised.status, StatusCode::CREATED, "{}", revised.json);
-    let second = start(&fixture, run, &model, false).await?;
-    let unpriced = start(&fixture, run, "unpriced-model", false).await?;
-    let incomplete = start(&fixture, run, &model, false).await?;
-    let pending = start(&fixture, run, &model, false).await?;
+    let second = seed_model_call(&fixture.pool, run, &model, false).await?;
+    let unpriced = seed_model_call(&fixture.pool, run, "unpriced-model", false).await?;
+    let incomplete = seed_model_call(&fixture.pool, run, &model, false).await?;
+    let pending = seed_model_call(&fixture.pool, run, &model, false).await?;
 
     let usage = ModelCallUsage {
         input_tokens: Some(100),
@@ -662,7 +651,7 @@ async fn admin_costs_catalog_fallback_is_pinned_before_an_operator_revision() ->
     let router = router(&fixture);
     let (run, _) = claim_with_key(&fixture).await?;
     let model = "gpt-4o-2024-05-13";
-    let catalog_call = start(&fixture, run, model, false).await?;
+    let catalog_call = seed_model_call(&fixture.pool, run, model, false).await?;
     let effective_from: chrono::DateTime<Utc> = query_scalar("SELECT clock_timestamp()")
         .fetch_one(&fixture.pool)
         .await?;
@@ -686,8 +675,8 @@ async fn assert_catalog_calls(
     catalog_call: ModelCallId,
     revision_id: Uuid,
 ) -> TestResult {
-    let operator_call = start(fixture, run, model, false).await?;
-    let unknown_call = start(fixture, run, "gpt-4o-2099-01-01", false).await?;
+    let operator_call = seed_model_call(&fixture.pool, run, model, false).await?;
+    let unknown_call = seed_model_call(&fixture.pool, run, "gpt-4o-2099-01-01", false).await?;
     let usage = ModelCallUsage {
         input_tokens: Some(100),
         cache_read_tokens: Some(20),
@@ -772,6 +761,7 @@ async fn finish_and_check_fence(
     pending: ModelCallId,
     path: &str,
 ) -> TestResult {
+    let decision = pending_decision(&fixture.pool, run, request(run, 1)).await?;
     assert_eq!(
         finish_run(
             &fixture.pool,
@@ -785,8 +775,8 @@ async fn finish_and_check_fence(
         FinishState::Finished
     );
     assert!(matches!(
-        start_model_call(&fixture.pool, run, "late", false).await?,
-        ModelCall::FenceLost
+        authorize(&fixture.pool, &decision).await?,
+        Outcome::FenceLost
     ));
     let response = admin(router, "GET", path, None).await?;
     assert_eq!(response.json["totals"]["awaitingUsageCalls"], 0);
@@ -842,10 +832,10 @@ async fn admin_costs_subscription_has_usage_and_separate_monthly_fees() -> TestR
         ..ModelCallUsage::default()
     };
     for model in ["gpt-5.4", "no-list-price"] {
-        let call = start(&fixture, run, model, true).await?;
+        let call = seed_model_call(&fixture.pool, run, model, true).await?;
         finish_model_call(&fixture.pool, call, &usage).await?;
     }
-    let incomplete = start(&fixture, run, "gpt-5.4", true).await?;
+    let incomplete = seed_model_call(&fixture.pool, run, "gpt-5.4", true).await?;
     finish_model_call(&fixture.pool, incomplete, &ModelCallUsage::default()).await?;
     let per_run = admin(
         &router,
@@ -875,7 +865,7 @@ async fn searched_call(
     subscription: bool,
     search: WebSearchUsage,
 ) -> TestResult {
-    let call = start(fixture, run, model, subscription).await?;
+    let call = seed_model_call(&fixture.pool, run, model, subscription).await?;
     let tokens = ModelCallUsage {
         input_tokens: Some(100),
         cache_read_tokens: Some(20),
@@ -1005,7 +995,7 @@ async fn admin_costs_budgets_include_only_this_months_spend_and_budgeted_apps() 
         ..ModelCallUsage::default()
     };
     for subscription in [false, true] {
-        let call = start(&fixture, run, "gpt-5.4", subscription).await?;
+        let call = seed_model_call(&fixture.pool, run, "gpt-5.4", subscription).await?;
         finish_model_call(&fixture.pool, call, &tokens).await?;
     }
     let report = admin(&router, "GET", "/admin/v1/costs/budgets", None).await?;
@@ -1038,7 +1028,7 @@ async fn cache_report_filters_calls_but_warns_on_the_entire_finished_run() -> Te
         } else {
             ("warm", 100, 80)
         };
-        let call = start(&fixture, run, model, false).await?;
+        let call = seed_model_call(&fixture.pool, run, model, false).await?;
         finish_model_call(
             &fixture.pool,
             call,
@@ -1139,7 +1129,7 @@ async fn cache_report_weights_physical_calls_and_bounds_the_list_without_capping
             _ => 5,
         };
         for index in 0..calls {
-            let call = start(&fixture, run, "fixture", false).await?;
+            let call = seed_model_call(&fixture.pool, run, "fixture", false).await?;
             let (input, read) = match (i, index) {
                 (1, 0) => (100, None),
                 (1, 1) => (1100, Some(1100)),

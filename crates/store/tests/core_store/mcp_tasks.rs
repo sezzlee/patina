@@ -1,12 +1,13 @@
 // file-length-exemption: MCP recovery tests use parked read and write fixtures to check which effects survive takeover.
 use patina_store::{
-    execution::{ClaimedRun, RunFence, WorkerRegistration, claim_run},
+    execution::{ClaimedRun, RunFence, WorkerRegistration},
     gateway::external,
     mcp_tasks::{
         Asking, Park, Parked, Poll, Recorded, TaskAnswers, TaskClaim, TaskServerLookup, answers,
         ask, claim_due, park, record_poll, report_progress, take_resume, task_server,
     },
     runs::{AcceptRunOutcome, request_run_cancel},
+    test_support::claim_run,
 };
 use sqlx::{query, query_as, query_scalar};
 use std::time::Duration;

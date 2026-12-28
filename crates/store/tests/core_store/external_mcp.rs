@@ -4,12 +4,13 @@ use patina_contracts::{
     v1::{CallerBearer, McpAuthMode, McpServerSelection, McpToolSelection},
 };
 use patina_store::{
-    execution::{FinishState, Finished, RunFence, WorkerRegistration, claim_run, finish_run},
+    execution::{FinishState, Finished, RunFence, WorkerRegistration, finish_run},
     gateway::external::{
         self, NewExternalServer, PatchExternalServer, SelectionRefusal, ServerWrite,
     },
     runs::{AcceptRunOutcome, RequestedTools, accept_run_with_tools, request_run_cancel},
     sessions::{CreateSessionOutcome, create_session},
+    test_support::claim_run,
 };
 use serde_json::json;
 use sqlx::{query, query_scalar};

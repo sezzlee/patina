@@ -179,7 +179,7 @@ async fn disabled_split_preserves_existing_provider_request_bytes() -> TestResul
 
 #[tokio::test]
 async fn inline_delegate_shares_the_run_without_children_or_planning_authority() -> TestResult {
-    use patina_store::{execution::claim_run, ledger};
+    use patina_store::{ledger, test_support::claim_run};
     let f = Fixture::new(None).await?;
     let worker = f.registration(true).await?;
     fleet::run(f.pool.clone(), f.app.0, None, async move {

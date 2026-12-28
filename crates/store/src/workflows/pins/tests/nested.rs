@@ -168,7 +168,7 @@ impl Tree {
     }
 
     async fn claim(&self) -> TestResult<RunFence> {
-        let claim = execution::claim_run(
+        let claim = crate::test_support::claim_run(
             &self.f.pool,
             &self.worker,
             Some(self.f.app),

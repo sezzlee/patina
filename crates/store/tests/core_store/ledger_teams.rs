@@ -162,7 +162,7 @@ async fn start_lead(
 
 async fn claim(f: &Fixture, worker: &WorkerRegistration) -> TestResult<RunFence> {
     Ok(
-        execution::claim_run(&f.pool, worker, Some(f.id), 120_000, 120_000)
+        patina_store::test_support::claim_run(&f.pool, worker, Some(f.id), 120_000, 120_000)
             .await?
             .ok_or("missing claim")?
             .fence,

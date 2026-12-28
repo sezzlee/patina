@@ -462,7 +462,7 @@ async fn cache_maintenance_logs_only_allowed_fields_once_after_recovery_and_late
 -> TestResult {
     use crate::worker::warn_low_cache;
     use patina_contracts::admin::ModelCallUsage;
-    use patina_store::costs::{ModelCall, finish_model_call, start_model_call};
+    use patina_store::test_support::{finish_model_call, seed_model_call};
     use std::{
         io,
         sync::{Arc, Mutex},
@@ -485,13 +485,7 @@ async fn cache_maintenance_logs_only_allowed_fields_once_after_recovery_and_late
     let id = fixture.enqueue(60_000).await?;
     let run = fixture.claim().await?.fence;
     assert_eq!(renew_lease(pool, run, 60_000).await?, LeaseState::Active);
-    let start = async || -> TestResult<_> {
-        let ModelCall::Started(call) = start_model_call(pool, run, "private-model", false).await?
-        else {
-            return Err("expected call".into());
-        };
-        Ok(call)
-    };
+    let start = || seed_model_call(pool, run, "private-model", false);
     let usage = ModelCallUsage {
         input_tokens: Some(100),
         cache_read_tokens: Some(20),

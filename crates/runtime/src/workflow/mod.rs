@@ -263,22 +263,6 @@ struct Evaluation<'definition, 'outcomes> {
 }
 
 #[must_use]
-pub fn evaluate_workflow<'a>(
-    definition: &'a WorkflowDefinition,
-    input: &Value,
-    outcomes: &BTreeMap<String, WorkflowInvocationOutcome>,
-    max_invocations: usize,
-) -> WorkflowEvaluation<'a> {
-    evaluate_with_rounds(
-        definition,
-        input,
-        outcomes,
-        max_invocations,
-        &mut BTreeMap::new(),
-    )
-}
-
-#[must_use]
 pub fn evaluate_with_rounds<'a>(
     definition: &'a WorkflowDefinition,
     input: &Value,
