@@ -9,6 +9,7 @@ use patina_store::{
     ledger::{self, Outcome, provider::*},
     limit_waits::{self, Resume},
     mcp_tasks::Parked,
+    test_support::nested_fleet,
 };
 
 async fn coordinated(parallel: i32) -> TestResult<Scenario> {
@@ -828,7 +829,7 @@ async fn uncertain_child_write_blocks_parent_success_retry_and_root_close() -> T
 
 #[tokio::test]
 async fn planned_split_write_blocks_retry_and_null_fallback_unless_declined() -> TestResult {
-    use crate::ledger::{fleet, plans, splits};
+    use crate::ledger::{plans, splits};
     use ledger::plans::{WriteDisposition, source_operations};
     for expected in [
         WriteDisposition::Succeeded,
@@ -836,7 +837,7 @@ async fn planned_split_write_blocks_retry_and_null_fallback_unless_declined() ->
         WriteDisposition::Uncertain,
     ] {
         let (fixture, _) = setup().await?;
-        fleet::run(fixture.pool.clone(), fixture.id.0, None, async move {
+        nested_fleet::run(fixture.pool.clone(), fixture.id.0, None, async move {
             let (target, digest) = splits::agent(&fixture, "reader", 1).await?;
             splits::allow(&fixture, &[digest]).await?;
             query(

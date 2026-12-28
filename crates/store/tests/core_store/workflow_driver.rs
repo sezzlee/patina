@@ -11,6 +11,7 @@ use patina_contracts::{
 };
 use patina_store::{
     execution::{ClaimedRun, FinishState, Finished, claim_run, finish_run},
+    test_support::workflow_gateway::Gateway,
     workflows::{advance_due_workflows, get_workflow, list_workflow_invocations},
 };
 use serde_json::{Value, json};
@@ -63,7 +64,7 @@ impl Scenario {
             .bind(fixture.id.0).bind(parallel).execute(&fixture.pool).await?;
         let server;
         if grant || agent["gateway"] == true {
-            server = super::super::workflow_gateway::Gateway::start().await?;
+            server = Gateway::start().await?;
             super::super::enable_tools(&fixture).await?;
             super::super::register_gateway(&fixture, &server.url).await?;
             wire["gatewayScopeId"] = json!(uuid::Uuid::now_v7());

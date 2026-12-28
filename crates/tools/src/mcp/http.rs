@@ -50,7 +50,6 @@ const LEGACY: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
 const DISCOVER: &str = "server/discover";
 
 #[cfg(test)]
-#[path = "../../../../apps/worker/tests/fixtures/mcp-gateway/mod.rs"]
 mod tests;
 
 /// Who the session talks to, which decides what Router may send and where it may connect.

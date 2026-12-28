@@ -10,12 +10,11 @@ use patina_store::{
     ledger::{self, Outcome, mark_nested_workflow_root},
     runs::{AcceptRunOutcome, accept_run_in_transaction, request_run_cancel},
     sessions::{AdmissionLock, lock_application_for_admission},
+    test_support::nested_fleet,
 };
 use serde_json::json;
 use sqlx::{PgPool, Postgres, Transaction, query, query_scalar};
 use uuid::Uuid;
-
-use super::fleet as nested_fleet;
 
 type Tx = Transaction<'static, Postgres>;
 

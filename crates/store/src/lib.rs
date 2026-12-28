@@ -43,6 +43,8 @@ pub mod submissions;
 pub mod subscriptions;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_database;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 pub mod usage;
 pub mod workflows;
 

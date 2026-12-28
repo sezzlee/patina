@@ -1,14 +1,7 @@
 use super::*;
 use patina_contracts::{WorkflowId, v1::WorkflowStatus};
-use patina_store::{execution, ledger, workflows};
+use patina_store::{execution, ledger, test_support::nested_fleet, workflows};
 use sqlx::{query, query_scalar};
-
-pub(crate) mod nested_fleet {
-    include!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../crates/store/tests/common/nested_fleet.rs"
-    ));
-}
 
 fn step(f: &Fixture, id: &str, entry: uuid::Uuid) -> Value {
     json!({"kind":"agent","id":id,"prompt":["Quote"],"agent":quote_agent(f, entry)})

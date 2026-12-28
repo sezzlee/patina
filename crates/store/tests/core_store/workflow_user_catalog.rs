@@ -1,7 +1,7 @@
 use super::{accept, evaluate, record_workflow_invocations, submission};
 use crate::{
     common::{Fixture, TestResult},
-    ledger::{fleet, nested_workflow::WORKFLOW_CATALOG},
+    ledger::nested_workflow::WORKFLOW_CATALOG,
 };
 use patina_contracts::{WorkflowId, v1::encode_gateway_catalog};
 use patina_store::{
@@ -9,6 +9,7 @@ use patina_store::{
         CatalogOutcome, CatalogPolicy, CatalogRules, UpdateCatalogPolicy, settings,
     },
     ledger::{self, Outcome, mark_workflow_user_catalog_root},
+    test_support::nested_fleet,
     workflows::{DeleteWorkflowOutcome, delete_expired_workflows, delete_workflow},
 };
 use serde_json::{Value, json};
@@ -160,7 +161,7 @@ async fn workflow_user_catalog_is_immutable_scoped_and_retained_until_closure() 
     let mut tx = f.pool.begin().await?;
     insert_owner(&f, flow, &mut tx, &catalog).await?;
     pin(&f, flow, &mut tx, &catalog).await?;
-    fleet::run(f.pool.clone(), f.id.0, flow.0, async move {
+    nested_fleet::run(f.pool.clone(), f.id.0, flow.0, async move {
         tx.commit().await?;
         let requests = evaluate(&request)?;
         record_workflow_invocations(&f.pool, f.id, flow, &requests[..1], chrono::Utc::now()).await?;

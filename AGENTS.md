@@ -64,7 +64,7 @@ Dependency direction: `contracts` ← `runtime`, `providers`, `tools` ← `store
 
 Each file is named for one responsibility that fits in a sentence. Code that changes together stays together. Files are never split into numbered parts.
 
-New modules use `foo.rs` with children in `foo/` instead of `foo/mod.rs`. Unit tests go in `foo/tests.rs` or `foo/tests/`. Helpers stay next to their only consumer. Tests use the same entry point as production. Remove a test only when you can name another test that catches the same regression.
+New modules use `foo.rs` with children in `foo/` instead of `foo/mod.rs`. Unit tests go in `foo/tests.rs` or `foo/tests/`. Helpers stay next to their only consumer. Helpers used by more than one crate's tests live in `patina_store::test_support`. Tests use the same entry point as production. Remove a test only when you can name another test that catches the same regression.
 
 Keep moves separate from behaviour or signature changes. Breaking up a long function takes its own PR.
 
