@@ -1,5 +1,5 @@
 #[cfg(feature = "openapi")]
-pub(super) mod openapi;
+pub(crate) mod openapi;
 
 use axum::{
     Extension, Json,

@@ -15,6 +15,7 @@ macro_rules! admin_routes {
 mod applications;
 mod catalog;
 mod costs;
+mod executions;
 mod live;
 mod mcp;
 mod models;
@@ -59,6 +60,7 @@ pub(super) fn router(
             .merge(models::routes())
             .merge(plugins::routes())
             .merge(profiles::routes())
+            .merge(executions::routes())
             .merge(runs::routes())
             .merge(skills::routes())
             .merge(subscriptions::routes())
@@ -174,6 +176,7 @@ fn route_keys() -> impl Iterator<Item = &'static (&'static str, &'static str)> {
         profiles::ROUTE_KEYS,
         provider_capacity::ROUTE_KEYS,
         provider_keys::ROUTE_KEYS,
+        executions::ROUTE_KEYS,
         runs::ROUTE_KEYS,
         skills::ROUTE_KEYS,
         subscriptions::ROUTE_KEYS,
