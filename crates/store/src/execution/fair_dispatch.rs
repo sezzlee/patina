@@ -43,8 +43,7 @@ pub(super) struct DispatchScope<'a> {
     pub application: Option<ApplicationId>,
 }
 
-// Match runtime::fair_queue's hierarchical rank. Rank each class independently;
-// the runtime still chooses the class using worker slots and decayed usage.
+// SQL ranks each class independently. The runtime chooses the class using slots and decayed usage.
 const CANDIDATES_SQL: &str = concat!(
     "WITH pending AS (
         SELECT r.id AS run_id, r.application_id, r.execution_node_id, r.workflow_id, s.tenant_id, s.actor_id, r.weight,

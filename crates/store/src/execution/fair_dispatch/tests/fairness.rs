@@ -30,71 +30,50 @@ async fn tenant_fairness_precedes_candidate_limit() -> TestResult {
 }
 
 async fn assert_fairness_beyond_first_page(by_application: bool) -> TestResult {
-    use patina_runtime::fair_queue::{
-        FairCandidate, FairState, FairUsage, FairUsageKey, ServiceClass, pick_fair_runs,
-    };
-
     let pool = Pool::new().await?;
-    let shared = pool.application(1).await?;
-    let worker = pool.worker(257).await?;
-    let mut groups = Vec::new();
-    for group in 0..257 {
-        let app = if by_application {
-            pool.application(1).await?
-        } else {
-            shared
-        };
-        let tenant = format!("tenant-{group}");
-        if group != 256 {
-            let active = pool.enqueue(app, &tenant, "actor", 1).await?[0];
-            assert_eq!(pool.claim_id(&worker).await?, active);
-        }
-        groups.push((app, tenant, group));
-    }
-    let mut rows = Vec::new();
-    for (app, tenant, group) in groups {
-        let queued = pool.enqueue(app, &tenant, "actor", 1).await?[0];
-        rows.push((app, tenant, queued, group));
-    }
-    worker
-        .heartbeat_for_adapter(&pool.db, LEASE_MS, &pool.adapter)
-        .await?;
-    let mut state = FairState {
-        capacity: 257,
-        free: 1,
-        ..FairState::default()
+    let page = usize::try_from(super::super::MAX_CANDIDATES)?;
+    let apps = if by_application {
+        query_scalar::<_, Uuid>(
+            "WITH apps AS (
+                 INSERT INTO application (name, weight, max_active_runs, execution_policy_version)
+                 SELECT $1 || '-' || n, 1, 512, 'root-ledger-v2' FROM generate_series(1, $2) n
+                 RETURNING id
+             )
+             INSERT INTO application_profile (application_id, profile_id)
+             SELECT id, $1 FROM apps RETURNING application_id",
+        )
+        .bind(&pool.profile.0)
+        .bind(i32::try_from(page + 1)?)
+        .fetch_all(&pool.db)
+        .await?
+    } else {
+        vec![pool.application(1).await?.0; page + 1]
     };
-    let candidates: Vec<_> = rows
+    let worker = pool.worker(i32::try_from(page + 1)?).await?;
+    let tenants: Vec<_> = (0..page).map(|n| format!("tenant-{n}")).collect();
+    let served: Vec<_> = apps[..page]
         .iter()
-        .map(|(application_id, tenant_id, run_id, age)| {
-            let key = if by_application {
-                FairUsageKey::Application(*application_id)
-            } else {
-                FairUsageKey::Tenant(*application_id, tenant_id)
-            };
-            state.usage.insert(
-                key,
-                FairUsage {
-                    running: i32::from(*age != 256),
-                    seconds: 0.0,
-                },
-            );
-            FairCandidate {
-                application_id: *application_id,
-                tenant_id,
-                run_id: *run_id,
-                actor_id: "actor",
-                weight: 1,
-                queued_at: *age,
-                service_class: ServiceClass::Interactive,
-            }
+        .zip(&tenants)
+        .map(|(&id, tenant)| ActorScope {
+            application_id: ApplicationId(id),
+            tenant_id: tenant,
+            actor_id: "actor",
         })
         .collect();
-    let expected = pick_fair_runs(&candidates, &state)
-        .next()
-        .ok_or("missing runtime choice")?;
-    assert_eq!(expected.run_id, rows[256].2);
-    assert_eq!(pool.claim_id(&worker).await?, expected.run_id);
+    for batch in served.chunks(16) {
+        let active = pool
+            .enqueue_batch(batch.iter().copied(), &pool.profile, None, 1)
+            .await?;
+        for id in active {
+            assert_eq!(pool.claim_id(&worker).await?, id);
+        }
+    }
+    pool.enqueue_batch(served.into_iter(), &pool.profile, None, 1)
+        .await?;
+    let unserved = pool
+        .enqueue(ApplicationId(apps[page]), "unserved", "actor", 1)
+        .await?[0];
+    assert_eq!(pool.claim_id(&worker).await?, unserved);
     Ok(())
 }
 
@@ -127,7 +106,7 @@ async fn small_application_runs_before_second_backlog_run() -> TestResult {
     let pool = Pool::new().await?;
     let busy = pool.application(1).await?;
     let quiet = pool.application(1).await?;
-    let backlog = pool.enqueue(busy, "tenant", "actor", 10).await?;
+    let backlog = pool.enqueue(busy, "tenant", "actor", 100).await?;
     let single = pool.enqueue(quiet, "tenant", "actor", 1).await?[0];
     let worker = pool.worker(2).await?;
     assert_eq!(pool.claim_id(&worker).await?, backlog[0]);
@@ -184,6 +163,129 @@ async fn double_application_weight_gets_twice_the_slots() -> TestResult {
 }
 
 #[tokio::test]
+async fn tenant_weight_divides_only_its_applications_share() -> TestResult {
+    let pool = Pool::new().await?;
+    let app = pool.application(1).await?;
+    let other = pool.application(1).await?;
+    let paid = ActorScope {
+        application_id: app,
+        tenant_id: "paid",
+        actor_id: "actor",
+    };
+    let paid = pool
+        .enqueue_batch(std::iter::repeat_n(paid, 10), &pool.profile, None, 4)
+        .await?;
+    let free = pool.enqueue(app, "free", "actor", 10).await?;
+    let neighbors = pool.enqueue(other, "tenant", "actor", 10).await?;
+    let worker = pool.worker(10).await?;
+    let mut counts = [0; 3];
+    for _ in 0..10 {
+        let id = pool.claim_id(&worker).await?;
+        counts[0] += i32::from(paid.contains(&id));
+        counts[1] += i32::from(free.contains(&id));
+        counts[2] += i32::from(neighbors.contains(&id));
+    }
+    assert_eq!(counts, [4, 1, 5]);
+    Ok(())
+}
+
+async fn set_slot_seconds(
+    pool: &Pool,
+    fence: crate::execution::RunFence,
+    seconds: i32,
+) -> TestResult {
+    let updated = query(
+        "UPDATE attempt a
+         SET started_at = COALESCE(a.ended_at, statement_timestamp()) - $4 * interval '1 second'
+         FROM run r WHERE r.application_id = $1 AND r.id = $2 AND a.run_id = r.id AND a.fence = $3",
+    )
+    .bind(fence.application_id.0)
+    .bind(fence.run_id.0)
+    .bind(fence.fence)
+    .bind(seconds)
+    .execute(&pool.db)
+    .await?;
+    assert_eq!(updated.rows_affected(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn held_slots_outweigh_recent_application_usage() -> TestResult {
+    let pool = Pool::new().await?;
+    let busy = pool.application(1).await?;
+    let quiet = pool.application(1).await?;
+    let worker = pool.worker(4).await?;
+    pool.enqueue(quiet, "tenant", "actor", 1).await?;
+    let prior = pool
+        .claim(&worker)
+        .await?
+        .ok_or("missing prior claim")?
+        .fence;
+    finish_run(&pool.db, prior, Finished::Cancelled).await?;
+    set_slot_seconds(&pool, prior, 45).await?;
+    pool.enqueue(busy, "tenant", "actor", 4).await?;
+    for _ in 0..3 {
+        pool.claim_id(&worker).await?;
+    }
+    let single = pool.enqueue(quiet, "tenant", "actor", 1).await?[0];
+    assert_eq!(pool.claim_id(&worker).await?, single);
+    Ok(())
+}
+
+#[tokio::test]
+async fn less_recent_slot_time_wins_between_actors_of_one_tenant() -> TestResult {
+    let pool = Pool::new().await?;
+    let app = pool.application(1).await?;
+    let worker = pool.worker(1).await?;
+    pool.enqueue(app, "tenant", "busy", 1).await?;
+    let prior = pool
+        .claim(&worker)
+        .await?
+        .ok_or("missing prior claim")?
+        .fence;
+    finish_run(&pool.db, prior, Finished::Cancelled).await?;
+    set_slot_seconds(&pool, prior, 45).await?;
+    pool.enqueue(app, "tenant", "busy", 1).await?;
+    let quiet = pool.enqueue(app, "tenant", "quiet", 1).await?[0];
+    assert_eq!(pool.claim_id(&worker).await?, quiet);
+    Ok(())
+}
+
+#[tokio::test]
+async fn double_application_weight_sustains_two_thirds_of_slot_time() -> TestResult {
+    let pool = Pool::new().await?;
+    let heavy = pool.application(2).await?;
+    let light = pool.application(1).await?;
+    let worker = pool.worker(2).await?;
+    pool.enqueue(heavy, "tenant", "actor", 31).await?;
+    pool.enqueue(light, "tenant", "actor", 31).await?;
+    let mut oldest = pool
+        .claim(&worker)
+        .await?
+        .ok_or("missing first claim")?
+        .fence;
+    let mut heavy_seconds = 0;
+    for _ in 0..30 {
+        set_slot_seconds(&pool, oldest, 1).await?;
+        let next = pool
+            .claim(&worker)
+            .await?
+            .ok_or("missing replacement")?
+            .fence;
+        heavy_seconds +=
+            i32::from(oldest.application_id == heavy) + i32::from(next.application_id == heavy);
+        finish_run(&pool.db, oldest, Finished::Cancelled).await?;
+        set_slot_seconds(&pool, oldest, 2).await?;
+        oldest = next;
+    }
+    assert!(
+        (38..=42).contains(&heavy_seconds),
+        "{heavy_seconds} of 60 slot seconds"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn equal_slot_time_costs_less_when_it_ended_less_recently() -> TestResult {
     let pool = Pool::new().await?;
     let recent = pool.application(1).await?;
@@ -215,22 +317,24 @@ async fn equal_slot_time_costs_less_when_it_ended_less_recently() -> TestResult 
 async fn concurrent_workers_claim_distinct_runs_up_to_capacity() -> TestResult {
     let pool = Pool::new().await?;
     let app = pool.application(1).await?;
-    let queued = pool.enqueue(app, "tenant", "actor", 4).await?;
-    let first = pool.worker(1).await?;
-    let second = pool.worker(2).await?;
-    let (a, b) = tokio::try_join!(pool.claim(&first), pool.claim(&second))?;
-    let a = a.ok_or("first worker did not claim")?.fence.run_id;
-    let b = b.ok_or("second worker did not claim")?.fence.run_id;
-    let (full, c) = tokio::try_join!(pool.claim(&first), pool.claim(&second))?;
+    let queued = pool.enqueue(app, "tenant", "actor", 6).await?;
+    let first = pool.worker(2).await?;
+    let second = pool.worker(3).await?;
+    let mut claimed = HashSet::new();
+    for _ in 0..2 {
+        let (a, b) = tokio::try_join!(pool.claim_id(&first), pool.claim_id(&second))?;
+        assert!(claimed.insert(a));
+        assert!(claimed.insert(b));
+    }
+    assert!(pool.claim(&first).await?.is_none());
+    let (full, last) = tokio::try_join!(pool.claim(&first), pool.claim(&second))?;
     assert!(full.is_none());
-    let c = c
+    let last = last
         .ok_or("second worker's last slot was not filled")?
         .fence
         .run_id;
-    assert_eq!(
-        HashSet::from([a, b, c]),
-        queued[..3].iter().copied().collect()
-    );
+    assert!(claimed.insert(last));
+    assert_eq!(claimed, queued[..5].iter().copied().collect());
     let (a, b) = tokio::try_join!(pool.claim(&first), pool.claim(&second))?;
     assert!(a.is_none() && b.is_none());
     Ok(())
