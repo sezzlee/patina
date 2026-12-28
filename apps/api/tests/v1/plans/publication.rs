@@ -306,5 +306,4 @@ async fn preview_token_requires_the_exact_mapping_scope_destination_and_unexpire
     .await
 }
 
-#[path = "publication/publish.rs"]
 mod publish;
