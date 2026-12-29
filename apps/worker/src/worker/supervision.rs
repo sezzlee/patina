@@ -79,7 +79,6 @@ impl Worker {
                     self.handover(run.fence).await;
                     return;
                 }
-                () = interrupt.cancelled() => Err(Stop::Shutdown),
                 () = sleep_until(ready.deadline) => Err(Stop::SandboxLeaseExpired),
                 result = timeout_at(deadline, crate::session_files::import(&self.pool, run.fence, objects, ready, deadline)) => match result {
                     Ok(Ok(snapshot)) => Ok(snapshot),
