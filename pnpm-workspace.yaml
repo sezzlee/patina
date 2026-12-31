@@ -4,7 +4,7 @@ packages:
 
 catalog:
   '@fontsource-variable/ibm-plex-sans': 5.3.1
-  '@fontsource/ibm-plex-mono': 5.3.2
+  '@fontsource/ibm-plex-mono': 6.0.1
   '@fumadocs/language': 0.2.22
   '@hey-api/codegen-core': 0.9.1
   '@hey-api/openapi-ts': 0.99.0
