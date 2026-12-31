@@ -6,6 +6,7 @@ pub mod claude;
 pub mod fallback;
 pub mod key_check;
 mod oauth;
+mod openai_compatible;
 pub mod prefix;
 #[cfg(test)]
 mod test_server;

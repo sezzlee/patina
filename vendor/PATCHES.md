@@ -143,6 +143,14 @@ to the new `oi-kit-provider-types`.
   `anthropic/claude-sonnet-5.6`. Without an entry a model gets the default
   context limit, no price, and no thinking or effort in its request. Drop the
   entries once upstream has them.
+- `oi-kit-provider-types/src/formats/openai_responses.rs` retains non-empty
+  `content` on `ResponseOutputItem::Reasoning` and
+  `ResponseOutputItemInfo::Reasoning` so a reasoning item with non-empty
+  `content` is replayed with it while null, absent or empty `content` is not
+  sent, surfaces `reasoning_text` from `content` as a `Thinking` block when
+  `summary` has no text, makes `sequence_number` optional with a serde default
+  on stream events, and allows `ResponseMetadata.model` to be absent without
+  shadowing the model reported on `response.completed`.
 
 Responses streams missing finalized text and compatible endpoints that nest tool
 calls or reasoning inside message items use normalized replay. Response-only

@@ -36,6 +36,7 @@ use tokio_util::{
     io::StreamReader,
 };
 
+use crate::openai_compatible::{CompatibleBaseUrl, OPENAI_COMPATIBLE_PROVIDER_NAME};
 use crate::rejection::Rejection;
 
 const OPENAI_HOST: &str = "https://api.openai.com";
@@ -77,9 +78,16 @@ impl fmt::Debug for ApiKey {
 pub enum BuildError {
     #[error("the API key is empty")]
     EmptyKey,
+    #[error("the base URL is invalid")]
+    InvalidBaseUrl,
     #[error("could not build the {provider:?} client")]
     Client {
         provider: ApiKeyProvider,
+        #[source]
+        source: Box<dyn Error + Send + Sync>,
+    },
+    #[error("could not build the OpenAI-compatible client")]
+    OpenAiCompatibleClient {
         #[source]
         source: Box<dyn Error + Send + Sync>,
     },
@@ -225,7 +233,7 @@ impl Provider for KeyRunProvider {
             .send()
             .await
             .map_err(|_| ProviderError::NetworkError("Provider request failed".into()))?;
-        let response = checked_status(response, &payload, self.provider).await?;
+        let response = checked_status(response, &payload, self.provider, None).await?;
         let retry_after = extract_retry_after(response.headers(), None);
         let headers = response.headers().clone();
         let bytes = response
@@ -285,15 +293,72 @@ fn openai_client(host: &str, ApiKey(key): ApiKey) -> Result<ApiClient, BuildErro
     .map_err(|source| client_error(ApiKeyProvider::OpenAi, source))
 }
 
+#[derive(Debug)]
+enum ResponsesTarget {
+    OpenAi,
+    OpenAiCompatible(ApiKey),
+}
+
+impl ResponsesTarget {
+    const fn provider_name(&self) -> &'static str {
+        match self {
+            Self::OpenAi => "openai",
+            Self::OpenAiCompatible(_) => OPENAI_COMPATIBLE_PROVIDER_NAME,
+        }
+    }
+
+    const fn responses_path(&self) -> &'static str {
+        match self {
+            Self::OpenAi => "v1/responses",
+            Self::OpenAiCompatible(_) => "responses",
+        }
+    }
+
+    fn redacted_secret(&self) -> Option<&str> {
+        match self {
+            Self::OpenAi => None,
+            Self::OpenAiCompatible(ApiKey(key)) => Some(key.as_str()),
+        }
+    }
+}
+
 /// A Responses API client that exposes the first rate limit to the worker.
 pub struct OpenAiRunProvider {
     client: ApiClient,
+    target: ResponsesTarget,
 }
 
 impl OpenAiRunProvider {
     #[must_use]
     pub fn new(client: ApiClient) -> Self {
-        Self { client }
+        Self {
+            client,
+            target: ResponsesTarget::OpenAi,
+        }
+    }
+
+    /// # Errors
+    /// Returns a [`BuildError`] if the key is empty, the base URL is invalid, or the HTTP client cannot be built.
+    pub fn openai_compatible(base_url: &str, ApiKey(key): ApiKey) -> Result<Self, BuildError> {
+        if key.trim().is_empty() {
+            return Err(BuildError::EmptyKey);
+        }
+        let base = CompatibleBaseUrl::parse(base_url)?;
+        let stored_key = ApiKey(key.clone());
+        let client = ApiClient::with_timeout_and_tls(
+            base.as_str().to_owned(),
+            AuthMethod::BearerToken(key),
+            REQUEST_TIMEOUT,
+            None,
+        )
+        .and_then(ApiClient::with_same_origin_redirects)
+        .map_err(|source| BuildError::OpenAiCompatibleClient {
+            source: source.into(),
+        })?;
+        Ok(Self {
+            client,
+            target: ResponsesTarget::OpenAiCompatible(stored_key),
+        })
     }
 
     async fn post(
@@ -302,15 +367,17 @@ impl OpenAiRunProvider {
         payload: &Value,
     ) -> Result<reqwest::Response, ProviderError> {
         crate::prefix::record(payload);
+        let path = self.target.responses_path();
+        let secret = self.target.redacted_secret();
         let request = || async {
             let response = self
                 .client
-                .request("v1/responses")
+                .request(path)
                 .model_headers(config)?
                 .streaming(true)
                 .response_post(payload)
                 .await?;
-            checked_status(response, payload, ApiKeyProvider::OpenAi).await
+            checked_status(response, payload, ApiKeyProvider::OpenAi, secret).await
         };
         if config
             .request_params
@@ -336,10 +403,40 @@ impl OpenAiRunProvider {
     }
 }
 
+pub(crate) fn build_openai_request(
+    config: &ModelConfig,
+    system: &str,
+    messages: &[Message],
+    tools: &[Tool],
+) -> Result<Value, ProviderError> {
+    let (wire_model, _) = extract_reasoning_effort(&config.model_name);
+    let mut request_config = config.clone();
+    if let Some(params) = &mut request_config.request_params {
+        params.remove("patina_single_attempt");
+    }
+    if request_config.reasoning.is_none() {
+        request_config.reasoning = Some(
+            maybe_get_canonical_model("openai", &config.model_name)
+                .and_then(|model| model.reasoning)
+                .unwrap_or(true),
+        );
+    }
+    let mut payload = create_responses_request_for_model(
+        &request_config,
+        &wire_model,
+        &config.model_name,
+        system,
+        messages,
+        tools,
+    )?;
+    payload["stream"] = Value::Bool(true);
+    Ok(payload)
+}
+
 #[async_trait]
 impl Provider for OpenAiRunProvider {
     fn get_name(&self) -> &'static str {
-        "openai"
+        self.target.provider_name()
     }
 
     async fn stream(
@@ -350,27 +447,18 @@ impl Provider for OpenAiRunProvider {
         tools: &[Tool],
     ) -> Result<MessageStream, ProviderError> {
         // Oi-kit's OpenAiProvider retries 429s internally before exposing them.
-        let (wire_model, _) = extract_reasoning_effort(&config.model_name);
-        let mut request_config = config.clone();
-        if let Some(params) = &mut request_config.request_params {
-            params.remove("patina_single_attempt");
-        }
-        if request_config.reasoning.is_none() {
-            request_config.reasoning = Some(
-                maybe_get_canonical_model("openai", &config.model_name)
-                    .and_then(|model| model.reasoning)
-                    .unwrap_or(true),
-            );
-        }
-        let mut payload = create_responses_request_for_model(
-            &request_config,
-            &wire_model,
-            &config.model_name,
-            system,
-            messages,
-            tools,
-        )?;
-        payload["stream"] = Value::Bool(true);
+        let mut payload = match &self.target {
+            ResponsesTarget::OpenAi => build_openai_request(config, system, messages, tools)?,
+            ResponsesTarget::OpenAiCompatible(_) => {
+                crate::openai_compatible::build_request(config, system, messages, tools)?
+            }
+        };
+        let cut_limits = matches!(self.target, ResponsesTarget::OpenAiCompatible(_)).then(|| {
+            (
+                payload.get("max_output_tokens").and_then(Value::as_i64),
+                config.context_limit,
+            )
+        });
         let response = match self.post(config, &payload).await {
             Err(ProviderError::Http { source, .. }) if matches!(source.as_ref(), ProviderError::RequestFailed(message) if message == REJECTED_REASONING) =>
             {
@@ -400,9 +488,17 @@ impl Provider for OpenAiRunProvider {
                 Box::pin(lines),
             )
             .map(move |item| {
-                item.map(|(message, mut usage)| {
+                item.map(|(mut message, mut usage)| {
                     if let Some(u) = &mut usage {
                         u.request_id.clone_from(&id);
+                    }
+                    if let Some((max_output_tokens, context_limit)) = cut_limits {
+                        crate::openai_compatible::mark_cut_answer(
+                            &mut message,
+                            &mut usage,
+                            max_output_tokens,
+                            context_limit,
+                        );
                     }
                     (message, usage)
                 })
@@ -421,6 +517,7 @@ async fn checked_status(
     response: reqwest::Response,
     request: &Value,
     provider: ApiKeyProvider,
+    secret: Option<&str>,
 ) -> Result<reqwest::Response, ProviderError> {
     let status = response.status();
     if status.is_success() {
@@ -428,7 +525,7 @@ async fn checked_status(
     }
     let headers = response.headers().clone();
     let body = crate::rejection::read_body(response).await;
-    let detail = Rejection::new(status, body.as_ref(), request);
+    let detail = Rejection::with_secret(status, body.as_ref(), request, secret);
     let source = match provider {
         ApiKeyProvider::Anthropic => Source::AnthropicKey,
         ApiKeyProvider::Google | ApiKeyProvider::OpenAi => Source::Key,

@@ -46,6 +46,16 @@ pub(crate) struct Rejection {
 
 impl Rejection {
     pub(crate) fn new(status: StatusCode, body: Option<&Value>, request: &Value) -> Self {
+        Self::with_secret(status, body, request, None)
+    }
+
+    pub(crate) fn with_secret(
+        status: StatusCode,
+        body: Option<&Value>,
+        request: &Value,
+        secret: Option<&str>,
+    ) -> Self {
+        let secret = secret.filter(|value| !value.is_empty());
         let field = |name: &str| {
             let body = body?;
             body.get("error")
@@ -56,6 +66,7 @@ impl Rejection {
             let value = field(name)?.as_str()?;
             let cleaned = redact(value)?;
             (cleaned == value
+                && !secret.is_some_and(|secret| value.contains(secret))
                 && !value.is_empty()
                 && value.len() <= MAX_IDENTIFIER_CHARS
                 && value
@@ -75,6 +86,12 @@ impl Rejection {
             .and_then(Value::as_str)
             .filter(|message| !payload_parameter && !echoes_request(message, request))
             .and_then(redact)
+            .map(|message| match secret {
+                Some(secret) if message.contains(secret) => {
+                    std::borrow::Cow::Owned(message.replace(secret, "[redacted]"))
+                }
+                _ => message,
+            })
             .map(|message| {
                 message
                     .chars()

@@ -48,15 +48,35 @@ pub struct SummaryText {
     pub text: String,
 }
 
+fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 fn reasoning_from_output(
     summary: &[SummaryText],
+    content: &[Value],
     encrypted_content: Option<&str>,
 ) -> Option<MessageContentBlock> {
-    let text: String = summary
+    let summary_text: String = summary
         .iter()
         .map(|s| sanitize_unicode_tags(&s.text))
         .collect::<Vec<_>>()
         .join("\n");
+    let text = if summary_text.chars().any(|ch| ch != '\n') {
+        summary_text
+    } else {
+        content
+            .iter()
+            .filter(|part| part.get("type").and_then(Value::as_str) == Some("reasoning_text"))
+            .filter_map(|part| part.get("text").and_then(Value::as_str))
+            .map(sanitize_unicode_tags)
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
     let encrypted_content = encrypted_content.unwrap_or_default();
     if text.is_empty() && encrypted_content.is_empty() {
         None
@@ -115,6 +135,12 @@ pub enum ResponseOutputItem {
         status: Option<String>,
         #[serde(default)]
         summary: Vec<SummaryText>,
+        #[serde(
+            default,
+            deserialize_with = "deserialize_null_default",
+            skip_serializing_if = "Vec::is_empty"
+        )]
+        content: Vec<Value>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         encrypted_content: Option<String>,
     },
@@ -240,23 +266,27 @@ impl ResponseUsage {
 pub enum ResponsesStreamEvent {
     #[serde(rename = "response.created")]
     ResponseCreated {
-        sequence_number: i32,
+        #[serde(default)]
+        sequence_number: Option<i32>,
         response: ResponseMetadata,
     },
     #[serde(rename = "response.in_progress")]
     ResponseInProgress {
-        sequence_number: i32,
+        #[serde(default)]
+        sequence_number: Option<i32>,
         response: ResponseMetadata,
     },
     #[serde(rename = "response.output_item.added")]
     OutputItemAdded {
-        sequence_number: i32,
+        #[serde(default)]
+        sequence_number: Option<i32>,
         output_index: i32,
         item: ResponseOutputItemInfo,
     },
     #[serde(rename = "response.content_part.added")]
     ContentBlockPartAdded {
-        sequence_number: i32,
+        #[serde(default)]
+        sequence_number: Option<i32>,
         item_id: String,
         output_index: i32,
         content_index: i32,
@@ -264,7 +294,8 @@ pub enum ResponsesStreamEvent {
     },
     #[serde(rename = "response.output_text.delta")]
     OutputTextDelta {
-        sequence_number: i32,
+        #[serde(default)]
+        sequence_number: Option<i32>,
         item_id: String,
         output_index: i32,
         content_index: i32,
@@ -276,13 +307,15 @@ pub enum ResponsesStreamEvent {
     },
     #[serde(rename = "response.output_item.done")]
     OutputItemDone {
-        sequence_number: i32,
+        #[serde(default)]
+        sequence_number: Option<i32>,
         output_index: i32,
         item: ResponseOutputItemInfo,
     },
     #[serde(rename = "response.content_part.done")]
     ContentBlockPartDone {
-        sequence_number: i32,
+        #[serde(default)]
+        sequence_number: Option<i32>,
         item_id: String,
         output_index: i32,
         content_index: i32,
@@ -290,7 +323,8 @@ pub enum ResponsesStreamEvent {
     },
     #[serde(rename = "response.output_text.done")]
     OutputTextDone {
-        sequence_number: i32,
+        #[serde(default)]
+        sequence_number: Option<i32>,
         item_id: String,
         output_index: i32,
         content_index: i32,
@@ -300,19 +334,26 @@ pub enum ResponsesStreamEvent {
     },
     #[serde(rename = "response.completed")]
     ResponseCompleted {
-        sequence_number: i32,
+        #[serde(default)]
+        sequence_number: Option<i32>,
         response: ResponseMetadata,
     },
     #[serde(rename = "response.incomplete")]
     ResponseIncomplete {
-        sequence_number: i32,
+        #[serde(default)]
+        sequence_number: Option<i32>,
         response: ResponseMetadata,
     },
     #[serde(rename = "response.failed")]
-    ResponseFailed { sequence_number: i32, error: Value },
+    ResponseFailed {
+        #[serde(default)]
+        sequence_number: Option<i32>,
+        error: Value,
+    },
     #[serde(rename = "response.function_call_arguments.delta")]
     FunctionCallArgumentsDelta {
-        sequence_number: i32,
+        #[serde(default)]
+        sequence_number: Option<i32>,
         item_id: String,
         output_index: i32,
         delta: String,
@@ -321,14 +362,16 @@ pub enum ResponsesStreamEvent {
     },
     #[serde(rename = "response.function_call_arguments.done")]
     FunctionCallArgumentsDone {
-        sequence_number: i32,
+        #[serde(default)]
+        sequence_number: Option<i32>,
         item_id: String,
         output_index: i32,
         arguments: String,
     },
     #[serde(rename = "response.refusal.delta")]
     RefusalDelta {
-        sequence_number: i32,
+        #[serde(default)]
+        sequence_number: Option<i32>,
         item_id: String,
         output_index: i32,
         content_index: i32,
@@ -336,7 +379,8 @@ pub enum ResponsesStreamEvent {
     },
     #[serde(rename = "response.refusal.done")]
     RefusalDone {
-        sequence_number: i32,
+        #[serde(default)]
+        sequence_number: Option<i32>,
         item_id: String,
         output_index: i32,
         content_index: i32,
@@ -455,6 +499,7 @@ pub struct ResponseMetadata {
     #[serde(default)]
     pub created_at: f64,
     pub status: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub model: String,
     #[serde(default)]
     pub output: Vec<ResponseOutputItemInfo>,
@@ -477,6 +522,12 @@ pub enum ResponseOutputItemInfo {
         status: Option<String>,
         #[serde(default)]
         summary: Vec<SummaryText>,
+        #[serde(
+            default,
+            deserialize_with = "deserialize_null_default",
+            skip_serializing_if = "Vec::is_empty"
+        )]
+        content: Vec<Value>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         encrypted_content: Option<String>,
     },
@@ -1284,10 +1335,15 @@ pub fn responses_api_to_message(response: &ResponsesApiResponse) -> anyhow::Resu
         match item {
             ResponseOutputItem::Reasoning {
                 summary,
+                content: reasoning_content,
                 encrypted_content,
                 ..
             } => {
-                content.extend(reasoning_from_output(summary, encrypted_content.as_deref()));
+                content.extend(reasoning_from_output(
+                    summary,
+                    reasoning_content,
+                    encrypted_content.as_deref(),
+                ));
             }
             ResponseOutputItem::Message {
                 content: msg_content,
@@ -1386,11 +1442,13 @@ fn process_streaming_output_items(
         match item {
             ResponseOutputItemInfo::Reasoning {
                 summary,
+                content: reasoning_content,
                 encrypted_content,
                 ..
             } => {
                 content.extend(reasoning_from_output(
                     &summary,
+                    &reasoning_content,
                     encrypted_content.as_deref(),
                 ));
             }
@@ -1621,7 +1679,9 @@ where
                 ResponsesStreamEvent::ResponseCreated { response, .. } |
                 ResponsesStreamEvent::ResponseInProgress { response, .. } => {
                     response_id = Some(response.id);
-                    model_name = Some(response.model);
+                    if !response.model.is_empty() {
+                        model_name = Some(response.model);
+                    }
                 }
 
                 ResponsesStreamEvent::OutputTextDelta { output_index, delta, .. } => {
@@ -4473,6 +4533,205 @@ mod tests {
         assert!(!other_input
             .iter()
             .any(|item| item["type"] == "web_search_call" || item["type"] == "reasoning"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn reasoning_content_round_trips_in_native_replay_and_surfaces_as_thinking(
+    ) -> anyhow::Result<()> {
+        use crate::conversation::message::InferenceMetadata;
+        use rmcp::model::CallToolResult;
+
+        let reasoning_item = json!({
+            "type": "reasoning",
+            "id": "rs_x",
+            "summary": [],
+            "content": [{"type": "reasoning_text", "text": "Need to call\u{E0041} tool"}],
+            "encrypted_content": "",
+            "status": "completed"
+        });
+        let call_item = json!({
+            "type": "function_call",
+            "id": "fc_1",
+            "call_id": "call_1",
+            "name": "lookup",
+            "arguments": "{}"
+        });
+
+        // Streaming path (ResponseOutputItemInfo::Reasoning).
+        let lines = vec![format!(
+            r#"data: {{"type":"response.completed","sequence_number":1,"response":{{"id":"resp_1","object":"response","status":"completed","model":"qwen3-32b","output":[{reasoning_item},{call_item}]}}}}"#
+        )];
+        let stream =
+            responses_api_to_streaming_message(tokio_stream::iter(lines.into_iter().map(Ok)));
+        futures::pin_mut!(stream);
+        let (Some(assistant), _) = stream.next().await.unwrap()? else {
+            panic!("expected assistant message");
+        };
+        let thinking = assistant
+            .content
+            .iter()
+            .find_map(MessageContentBlock::as_thinking);
+        assert_eq!(
+            thinking.map(|block| block.thinking.as_str()),
+            Some("Need to call tool")
+        );
+        let assistant = assistant.with_inference(InferenceMetadata {
+            provider: "openai_compatible".to_string(),
+            requested_model: "qwen3-32b".to_string(),
+            resolved_model: None,
+            provider_session_id: None,
+        });
+        let replayed = create_responses_request(
+            &ModelConfig::new("qwen3-32b"),
+            "",
+            &[
+                Message::user().with_text("look it up"),
+                assistant,
+                Message::user().with_content(MessageContentBlock::tool_response(
+                    "call_1",
+                    Ok(CallToolResult::success(vec![ContentBlock::text("ok")])),
+                )),
+            ],
+            &[],
+        )?;
+        assert_eq!(replayed["input"][1], reasoning_item);
+
+        // Non-streaming path (ResponseOutputItem::Reasoning) and no duplication when summary has text.
+        let both_reasoning = json!({
+            "type": "reasoning",
+            "id": "rs_both",
+            "summary": [{"type": "summary_text", "text": "Shared thought"}],
+            "content": [{"type": "reasoning_text", "text": "Shared thought"}],
+            "encrypted_content": "",
+            "status": "completed"
+        });
+        let response: ResponsesApiResponse = serde_json::from_value(json!({
+            "id": "resp_2",
+            "object": "response",
+            "status": "completed",
+            "model": "qwen3-32b",
+            "output": [both_reasoning]
+        }))?;
+        let message = responses_api_to_message(&response)?;
+        let thinking: Vec<&str> = message
+            .content
+            .iter()
+            .filter_map(MessageContentBlock::as_thinking)
+            .map(|block| block.thinking.as_str())
+            .collect();
+        assert_eq!(thinking, vec!["Shared thought"]);
+        assert_eq!(
+            message.metadata.responses_output.as_ref().unwrap()[0],
+            both_reasoning
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn absent_null_and_empty_reasoning_content_never_serialize() -> anyhow::Result<()> {
+        let expected = json!({
+            "type": "reasoning",
+            "id": "rs_1",
+            "summary": [],
+            "encrypted_content": "enc-1"
+        });
+        for raw in [
+            expected.clone(),
+            json!({
+                "type": "reasoning",
+                "id": "rs_1",
+                "summary": [],
+                "content": null,
+                "encrypted_content": "enc-1"
+            }),
+            json!({
+                "type": "reasoning",
+                "id": "rs_1",
+                "summary": [],
+                "content": [],
+                "encrypted_content": "enc-1"
+            }),
+        ] {
+            let output_item: ResponseOutputItem = serde_json::from_value(raw.clone())?;
+            let serialized_output = serde_json::to_value(&output_item)?;
+            assert_eq!(serialized_output, expected);
+            assert!(serialized_output.get("content").is_none());
+
+            let stream_item: ResponseOutputItemInfo = serde_json::from_value(raw)?;
+            let serialized_stream = serde_json::to_value(&stream_item)?;
+            assert_eq!(serialized_stream, expected);
+            assert!(serialized_stream.get("content").is_none());
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn stream_without_sequence_numbers_or_created_model_decodes_reasoning_and_tool_call(
+    ) -> anyhow::Result<()> {
+        let reasoning_done = json!({
+            "id": "rs_1",
+            "summary": [],
+            "type": "reasoning",
+            "content": [{"text": "We need to call the get_weather function.", "type": "reasoning_text"}],
+            "encrypted_content": ""
+        });
+        let call_done = json!({
+            "id": "fc_1",
+            "type": "function_call",
+            "status": "completed",
+            "arguments": "{\"city\":\"Ankara\"}",
+            "call_id": "call_1",
+            "name": "get_weather"
+        });
+        let lines = vec![
+            r#"data: {"type":"response.created","response":{"id":"resp_1","object":"response","status":"in_progress"}}"#.to_string(),
+            r#"data: {"type":"response.in_progress","response":{"id":"resp_1","object":"response","status":"in_progress"}}"#.to_string(),
+            r#"data: {"type":"response.output_item.added","output_index":0,"item":{"id":"rs_1","summary":[],"type":"reasoning","content":[],"encrypted_content":"","status":"in_progress"}}"#.to_string(),
+            r#"data: {"type":"response.reasoning_text.delta","output_index":0,"content_index":0,"delta":"We","item_id":"rs_1"}"#.to_string(),
+            r#"data: {"type":"response.output_item.added","output_index":1,"item":{"id":"fc_1","arguments":"","call_id":"call_1","name":"get_weather","type":"function_call","status":"in_progress"}}"#.to_string(),
+            r#"data: {"type":"response.function_call_arguments.delta","delta":"{","item_id":"fc_1","output_index":1}"#.to_string(),
+            format!(r#"data: {{"type":"response.output_item.done","output_index":0,"item":{reasoning_done}}}"#),
+            format!(r#"data: {{"type":"response.output_item.done","output_index":1,"item":{call_done}}}"#),
+            format!(
+                r#"data: {{"type":"response.completed","response":{{"id":"resp_1","object":"response","created_at":1798725066,"status":"completed","model":"gpt-oss-20b","output":[{reasoning_done},{call_done}],"usage":{{"input_tokens":74,"output_tokens":99,"total_tokens":173,"input_tokens_details":{{"cached_tokens":60}}}}}}}}"#
+            ),
+        ];
+
+        let stream =
+            responses_api_to_streaming_message(tokio_stream::iter(lines.into_iter().map(Ok)));
+        futures::pin_mut!(stream);
+        let (Some(message), Some(usage)) = stream.next().await.unwrap()? else {
+            panic!("expected assistant message and usage");
+        };
+        assert!(stream.next().await.is_none());
+
+        let tool_request = message
+            .content
+            .iter()
+            .find_map(MessageContentBlock::as_tool_request)
+            .expect("expected tool call");
+        let tool_call = tool_request.tool_call.as_ref().expect("valid tool call");
+        assert_eq!(tool_request.id, "call_1");
+        assert_eq!(tool_call.name, "get_weather");
+        assert_eq!(
+            tool_call.arguments.as_ref().and_then(|args| args.get("city")),
+            Some(&json!("Ankara"))
+        );
+
+        let replay = message
+            .metadata
+            .responses_output
+            .as_ref()
+            .expect("expected native replay items");
+        assert_eq!(replay[0], reasoning_done);
+        assert_eq!(replay[1], call_done);
+
+        assert_eq!(usage.model, "gpt-oss-20b");
+        assert_eq!(usage.usage.input_tokens, Some(74));
+        assert_eq!(usage.usage.output_tokens, Some(99));
+        assert_eq!(usage.usage.total_tokens, Some(173));
+        assert_eq!(usage.usage.cache_read_input_tokens, Some(60));
         Ok(())
     }
 }
