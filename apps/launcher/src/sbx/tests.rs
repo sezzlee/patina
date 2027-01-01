@@ -15,8 +15,6 @@ use crate::{
 };
 
 const DIGEST: &str = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-const KIT: &str =
-    "docker.io/sbx/shell@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const ALLOW: &str = r#"{"rules":[{"resource_type":"network","decision":"allow","resources":["elsewhere.invalid"]}]}"#;
 
 struct Fixture {
@@ -34,12 +32,7 @@ impl Fixture {
         let listener = UnixListener::bind(&socket).unwrap();
         fs::write(&binary, include_bytes!("fake-sbx.sh")).unwrap();
         fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
-        let mut backend = SbxBackend::new(
-            binary,
-            socket,
-            &deployment(),
-            KitReference::parse(KIT).unwrap(),
-        );
+        let mut backend = SbxBackend::new(binary, socket, &deployment());
         backend.cli_timeout = Duration::from_secs(2);
         backend.environment = vec![("FIXTURE", directory.clone().into_os_string())];
         let fixture = Self {
@@ -49,7 +42,15 @@ impl Fixture {
         };
         fixture.write("check_exit", "1");
         fixture.write("inventory", "[]");
+        fixture.write(
+            "templates",
+            &format!(
+                r#"[{{"repository":"docker.io/library/sandbox-kit-assembled","tag":"0b42","digest":"{DIGEST}"}},
+                    {{"repository":"docker.io/library/patina-sbx-template","tag":"new","digest":"{DIGEST}"}}]"#
+            ),
+        );
         fixture.write("remove_mode", "remove");
+        fixture.write("ssh_forwarding", "false");
         fixture
     }
 
@@ -141,12 +142,15 @@ async fn starts_cold_and_rechecks_policy_at_attachment() {
     backend.preflight().await.unwrap();
     let running = backend.create(&first).await.unwrap();
     assert_eq!(
-        fixture.args("create"),
+        fs::read_to_string(fixture.directory.join("kit.yaml")).unwrap(),
+        "schemaVersion: \"2\"\nkind: sandbox\nname: patina-shell\nsandbox:\n  \
+         entrypoint: [bash]\n  image: \"docker.io/library/patina-sbx-template:new\"\n",
+    );
+    let create = fixture.args("create");
+    assert!(!PathBuf::from(&create[1]).exists());
+    assert_eq!(
+        create[2..],
         [
-            "create",
-            KIT,
-            "--template",
-            DIGEST,
             "--pull",
             "never",
             "--name",
@@ -195,6 +199,33 @@ async fn starts_cold_and_rechecks_policy_at_attachment() {
         Err(BackendError::Policy)
     ));
     backend.remove(&spec.name).await.unwrap();
+}
+
+#[tokio::test]
+async fn preflight_refuses_a_daemon_that_forwards_the_ssh_agent() {
+    let fixture = Fixture::new();
+    fixture.write("ssh_forwarding", "true");
+    assert!(matches!(
+        fixture.backend.preflight().await,
+        Err(SbxError::SshForwarding)
+    ));
+}
+
+#[tokio::test]
+async fn template_tag_moved_to_another_image_creates_no_box() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "templates",
+        &format!(
+            r#"[{{"repository":"docker.io/library/patina-sbx-template","tag":"new","digest":"sha256:{}"}}]"#,
+            "f".repeat(64)
+        ),
+    );
+    assert!(matches!(
+        fixture.backend.create(&spec()).await,
+        Err(BackendError::Create)
+    ));
+    assert!(fixture.args("create").is_empty());
 }
 
 #[tokio::test]
@@ -305,21 +336,6 @@ async fn launcher_network_requires_exactly_one_sandbox_allow_per_https_host() {
                 .await
                 .is_err()
         );
-    }
-}
-
-#[test]
-fn launcher_kit_requires_an_oci_repository_and_sha256_digest() {
-    assert_eq!(KitReference::parse(KIT).unwrap().as_str(), KIT);
-    for invalid in [
-        "shell".to_owned(),
-        "docker.io/sbx/shell:latest".to_owned(),
-        "docker.io/sbx/shell@sha256:1234".to_owned(),
-        format!("docker.io/sbx/shell:latest@{DIGEST}"),
-        format!("--cloud@{DIGEST}"),
-        format!("https://docker.io/sbx/shell@{DIGEST}"),
-    ] {
-        assert!(KitReference::parse(&invalid).is_none(), "{invalid}");
     }
 }
 

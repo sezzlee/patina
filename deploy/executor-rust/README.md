@@ -4,7 +4,7 @@ Run the Patina worker, launcher and Docker Sandboxes daemon on the same executio
 
 ## Build and stage
 
-Pin `FROM` in `Dockerfile.sbx` and `LAUNCHER_SBX_KIT` to the same `docker.io/sbx/shell@sha256:…` index digest. To change the pin, use the top-level `Digest:` from `docker buildx imagetools inspect docker.io/sbx/shell:latest`. Update `FROM`, then rebuild and load the runner template. Deploy the new `LAUNCHER_SBX_KIT` and the new template digest in `LAUNCHER_ALLOWED_TEMPLATES` together.
+Pin `FROM` in `Dockerfile.sbx` to a `docker.io/sbx/shell@sha256:…` index digest. To change the pin, use the top-level `Digest:` from `docker buildx imagetools inspect docker.io/sbx/shell:latest`. Update `FROM`, then rebuild and load the runner template. Deploy the new template digest in `LAUNCHER_ALLOWED_TEMPLATES`. The launcher writes a local sbx kit that names the loaded template, so creating a box does not contact Docker Hub.
 
 On Linux amd64, use the pinned Rust toolchain with the `x86_64-unknown-linux-musl` target. Keep both static build flags so the runner does not depend on the shell image's libc. Run these commands from the repository root.
 
@@ -60,11 +60,15 @@ rust_sbx daemon status --json
 rust_sbx version --json
 ```
 
-Check that the daemon is running on the expected socket and that both client and server report version 0.54.1. The launcher checks these values before serving. Its unit makes the daemon's home read-only except for the two sbx state directories where the CLI takes locks and the `state/launcher-session-box-usage` directory. It allows IPv4 and IPv6 for host-side kit resolution and DNS. Once the launcher is running, confirm that stopping the systemd daemon stops the launcher and leaves no additional daemon on the host.
+Check that the daemon is running on the expected socket and that both client and server report version 0.54.1. The launcher checks these values before serving. Its unit makes the daemon's home read-only except for the two sbx state directories where the CLI takes locks and the `state/launcher-session-box-usage` directory. It allows IPv4 and IPv6 for host-side DNS. Once the launcher is running, confirm that stopping the systemd daemon stops the launcher and leaves no additional daemon on the host.
 
 Sign `patina-sbx` in to Docker with `rust_sbx login` and confirm the device code in a browser. Keep the sign-in state private to that user. sbx 0.54.1 requires sign-in for `policy ls`, `policy check` and `template load`. Initialize the daemon's policy store and load the runner template.
 
+Boxes created from a local kit get a relay to the daemon user's SSH agent unless `ssh.agentForwardingEnabled` is off. Turn it off and restart the daemon. The launcher does not start while the setting is on.
+
 ```sh
+rust_sbx settings set ssh.agentForwardingEnabled false
+systemctl restart patina-sbx-daemon
 rust_sbx policy init deny-all
 rust_sbx policy ls --json
 rust_sbx policy check network --json patina-canary.invalid:443
@@ -76,15 +80,17 @@ The policy check must exit with status 1 and return JSON denying the canary by d
 
 - `LAUNCHER_SBX_SOCKET`: the daemon socket, `/home/patina-sbx/sbx/state/sandboxes/sandboxes/sandboxd/sandboxd.sock` with this `SANDBOXES_STORAGE_ROOT`. Check it against `rust_sbx daemon status --json`.
 - `LAUNCHER_ALLOWED_TEMPLATES`: the `sha256:…` digest listed for the loaded runner template.
-- `LAUNCHER_SBX_KIT`: the exact `FROM` reference used to build that template.
 
 ## Qualify a cold box
 
-Check `rust_sbx create --help` for `--deny-network`. Keep the launcher stopped and set `LAUNCHER_SBX_WARM_SLOTS=0` in `launcher.env` for the cold checks. Choose an unused, disposable name. The example deployment reserves names of the form `patina-main-<UUIDv7>` for leases. Set `digest` to the loaded runner template digest and `kit` to the full pinned kit reference. Confirm that the box uses the runner executable from the loaded template.
+Check `rust_sbx create --help` for `--deny-network`. Keep the launcher stopped and set `LAUNCHER_SBX_WARM_SLOTS=0` in `launcher.env` for the cold checks. Choose an unused, disposable name. The example deployment reserves names of the form `patina-main-<UUIDv7>` for leases. Set `image` to the `repository:tag` that `rust_sbx template ls` lists for the approved digest. Confirm that the box uses the runner executable from the loaded template.
 
 ```sh
 name=patina-main-diagnostic
-rust_sbx create "$kit" --name "$name" --template "$digest" --pull never \
+kit=$(mktemp -d /tmp/patina-shell.XXXXXX)
+printf 'schemaVersion: "2"\nkind: sandbox\nname: patina-shell\nsandbox:\n  image: "%s"\n  entrypoint: [bash]\n' "$image" > "$kit/spec.yaml"
+chmod -R a+rX "$kit"
+rust_sbx create "$kit" --name "$name" --pull never \
   --cpus 1 --memory 1024m --skills off --no-progress --no-input --deny-network '**'
 rust_sbx policy ls "$name" --json
 rust_sbx policy check network --sandbox "$name" --json patina-canary.invalid:443

@@ -33,7 +33,6 @@ pub(crate) struct Config {
     pub token_file: PathBuf,
     pub sbx_binary: PathBuf,
     pub sbx_socket: PathBuf,
-    pub sbx_kit: KitReference,
     pub deployment: Deployment,
     pub limits: Limits,
 }
@@ -52,8 +51,6 @@ impl Config {
             token_file: absolute_path("LAUNCHER_TOKEN_FILE")?,
             sbx_binary: absolute_path("LAUNCHER_SBX_BINARY")?,
             sbx_socket: absolute_path("LAUNCHER_SBX_SOCKET")?,
-            sbx_kit: KitReference::parse(&value("LAUNCHER_SBX_KIT")?)
-                .ok_or(ConfigError::Setting("LAUNCHER_SBX_KIT"))?,
             deployment: Deployment::parse(&value("LAUNCHER_DEPLOYMENT_ID")?)
                 .ok_or(ConfigError::Setting("LAUNCHER_DEPLOYMENT_ID"))?,
             limits: Limits {
@@ -107,32 +104,6 @@ fn bool_setting(key: &'static str) -> Result<bool, ConfigError> {
         Ok(value) if value == "false" => Ok(false),
         Err(env::VarError::NotPresent) => Ok(false),
         _ => Err(ConfigError::Setting(key)),
-    }
-}
-
-pub(crate) struct KitReference(String);
-
-impl KitReference {
-    pub fn parse(value: &str) -> Option<Self> {
-        let (repository, digest) = value.split_once('@')?;
-        TemplateDigest::parse(digest)?;
-        let (namespace, path) = repository.split_once('/')?;
-        let alphanumeric = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
-        let component = |part: &str| {
-            part.bytes().next().is_some_and(alphanumeric)
-                && part.bytes().last().is_some_and(alphanumeric)
-                && part.bytes().all(|b| alphanumeric(b) || b"._-".contains(&b))
-        };
-        let valid_namespace = if let Some((host, port)) = namespace.split_once(':') {
-            component(host) && port.parse::<u16>().is_ok_and(|port| port > 0)
-        } else {
-            component(namespace)
-        };
-        (valid_namespace && path.split('/').all(component)).then(|| Self(value.to_owned()))
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
     }
 }
 

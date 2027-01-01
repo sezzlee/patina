@@ -41,7 +41,7 @@ PrivateDevices=yes
 ProtectControlGroups=yes
 ProtectKernelModules=yes
 ProtectKernelTunables=yes
-# sbx create resolves the shell agent as a kit from Docker Hub.
+# The launcher resolves approved network hosts itself.
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 RestrictSUIDSGID=yes
 CapabilityBoundingSet=
