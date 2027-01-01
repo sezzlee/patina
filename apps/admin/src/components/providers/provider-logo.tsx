@@ -86,9 +86,15 @@ export const PROVIDER_IDENTITY: Record<ProviderFamily, ProviderIdentity> = {
   },
   openai_compatible: {
     family: 'openai_compatible',
-    name: 'OpenAI-compatible',
-    apiKeyLabel: 'OpenAI-compatible',
-    apiKeyDescription: 'Self-hosted OpenAI-compatible server.',
+    get name() {
+      return m.providers_compatible_name();
+    },
+    get apiKeyLabel() {
+      return m.providers_compatible_key();
+    },
+    get apiKeyDescription() {
+      return m.providers_compatible_description();
+    },
     tileClass: 'border-border bg-muted/60 text-foreground',
     edgeClass: 'border-l-2 border-l-border',
     badgeClass: 'border-border bg-muted/60 text-foreground',

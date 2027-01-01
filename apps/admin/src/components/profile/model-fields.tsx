@@ -138,9 +138,11 @@ export function useModelCatalog(
 function modelWarning(code: ModelWarning, model: AdminModel) {
   switch (code) {
     case 'context_unknown':
-      return m.profiles_unknown_context({
-        count: formatNumber(model.contextWindow ?? 128_000),
-      });
+      return model.contextWindow === undefined
+        ? m.profiles_unknown_context_required()
+        : m.profiles_unknown_context({
+            count: formatNumber(model.contextWindow),
+          });
     case 'thinking_unknown':
       return m.profiles_unknown_thinking();
     case 'model_not_listed':
@@ -168,9 +170,11 @@ export function ModelDetails({
           {renderCatalogMetadata(model, true)}
           {model.contextSource === 'provider'
             ? m.profiles_provider_context()
-            : model.contextSource === 'catalog'
-              ? m.profiles_bundled_context()
-              : null}
+            : model.contextSource === 'operator'
+              ? m.profiles_operator_context()
+              : model.contextSource === 'catalog'
+                ? m.profiles_bundled_context()
+                : null}
           {thinkingLabel(model)}
           {model.reasoningEfforts?.length
             ? m.profiles_model_levels({

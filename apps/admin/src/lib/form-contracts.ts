@@ -15,6 +15,7 @@ import {
   zPublishSettings,
   zPutSecretHeadersRequestWritable,
   zReplaceProviderKeySecretRequestWritable,
+  zSetProviderKeyContextWindowsRequest,
   zToolGateway,
   zUpdateApplicationRequest,
 } from '@sezzlee/patina-contracts/admin';
@@ -22,6 +23,8 @@ import { zAgentDefinition } from '@sezzlee/patina-contracts/v1';
 import { z } from 'zod';
 import { m } from '@/paraglide/messages';
 import { credentialKindOf, RUST_ADAPTER } from './adapters';
+import { compatibleBaseUrlSchema } from './compatible-base-url';
+import { MAX_PROVIDER_KEY_CONTEXT_WINDOWS } from '@/components/providers/context-windows';
 
 const providerKeySecret = zProviderKeySecret
   .trim()
@@ -38,13 +41,42 @@ const costDate = zCostReportQuery.shape.from.refine(
 export const createApiKeyRequestSchema = zCreateApiKeyRequest.safeExtend({
   label: zCreateApiKeyRequest.shape.label.trim().min(1).max(80),
 });
-export const createProviderKeyRequestSchema =
-  zCreateProviderKeyRequestWritable.safeExtend({
+export const createProviderKeyRequestSchema = zCreateProviderKeyRequestWritable
+  .safeExtend({
     secret: providerKeySecret,
+    baseUrl: compatibleBaseUrlSchema.optional(),
+  })
+  .superRefine(({ provider, baseUrl }, context) => {
+    if (provider === 'openai_compatible' && baseUrl === undefined) {
+      context.addIssue({
+        code: 'custom',
+        path: ['baseUrl'],
+        message: m.providers_base_url_invalid(),
+      });
+    } else if (provider !== 'openai_compatible' && baseUrl !== undefined) {
+      context.addIssue({
+        code: 'custom',
+        path: ['baseUrl'],
+        message: m.providers_base_url_invalid(),
+      });
+    }
   });
 export const replaceProviderKeySecretRequestSchema =
   zReplaceProviderKeySecretRequestWritable.safeExtend({
     secret: providerKeySecret,
+  });
+export const setProviderKeyContextWindowsRequestSchema =
+  zSetProviderKeyContextWindowsRequest.safeExtend({
+    contextWindows: zSetProviderKeyContextWindowsRequest.shape.contextWindows
+      .refine(
+        (windows) =>
+          Object.keys(windows).length <= MAX_PROVIDER_KEY_CONTEXT_WINDOWS,
+      )
+      .refine((windows) =>
+        Object.keys(windows).every(
+          (model) => profileModelNameSchema.safeParse(model).success,
+        ),
+      ),
   });
 export const createModelPriceRevisionRequestSchema =
   zCreateModelPriceRevision.safeExtend({

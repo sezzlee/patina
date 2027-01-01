@@ -25,14 +25,17 @@ export function useAdminChange<
   invalidates: QueryKey[];
   success?: string;
   onDone?: () => void;
-  quietOn?: ApiErrorCode;
+  quietOn?: ApiErrorCode | readonly ApiErrorCode[];
 }) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: change,
     onSuccess: async (outcome) => {
       if (outcome.kind === 'rejected') {
-        if (outcome.code !== quietOn) {
+        const quiet = Array.isArray(quietOn)
+          ? quietOn.includes(outcome.code)
+          : outcome.code === quietOn;
+        if (!quiet) {
           toast.error(rejectionTitle(outcome.code), {
             description: outcome.message,
           });

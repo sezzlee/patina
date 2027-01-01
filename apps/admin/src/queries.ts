@@ -215,7 +215,9 @@ export const providerKeysQuery = queryOptions({
           !old ||
           old.status !== key.status ||
           old.checkedAt !== key.checkedAt ||
-          replaceEqualDeep(old.models, key.models) !== old.models
+          replaceEqualDeep(old.models, key.models) !== old.models ||
+          replaceEqualDeep(old.contextWindows, key.contextWindows) !==
+            old.contextWindows
         ) {
           void client.invalidateQueries({
             queryKey: credentialModelsQuery(key.credentialRef).queryKey,

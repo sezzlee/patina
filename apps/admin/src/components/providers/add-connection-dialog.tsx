@@ -5,13 +5,15 @@ import {
   createSubscriptionAccountRequestSchema,
   providerSchema,
   subscriptionProviderSchema,
+  zCreateProviderKeyRequestWritable,
+  type ProviderKey,
   type SubscriptionAccount,
   type SubscriptionProvider,
 } from '@sezzlee/patina-contracts/admin';
-import { createProviderKeyRequestSchema } from '@/lib/form-contracts';
 import { useQueryClient } from '@tanstack/react-query';
 import { useServerFn } from '@tanstack/react-start';
 import {
+  CircleAlertIcon,
   CircleCheckIcon,
   KeyRoundIcon,
   PlusIcon,
@@ -49,6 +51,9 @@ import { normalizeSlugInput } from '@/lib/identifiers';
 import type { AdminRejection } from '@/lib/outcome';
 import { cn } from '@/lib/utils';
 import { subscriptionsQuery } from '@/queries';
+import { CompatibleProviderKeyForm } from './compatible-provider-key-form';
+import { hasUnknownContextWindows } from './context-windows';
+import { ContextWindowsForm } from './context-windows-form';
 import { ProviderKeyForm } from './provider-key-form';
 import {
   ALL_API_KEY_PROVIDERS,
@@ -72,6 +77,7 @@ type Step =
   | { kind: 'name'; target: Target }
   | { kind: 'subscription'; provider: SubscriptionProvider; name: string }
   | { kind: 'api-key'; provider: ApiKeyProvider; name: string }
+  | { kind: 'context-windows'; providerKey: ProviderKey }
   | { kind: 'verified'; provider: ApiKeyProvider; name: string };
 
 export type StartStep =
@@ -91,6 +97,7 @@ const STEP_NUMBER: Record<Step['kind'], number> = {
   name: 3,
   subscription: 4,
   'api-key': 4,
+  'context-windows': 4,
   verified: 4,
 };
 
@@ -110,9 +117,14 @@ function stepDescription(step: Step, active: boolean): string {
     case 'subscription':
       return m.providers_pending_hint();
     case 'api-key': {
+      if (step.provider === 'openai_compatible') {
+        return m.providers_compatible_key_hint();
+      }
       const name = PROVIDER_IDENTITY[step.provider].name;
       return m.providers_key_hint({ provider: name });
     }
+    case 'context-windows':
+      return m.providers_context_windows_step_hint();
     case 'verified':
       return m.providers_ready();
   }
@@ -200,9 +212,7 @@ function ConnectionWizard({
   const description = stepDescription(step, account?.status === 'active');
   const currentStep = STEP_NUMBER[step.kind];
 
-  const supportedApiKeyProviders = providerSchema.options.filter(
-    (provider) => provider !== 'openai_compatible',
-  );
+  const supportedApiKeyProviders = providerSchema.options;
   const supportedSet = new Set<string>(supportedApiKeyProviders);
   const upcomingApiKeyProviders = ALL_API_KEY_PROVIDERS.filter(
     (provider) => !supportedSet.has(provider),
@@ -375,29 +385,89 @@ function ConnectionWizard({
         />
       ) : null}
       {step.kind === 'api-key' ? (
-        <ProviderKeyForm
-          provider={step.provider}
-          submit={(secret) =>
-            addKey({
-              data: {
-                name: step.name,
+        step.provider === 'openai_compatible' ? (
+          <CompatibleProviderKeyForm
+            submit={(baseUrl, secret) =>
+              addKey({
+                data: {
+                  name: step.name,
+                  provider: step.provider,
+                  baseUrl,
+                  secret,
+                },
+              })
+            }
+            onBack={() =>
+              setStep({
+                kind: 'name',
+                target: { kind: 'api-key', provider: step.provider },
+              })
+            }
+            onVerified={(created) => {
+              if (hasUnknownContextWindows(created)) {
+                setStep({ kind: 'context-windows', providerKey: created });
+              } else {
+                setStep({
+                  kind: 'verified',
+                  provider: step.provider,
+                  name: step.name,
+                });
+              }
+            }}
+          />
+        ) : (
+          <ProviderKeyForm
+            provider={step.provider}
+            submit={(secret) =>
+              addKey({
+                data: {
+                  name: step.name,
+                  provider: step.provider,
+                  secret,
+                },
+              })
+            }
+            onBack={() =>
+              setStep({
+                kind: 'name',
+                target: { kind: 'api-key', provider: step.provider },
+              })
+            }
+            onVerified={() =>
+              setStep({
+                kind: 'verified',
                 provider: step.provider,
-                secret,
-              },
-            })
+                name: step.name,
+              })
+            }
+          />
+        )
+      ) : null}
+      {step.kind === 'context-windows' ? (
+        <ContextWindowsForm
+          providerKey={step.providerKey}
+          notice={
+            <Alert>
+              <CircleAlertIcon />
+              <AlertTitle>{m.providers_verified()}</AlertTitle>
+              <AlertDescription>
+                {m.providers_context_windows_required_hint()}
+              </AlertDescription>
+            </Alert>
           }
-          onBack={() =>
-            setStep({
-              kind: 'name',
-              target: { kind: 'api-key', provider: step.provider },
-            })
-          }
-          onVerified={() =>
+          onSaved={() =>
             setStep({
               kind: 'verified',
-              provider: step.provider,
-              name: step.name,
+              provider: step.providerKey.provider,
+              name: step.providerKey.name,
             })
+          }
+          secondaryAction={
+            <DialogClose asChild>
+              <Button type="button" variant="outline">
+                {m.providers_context_windows_skip()}
+              </Button>
+            </DialogClose>
           }
         />
       ) : null}
@@ -425,7 +495,7 @@ function ConnectionWizard({
 const subscriptionNameFormSchema = createSubscriptionAccountRequestSchema.pick({
   name: true,
 });
-const providerKeyNameFormSchema = createProviderKeyRequestSchema.pick({
+const providerKeyNameFormSchema = zCreateProviderKeyRequestWritable.pick({
   name: true,
 });
 

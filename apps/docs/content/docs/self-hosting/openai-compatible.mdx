@@ -1,0 +1,65 @@
+---
+title: Use your own model server
+description: Connect a self-hosted OpenAI-compatible server to Patina, set context windows and prices, and use its models in profiles.
+---
+
+This guide connects your own model server to Patina as an **OpenAI-compatible** provider key and walks through context windows, pricing, profiles and upgrades.
+
+## What the server must provide
+
+- **OpenAI Responses API with streaming.** Workers call `POST <baseUrl>/responses` with `stream: true`. The Chat Completions endpoint is not used.
+- **Model listing.** The API calls `GET <baseUrl>/models` to verify the key and discover model IDs.
+- **Reachability from both the API and workers.** The API contacts the server when you add or check a connection, and every worker contacts it during runs. Inside Docker Compose, `localhost` refers to the container itself, not the host machine. Use a host-reachable private address (for example `http://192.0.2.10:8080/v1`) or a service name on a shared Docker network.
+- **Valid base URL.** Use `http://` or `https://` (plain HTTP to a private host is allowed), usually ending in `/v1`, with no username, password, query string or fragment, and at most 2,048 bytes.
+- **API key value.** Patina requires 20 to 512 visible ASCII characters. If your server ignores bearer tokens, enter any made-up value of at least 20 characters.
+
+## Add the connection
+
+1. In the admin panel, open **Model providers** and select **Add connection** → **API key** → **OpenAI-compatible**.
+2. Enter a connection name.
+3. Enter the server's **Base URL** (for example `http://192.0.2.10:8080/v1`) and the **API key**, then select **Verify and save**.
+
+The base URL cannot be changed after creation. To point at another address, add a separate connection.
+
+If verification fails with an unavailable error, check that `<baseUrl>/models` returns a usable model list from the API host and that the `/v1` path segment is present if your server expects it.
+
+## Set context windows
+
+Patina needs each model's served context window before a profile can use it:
+
+- If the model's entry in `/models` has `meta.n_ctx`, as llama.cpp sends for a loaded model, Patina uses that value and shows it as read-only. It takes precedence over a value you entered.
+- If the entry has only `context_length`, Patina treats it as an upper bound, because it can be the model's trained maximum instead of the served window. The panel shows it as a hint and never applies it.
+- When the server sends no `meta.n_ctx`, set the served window yourself (an integer from `1` to `16,000,000`, up to 200 entries per connection). If any discovered model lacks a window right after verification, the dialog prompts you to fill them in; you can also edit them later from the connection's menu under **Context windows**.
+
+Without a server-reported or operator-set context window, publishing a profile on that model is refused and any run on it fails before calling the server.
+
+Context windows are pinned when a session is created. Changing a window affects new sessions only.
+
+## Set a price
+
+Bundled catalog prices are never applied to `openai_compatible` models.
+
+1. Open **Usage costs** → **Prices and fees**.
+2. Select **OpenAI-compatible** as the provider, choose or type the exact model ID, set an effective UTC timestamp and enter token rates per million tokens. `0` is allowed.
+
+A price is required whenever a USD limit applies to a run—either a `maxUsd` limit on the execution (from the application default, profile or run request) or a monthly USD budget on the application. Under a USD limit, an unpriced model fails with `unpriced_model` before the worker sends a request. When no USD limit or monthly budget applies, runs proceed without a price and appear as unpriced in cost reports.
+
+Prices are stored per provider and model ID, so two OpenAI-compatible connections serving the same model ID share one price.
+
+## Use it in a profile
+
+1. Open **Profiles** and create or edit a profile.
+2. Select the OpenAI-compatible connection and pick one of its discovered models.
+3. Publish the profile and grant access to it on the application's page.
+
+## Limits
+
+- **No provider web search.** Patina never requests the model's own web search tool for this provider.
+- **No JSON schema with application tools.** A run that combines `outputSchema` with application tools fails early.
+- **Fixed address.** The base URL cannot be edited after creation; create another connection for a different address.
+- **Session-pinned context windows.** Context window changes apply only to sessions created afterward.
+- **Shared model prices.** Prices apply per `(provider, model)` across all OpenAI-compatible connections, and bundled prices are never used.
+
+## Upgrading
+
+Upgrade every API and worker instance to the release that supports `openai_compatible` before adding the first such connection. An older API cannot list provider keys once an `openai_compatible` connection exists in the database.
