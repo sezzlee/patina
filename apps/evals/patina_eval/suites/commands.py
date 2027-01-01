@@ -31,7 +31,7 @@ NATIVE = {
         "approvals": "decline",
         "tools": {
             "native": "full",
-            "gateway": {"mode": "none"},
+            "gateway": {"mode": "allowlist", "tools": []},
             "webSearch": {"mode": "off"},
         },
     }
