@@ -264,7 +264,10 @@ mod tests {
                 Message::user().with_text("Look up"),
                 Message::user()
                     .with_text("Resources at decision. Private snapshot.")
-                    .agent_only(),
+                    .with_metadata(
+                        oi_kit_provider_types::conversation::message::MessageMetadata::agent_only()
+                            .with_run_context(),
+                    ),
                 turn(&[
                     ("settled", "lookup", json!({})),
                     ("call_a", "lookup", json!({})),

@@ -100,7 +100,7 @@ fn check(mut run: ClaimedRun, catalog: &Catalog, default: Option<&str>, expanded
             assert!(context::message_tokens(&actual) <= mode.reserve());
             let expected = Message::user()
                 .with_text(format!("{COMMON}{facts}{TAIL}"))
-                .with_metadata(MessageMetadata::agent_only());
+                .with_metadata(MessageMetadata::agent_only().with_run_context());
             assert_eq!(
                 wire(actual),
                 wire(expected),
@@ -232,10 +232,12 @@ fn tool_loop_and_stored_turn_keep_the_serialized_resource_prefix() {
     use crate::tests::tool_calls::turn;
     use patina_store::session_history::{HistoryItem, SessionHistory};
     use rmcp::model::{CallToolResult, ContentBlock};
-    for (provider, model) in [
-        ("openai", "gpt-5.4"),
-        ("anthropic", "claude-sonnet-4-5"),
-        ("google", "gemini-2.5-pro"),
+    let delimited = "<application_context>\\nResources at decision.";
+    for (provider, model, marked) in [
+        ("openai", "gpt-5.4", r#""role":"developer""#),
+        ("anthropic", "claude-sonnet-4-5", delimited),
+        ("anthropic", "claude-opus-5-5", r#""role":"system""#),
+        ("google", "gemini-2.5-pro", delimited),
     ] {
         let config = ModelConfig::new(model)
             .with_max_tokens(Some(4096))
@@ -258,11 +260,9 @@ fn tool_loop_and_stored_turn_keep_the_serialized_resource_prefix() {
             snapshot(48200, 3),
         ];
         let first = wire(&messages);
-        assert!(
-            std::str::from_utf8(&first)
-                .unwrap()
-                .contains("Resources at decision. Execution time remaining: 48200 ms.")
-        );
+        let text = std::str::from_utf8(&first).unwrap();
+        assert!(text.contains("Resources at decision. Execution time remaining: 48200 ms."));
+        assert!(text.contains(marked), "{provider} {model}: {text}");
         messages.extend([
             turn(&[("call_1", "read", json!({}))]),
             Message::user().with_tool_response(
@@ -272,7 +272,7 @@ fn tool_loop_and_stored_turn_keep_the_serialized_resource_prefix() {
             snapshot(41500, 2),
         ]);
         let second = wire(&messages);
-        assert!(second.starts_with(&first), "{provider} tool loop");
+        assert!(second.starts_with(&first), "{provider} {model} tool loop");
         messages.push(Message::assistant().with_text("Done."));
         let stored = encode_session_history(messages).ok().unwrap();
         let history = SessionHistory {
@@ -296,7 +296,7 @@ fn tool_loop_and_stored_turn_keep_the_serialized_resource_prefix() {
         replay.extend([Message::user().with_text("Continue"), snapshot(60000, 3)]);
         assert!(
             wire(&replay).starts_with(&second),
-            "{provider} turn boundary"
+            "{provider} {model} turn boundary"
         );
     }
 }

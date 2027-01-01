@@ -391,7 +391,10 @@ pub(crate) fn wire_prompt(
                 system,
                 messages,
                 tools,
-                anthropic::AnthropicFormatOptions::default(),
+                anthropic::AnthropicFormatOptions {
+                    mid_conversation_system: provider == "anthropic",
+                    ..anthropic::AnthropicFormatOptions::default()
+                },
             )
             .unwrap(),
             "messages",
@@ -416,7 +419,9 @@ pub(crate) fn wire_prompt(
             };
             for item in items {
                 let blocks = if field == "messages" {
-                    item["content"].as_array_mut().unwrap().as_mut_slice()
+                    item["content"]
+                        .as_array_mut()
+                        .map_or(&mut [][..], Vec::as_mut_slice)
                 } else {
                     std::slice::from_mut(item)
                 };
