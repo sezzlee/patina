@@ -40,7 +40,7 @@ pkcs8 = "=0.11.0"
 rand = "=0.10.5"
 percent-encoding = "2.3"
 reqwest = { version = "0.13.5", default-features = false, features = ["form", "json", "rustls", "stream"] }
-rmcp = { version = "=3.16.0", default-features = false }
+rmcp = { version = "=3.17.1", default-features = false }
 rustix = "1.1.6"
 serde = { version = "1.0.229", features = ["derive"] }
 ryu-js = "=1.0.4"
@@ -54,7 +54,7 @@ tar = { version = "0.4", default-features = false }
 thiserror = "2.0.21"
 subtle = "=2.6.1"
 tempfile = "3.27.0"
-tokio = { version = "=1.55.0", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { version = "=1.55.1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-util = { version = "=0.7.20", features = ["codec", "io", "rt"] }
 tower = { version = "=0.5.3", features = ["util"] }
 tracing = "=0.1.45"
@@ -62,7 +62,7 @@ tracing-subscriber = { version = "=0.3.24", features = ["json"] }
 unicode-normalization = "0.1.26"
 url = "=2.5.9"
 utoipa = { version = "=6.0.0", features = ["uuid"] }
-uuid = { version = "=1.29.3", features = ["v4", "v7", "serde"] }
+uuid = { version = "=1.30.0", features = ["v4", "v7", "serde"] }
 x25519-dalek = { version = "=3.0.0", features = ["static_secrets"] }
 zeroize = "=1.9.2"
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
