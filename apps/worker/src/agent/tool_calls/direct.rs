@@ -1,5 +1,5 @@
 use patina_contracts::v1::ToolOutcome;
-use patina_store::execution::LeaseState;
+use patina_store::execution::{LeaseState, ToolDispatch};
 use patina_tools::{DispatchContext, DispatchOutcome, Dispatcher, MASKED};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -66,7 +66,10 @@ impl AgentRun<'_> {
                 .await
         } else {
             let event = json!({"toolCallId":id,"name":name,"input":MASKED});
-            match self.request_tool(id, false, false, &event).await? {
+            match self
+                .request_tool(id, false, ToolDispatch::ReadOnly, &event)
+                .await?
+            {
                 LeaseState::Active => dispatcher.dispatch(name, args, &context).await,
                 LeaseState::FenceLost => return Err(RunError::FenceLost),
                 LeaseState::CancelRequested => return Err(RunError::Cancelled),

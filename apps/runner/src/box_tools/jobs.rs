@@ -2,7 +2,10 @@ use std::{fs::File, os::unix::fs::FileExt, sync::Arc, time::Duration};
 
 use patina_execution::{
     CancelReason, LeaseIdentity, MAX_CAPTURE_BYTES, MAX_CHUNK_BYTES, OperationOutcome, OutputChunk,
-    box_tools::{BASH_PREVIEW_BYTES, Bash, ErrorCode, MIN_PAGE_BYTES, PAGE_BYTES, ToolResult},
+    box_tools::{
+        BASH_PREVIEW_BYTES, Bash, ErrorCode, MIN_PAGE_BYTES, PAGE_BYTES, ToolResult,
+        whole_characters,
+    },
     deadline_within,
     jobs::{
         JobCursor, JobError, JobId, JobRequest, JobState, JobStatus, JobStream, MAX_LEASE_JOBS,
@@ -448,6 +451,9 @@ impl Stream {
     }
 
     fn save(&mut self, results: &Results, lease: LeaseIdentity, operation: u64, name: &str) {
+        if self.observed > self.bytes.len() as u64 {
+            self.bytes.truncate(whole_characters(&self.bytes).len());
+        }
         if self.bytes.is_empty() {
             return;
         }

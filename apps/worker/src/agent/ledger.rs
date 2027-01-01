@@ -461,7 +461,9 @@ pub(super) struct Replay {
 }
 
 impl AgentRun<'_> {
-    pub(super) async fn checkpoint_workspace(&self) -> Result<(), RunError> {
+    /// A running job can change files under the copy and make it fail. That copy is
+    /// provisional: the open job fences recovery until the copy after the last exit.
+    pub(super) async fn checkpoint_workspace(&self, job_running: bool) -> Result<(), RunError> {
         let Some(ready) = self.ready else {
             return Ok(());
         };
@@ -487,6 +489,7 @@ impl AgentRun<'_> {
             self.deadline.unwrap_or(ready.deadline).min(ready.deadline),
         )
         .await
+            || job_running
         {
             Ok(())
         } else {

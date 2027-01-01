@@ -56,6 +56,8 @@ pub fn run() -> io::Result<()> {
         status
     } else {
         let _ = process::kill_process_group(group, Signal::KILL);
+        // The leader may have moved itself into another group.
+        let _ = leader.kill();
         leader.wait()?
     };
     // The first byte marks leader exit. Only a clean supervisor exit confirms reaping.

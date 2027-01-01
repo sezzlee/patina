@@ -2,7 +2,9 @@ use std::{os::unix::process::ExitStatusExt, path::Path};
 
 use patina_execution::{
     CancelReason, LeaseIdentity, OperationId, OperationOutcome, RESULTS_DIRECTORY,
-    box_tools::{BASH_PREVIEW_BYTES, Bash, BashStatus, BashStream, ErrorCode, ToolResult},
+    box_tools::{
+        BASH_PREVIEW_BYTES, Bash, BashStatus, BashStream, ErrorCode, ToolResult, whole_characters,
+    },
     deadline_within,
     jobs::{JobError, JobId},
 };
@@ -475,10 +477,7 @@ impl Capture {
         if self.complete() {
             return &self.head;
         }
-        match std::str::from_utf8(&self.head) {
-            Err(error) if error.error_len().is_none() => &self.head[..error.valid_up_to()],
-            _ => &self.head,
-        }
+        whole_characters(&self.head)
     }
 
     fn preview(&self, budget: usize, saved_path: Option<&str>) -> (BashStream, usize) {

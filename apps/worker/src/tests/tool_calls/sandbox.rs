@@ -2,6 +2,7 @@ use super::*;
 
 mod box_loss;
 mod gateway_delivery;
+mod job_copies;
 mod jobs;
 mod on_demand;
 mod result_objects;

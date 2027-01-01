@@ -58,7 +58,12 @@ impl AgentRun<'_> {
             self.tool_started(event, None, definition, input.clone())
                 .await?;
             match self
-                .request_tool(event, false, false, &tool_request(event, definition))
+                .request_tool(
+                    event,
+                    false,
+                    patina_store::execution::ToolDispatch::ReadOnly,
+                    &tool_request(event, definition),
+                )
                 .await?
             {
                 LeaseState::FenceLost => return Err(RunError::FenceLost),
