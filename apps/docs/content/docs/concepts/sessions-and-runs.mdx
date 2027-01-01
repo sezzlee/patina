@@ -47,6 +47,8 @@ The profile’s `sandboxMode` determines when the sandbox starts. The default `o
 
 With `run_in_background: true`, `bash` returns a run-local ID such as `job_1`. Up to four jobs can run alongside foreground commands. Each box lease allows 32 starts. Background commands use the remaining run time unless `timeout_ms` specifies a shorter limit. The box lease also bounds that time.
 
+Without `timeout_ms`, a foreground `bash` command that is still running after 30 seconds continues as a background job. The same process keeps running. The result includes its job ID and output so far. `job_status` and `job_wait` continue where that output left off. If either job limit is full, Patina stops the command and returns `timed_out` with the limit in `promotion_error`. An explicit `timeout_ms` sets a hard foreground limit capped at 120 seconds.
+
 `job_status` lists jobs. With an ID it also returns unread output. `job_wait` waits up to 120 seconds and `job_stop` stops a job. Both return state and unread output. Saved streams remain available under `@results` after the box closes.
 
 Patina stops jobs when the run ends, releases its box to wait, or moves to a new worker or box. A resumed run sees the stopped jobs and their reasons. If Patina cannot confirm an outcome, the run enters `needs_attention` and the command is not automatically retried.

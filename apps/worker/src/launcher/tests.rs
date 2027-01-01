@@ -473,6 +473,7 @@ async fn serve_box_tools(
             },
             Operation::Diagnostic
             | Operation::Bash(_)
+            | Operation::BashOrJob { .. }
             | Operation::Job(_)
             | Operation::DeliverResult { .. }
             | Operation::CacheResult { .. }

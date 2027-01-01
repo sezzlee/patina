@@ -10,7 +10,7 @@ mod tests;
 use std::path::Path;
 
 use patina_execution::{
-    CancelReason, LeaseIdentity, Operation, OperationOutcome, RESULTS_DIRECTORY, ServerMessage,
+    CancelReason, Operation, OperationOutcome, RESULTS_DIRECTORY, ServerMessage,
     box_tools::{CURSOR_BYTES, ErrorCode, PAGE_BYTES, TOOL_TIMEOUT, ToolResult},
     deadline_within, skill,
 };
@@ -23,14 +23,13 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     child::Call,
-    results::Results,
     session::{Options, RunnerError, enqueue},
     workspace::Agent,
 };
 
 pub(crate) async fn run(
     options: &Options,
-    saved: Option<(&Results, LeaseIdentity)>,
+    jobs: &mut jobs::Jobs,
     operation: Operation,
     outgoing: &mpsc::Sender<ServerMessage>,
     call: Call,
@@ -45,15 +44,14 @@ pub(crate) async fn run(
         write_deadline(),
     )
     .await?;
-    if let Operation::Bash(input) = &operation {
+    let foreground = match &operation {
+        Operation::Bash(input) => Some((input, None)),
+        Operation::BashOrJob { id, bash, wait_ms } => Some((bash, Some((*id, *wait_ms)))),
+        _ => None,
+    };
+    if let Some((input, promotion)) = foreground {
         let outcome = Box::pin(bash::run(
-            &options.workspace,
-            options.agent,
-            saved,
-            input,
-            call,
-            stopped,
-            abandoned,
+            options, jobs, input, promotion, call, stopped, abandoned,
         ))
         .await?;
         return send_result(outcome, outgoing, call, abandoned).await;

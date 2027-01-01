@@ -31,7 +31,7 @@ const LEASE: LeaseIdentity = LeaseIdentity {
 };
 
 const ENVELOPE: &str = concat!(
-    r#"{"version":5,"lease":{"launcher_incarnation":"00000000-0000-0000-0000-000000000001","#,
+    r#"{"version":6,"lease":{"launcher_incarnation":"00000000-0000-0000-0000-000000000001","#,
     r#""lease_id":"00000000-0000-0000-0000-000000000002","#,
     r#""application_id":"00000000-0000-0000-0000-000000000003","#,
     r#""run_id":"00000000-0000-0000-0000-000000000004","fence":17},"message":"#,
@@ -49,7 +49,7 @@ fn framed(payload: &str) -> BytesMut {
 }
 
 #[test]
-fn gateway_delivery_frames_round_trip_on_version_five() {
+fn gateway_delivery_frames_round_trip_on_version_six() {
     let messages = [
         ClientMessage::Execute {
             operation_id: 1,
@@ -82,7 +82,7 @@ fn gateway_delivery_frames_round_trip_on_version_five() {
 }
 
 #[test]
-fn mutation_frames_round_trip_on_version_five() {
+fn mutation_frames_round_trip_on_version_six() {
     let path = "src/file".to_owned().try_into().unwrap();
     let output = "new".to_owned();
     let revision = "opaque".to_owned();
@@ -132,6 +132,7 @@ fn mutation_frames_round_trip_on_version_five() {
             replacements: 1,
         },
         ToolResult::Bash {
+            promotion_error: None,
             status: BashStatus::Exited,
             exit_code: Some(0),
             signal: None,
@@ -175,7 +176,7 @@ where
     let mut codec = FrameCodec::<T>::default();
     let mut bytes = BytesMut::new();
     let expected = serde_json::to_value(&frame).unwrap();
-    assert_eq!(expected["version"], 5);
+    assert_eq!(expected["version"], 6);
     codec.encode(frame, &mut bytes).unwrap();
     let decoded = codec.decode(&mut bytes).unwrap().unwrap();
     assert_eq!(expected, serde_json::to_value(decoded).unwrap());
@@ -268,7 +269,7 @@ fn read_only_frames_round_trip_and_reject_malformed_paths() {
     ));
     assert!(matches!(
         codec.decode(&mut framed(
-            &json.replace(r#""version":5"#, r#""version":4"#)
+            &json.replace(r#""version":6"#, r#""version":5"#)
         )),
         Err(WireError::Version)
     ));
@@ -356,7 +357,7 @@ fn rejects_invalid_json_version_and_chunks() {
         Err(WireError::Json)
     ));
     let heartbeat = format!(r#"{ENVELOPE}{{"type":"heartbeat"}}}}"#);
-    let mut bytes = framed(&heartbeat.replacen(r#""version":5"#, r#""version":4"#, 1));
+    let mut bytes = framed(&heartbeat.replacen(r#""version":6"#, r#""version":5"#, 1));
     assert!(matches!(codec.decode(&mut bytes), Err(WireError::Version)));
     assert!(matches!(
         OutputChunk::new(vec![0; MAX_CHUNK_BYTES + 1]),
@@ -475,6 +476,7 @@ async fn oversized_bash_preview_revokes_the_lease() {
             truncated: false,
             outcome: OperationOutcome::Mutation {
                 result: ToolResult::Bash {
+                    promotion_error: None,
                     status: BashStatus::Exited,
                     exit_code: Some(0),
                     signal: None,

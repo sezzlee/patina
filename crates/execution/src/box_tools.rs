@@ -22,7 +22,7 @@ pub const MUTATION_TEXT_BYTES: usize = 32 * 1024;
 pub const REVISION_BYTES: usize = 64;
 pub const BASH_COMMAND_BYTES: usize = 16 * 1024;
 pub const BASH_PREVIEW_BYTES: usize = 16 * 1024;
-const BASH_DEFAULT_TIMEOUT_MS: u64 = 30_000;
+pub const BASH_DEFAULT_TIMEOUT_MS: u64 = 30_000;
 pub const BASH_MAX_TIMEOUT_MS: u64 = 120_000;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -257,6 +257,8 @@ pub enum ToolResult {
     },
     Bash {
         status: BashStatus,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        promotion_error: Option<JobError>,
         #[serde(skip_serializing_if = "Option::is_none", default)]
         exit_code: Option<i32>,
         #[serde(skip_serializing_if = "Option::is_none", default)]

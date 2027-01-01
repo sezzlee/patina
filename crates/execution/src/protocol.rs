@@ -11,7 +11,7 @@ use uuid::Uuid;
 pub const MAX_FRAME_BYTES: usize = 256 * 1024;
 pub const MAX_CHUNK_BYTES: usize = 16 * 1024;
 pub const MAX_CAPTURE_BYTES: usize = 1024 * 1024;
-const VERSION: u16 = 5;
+const VERSION: u16 = 6;
 pub const MAX_RESULT_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_RUN_RESULT_BYTES: usize = 32 * 1024 * 1024;
 pub const RESULTS_DIRECTORY: &str = "@results";
@@ -212,7 +212,7 @@ pub fn parse_result_filename(name: &str) -> Option<(Uuid, OperationId, &str)> {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Operation {
     Diagnostic,
     Read(Read),
@@ -221,6 +221,12 @@ pub enum Operation {
     Write(Write),
     Edit(Edit),
     Bash(Bash),
+    /// `Execute.timeout_ms` bounds the whole lifetime, including the foreground wait.
+    BashOrJob {
+        id: crate::jobs::JobId,
+        bash: Bash,
+        wait_ms: u64,
+    },
     Job(crate::jobs::JobRequest),
     DeliverResult {
         size_bytes: usize,

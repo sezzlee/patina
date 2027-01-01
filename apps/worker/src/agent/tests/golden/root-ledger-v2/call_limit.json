@@ -24,7 +24,7 @@
       {
         "content": [
           {
-            "text": "Resources at decision. Execution time remaining: <duration> ms. Wall time remaining: <duration> ms. Model attempts remaining: 1. Model turns remaining: 3. Max output tokens per generation: 128. Estimated context remaining before this observation: 119234 tokens.",
+            "text": "Resources at decision. Execution time remaining: <duration> ms. Wall time remaining: <duration> ms. Model attempts remaining: 1. Model turns remaining: 3. Max output tokens per generation: 128. Estimated context remaining before this observation: 119300 tokens.",
             "type": "input_text"
           }
         ],
@@ -44,7 +44,7 @@
     "thinking": null,
     "tools": [
       {
-        "description": "Run Bash in the box without stdin or persistent shell state. cwd is relative to the workspace. The command limit is 16 KiB. Foreground timeout defaults to 30 seconds and is capped at 120 seconds. run_in_background returns a job id immediately. Background timeout_ms defaults to the time left and is bounded by the run deadline and box lease. Up to 4 jobs run at once, 32 per lease. Jobs end with the run and stop when it waits for an answer, approval, another agent, external task or provider capacity, or moves to another worker or box. Saved output is under @results (up to 1 MiB per stream).",
+        "description": "Run Bash in the box without stdin or persistent shell state. cwd is workspace-relative. Command limit 16 KiB. Without timeout_ms, a foreground command continues as a job after 30 seconds if capacity allows. Explicit timeout_ms is a hard limit (foreground cap 120 seconds). run_in_background returns a job id immediately. Jobs have at most the remaining run and lease time. Limits are 4 concurrent jobs and 32 per lease. Jobs stop when the run ends, waits or moves to another worker or box. @results saves up to 1 MiB per stream.",
         "name": "bash",
         "parameters": {
           "additionalProperties": false,

@@ -384,16 +384,8 @@ impl<R: AsyncRead + Unpin> Session<R> {
                     .await
                 }
                 operation => {
-                    box_tools::run(
-                        &options,
-                        saved.as_ref().map(|(results, lease)| (&**results, *lease)),
-                        operation,
-                        &outgoing,
-                        call,
-                        stopped,
-                        revoked,
-                    )
-                    .await
+                    box_tools::run(&options, jobs, operation, &outgoing, call, stopped, revoked)
+                        .await
                 }
             }
         };

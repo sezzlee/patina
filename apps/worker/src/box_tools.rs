@@ -194,8 +194,8 @@ impl BoxTools<'_> {
     }
 
     /// # Errors
-    /// Returns the Bash validation error before sending the start.
-    pub fn background(input: &Value) -> Result<patina_execution::box_tools::Bash, ErrorCode> {
+    /// Returns the Bash validation error before dispatch.
+    pub fn bash(input: &Value) -> Result<patina_execution::box_tools::Bash, ErrorCode> {
         match operation(BASH, input)? {
             Operation::Bash(bash) => Ok(bash),
             _ => Err(ErrorCode::InvalidCommand),
@@ -421,12 +421,62 @@ impl Dispatcher for BoxTools<'_> {
             // Only the fenced job path can accept a background start.
             return DispatchOutcome::Rejected;
         }
-        let mut operation = match operation(name, input) {
+        let operation = match operation(name, input) {
             Ok(operation) => operation,
             Err(code) => return tool_result(&ToolResult::Error { code }),
         };
+        match self.dispatch_box(operation, context, None).await {
+            BoxReply::Complete(outcome) => outcome,
+            BoxReply::Promoted { .. } => DispatchOutcome::Uncertain,
+        }
+    }
+}
+
+pub enum BoxReply {
+    Complete(DispatchOutcome),
+    Promoted {
+        status: patina_execution::jobs::JobStatus,
+        cursor: patina_execution::jobs::JobCursor,
+        stdout: patina_execution::jobs::JobStream,
+        stderr: patina_execution::jobs::JobStream,
+    },
+}
+
+impl BoxTools<'_> {
+    pub async fn foreground(
+        &self,
+        input: &Value,
+        context: &DispatchContext<'_>,
+        until: Instant,
+    ) -> BoxReply {
+        let Some(id) = context.tool_call_id() else {
+            return BoxReply::Complete(DispatchOutcome::Rejected);
+        };
+        let bash = match Self::bash(input) {
+            Ok(bash) if bash.timeout_ms.is_none() && input["run_in_background"] != true => bash,
+            Ok(_) => return BoxReply::Complete(DispatchOutcome::Rejected),
+            Err(code) => return BoxReply::Complete(tool_result(&ToolResult::Error { code })),
+        };
+        self.dispatch_box(
+            Operation::BashOrJob {
+                id: patina_execution::jobs::JobId(id),
+                bash,
+                wait_ms: patina_execution::box_tools::BASH_DEFAULT_TIMEOUT_MS,
+            },
+            context,
+            Some(until),
+        )
+        .await
+    }
+
+    async fn dispatch_box(
+        &self,
+        mut operation: Operation,
+        context: &DispatchContext<'_>,
+        until: Option<Instant>,
+    ) -> BoxReply {
         let Some((client, deadline)) = self.client else {
-            return DispatchOutcome::Rejected;
+            return BoxReply::Complete(DispatchOutcome::Rejected);
         };
         let mut client = client.lock().await;
         if self.run_results {
@@ -438,9 +488,9 @@ impl Dispatcher for BoxTools<'_> {
                 && let Some(pattern) = glob.pattern.strip_prefix("@results/")
             {
                 let Ok(path) = WorkspacePath::try_from(RESULTS_DIRECTORY.to_owned()) else {
-                    return tool_result(&ToolResult::Error {
+                    return BoxReply::Complete(tool_result(&ToolResult::Error {
                         code: ErrorCode::InvalidPath,
-                    });
+                    }));
                 };
                 glob.path = path;
                 glob.pattern = pattern.to_owned();
@@ -449,22 +499,38 @@ impl Dispatcher for BoxTools<'_> {
                 .hydrate(durable, &mut client, deadline, &operation, context)
                 .await
             {
-                return tool_result(&ToolResult::Error { code });
+                return BoxReply::Complete(tool_result(&ToolResult::Error { code }));
             }
         }
         if !context.mark_sent() {
-            return DispatchOutcome::Rejected;
+            return BoxReply::Complete(DispatchOutcome::Rejected);
         }
-        match client
+        let outcome = match client
             .execute_bounded(
                 operation,
-                deadline,
+                until.unwrap_or(deadline).min(deadline),
                 context.cancellation(),
                 context.output_limit().min(PAGE_BYTES),
             )
             .await
         {
             Ok(output) => match output.outcome {
+                OperationOutcome::Mutation {
+                    result:
+                        ToolResult::JobOutput {
+                            status,
+                            cursor,
+                            stdout,
+                            stderr,
+                        },
+                } => {
+                    return BoxReply::Promoted {
+                        status,
+                        cursor,
+                        stdout,
+                        stderr,
+                    };
+                }
                 OperationOutcome::ReadOnly { mut result }
                 | OperationOutcome::Mutation { mut result } => {
                     if self.requires_objects
@@ -479,7 +545,7 @@ impl Dispatcher for BoxTools<'_> {
                             .await
                         {
                             Ok(limited) => limited,
-                            Err(_) => return DispatchOutcome::Uncertain,
+                            Err(_) => return BoxReply::Complete(DispatchOutcome::Uncertain),
                         }
                     } else {
                         [false; 2]
@@ -495,7 +561,8 @@ impl Dispatcher for BoxTools<'_> {
             Err(ClientError::Cancelled) => DispatchOutcome::Rejected,
             Err(ClientError::Deadline) => failure("timed_out"),
             Err(_) => failure("sandbox_failure"),
-        }
+        };
+        BoxReply::Complete(outcome)
     }
 }
 
@@ -636,6 +703,7 @@ fn tool_result_with_limit(result: &ToolResult, limited: [bool; 2]) -> DispatchOu
         duration_ms,
         stdout,
         stderr,
+        ..
     } = result
     {
         let mut summary = json!({
@@ -707,6 +775,7 @@ mod tests {
     #[test]
     fn session_limit_preserves_bash_preview_without_saved_path() {
         let result = ToolResult::Bash {
+            promotion_error: None,
             status: BashStatus::Exited,
             exit_code: Some(0),
             signal: None,
@@ -769,6 +838,7 @@ mod tests {
     #[test]
     fn bash_completion_summarizes_counts_without_stream_content() {
         let DispatchOutcome::Failed(output) = tool_result(&ToolResult::Bash {
+            promotion_error: None,
             status: BashStatus::Signalled,
             exit_code: None,
             signal: Some(15),
