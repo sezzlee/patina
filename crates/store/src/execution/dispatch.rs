@@ -14,7 +14,7 @@ use crate::{
         profiles::ADAPTER,
     },
     box_capacity::{
-        hosting::{BoxCandidate, BoxDispatch, BoxHosting, Dispatch},
+        hosting::{BoxBudget, BoxCandidate, BoxDispatch, BoxHosting, Dispatch},
         preparation::reserve_box_preparation,
     },
     run::{
@@ -134,7 +134,7 @@ pub(super) async fn dispatch_scoped_run(
             run_id: RunId(row.id),
             fence,
         };
-        let execution_deadline_at = query_scalar(
+        let execution_deadline_at: Option<_> = query_scalar(
             "SELECT execution_deadline_at FROM run WHERE (application_id, id) = ($1, $2)",
         )
         .bind(identity.application_id.0)
@@ -158,12 +158,23 @@ pub(super) async fn dispatch_scoped_run(
         if !ledger.prepare(&mut tx, identity).await? {
             return Ok(Dispatch::Idle);
         }
+        let budget = match (execution_deadline_at, row.deadline_ms) {
+            (Some(at), _) => BoxBudget::Until(at),
+            (None, Some(ms)) => BoxBudget::BeforeClaim(i64::from(ms)),
+            (None, None) => {
+                let Some(deadline) = ledger.deadline(&mut tx).await? else {
+                    return Ok(Dispatch::Idle);
+                };
+                BoxBudget::BeforeClaim(deadline.remaining_ms)
+            }
+        };
+        let max_run_ms = boxes.max_lifetime_ms().ok_or(StoreError::LedgerInvariant)?;
         tx.commit().await?;
         return Ok(Dispatch::PrepareBox(BoxCandidate {
             identity,
             preparation_id,
-            deadline_ms: row.deadline_ms,
-            execution_deadline_at,
+            budget,
+            max_run_ms,
             network_hosts: row.network_hosts,
             session_box,
         }));

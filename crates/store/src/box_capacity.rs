@@ -6,8 +6,7 @@ pub(crate) mod preparation;
 pub use hosting::*;
 pub use preparation::BOX_PREPARE_TIMEOUT_MS;
 
-// The launcher renews heartbeats within this slice. The worker hands off
-// before its hard expiry so the next fence can acquire a fresh lease.
+// Minimum useful run time on a host when the caller supplied no deadline.
 macro_rules! lease_slice_ms {
     () => {
         600000
@@ -27,11 +26,15 @@ macro_rules! needs_box {
 
 pub(crate) use needs_box;
 
-// Before first claim the execution clock has not started. A resumed run only
-// needs a lease covering its remaining budget, including preparation.
+// Only a caller's deadline has to fit in one lease. Any other run is handed
+// over when its lease ends, so its host only has to offer a useful minimum.
 macro_rules! box_lifetime_ms {
     () => {
-        concat!("COALESCE(ceil(extract(epoch FROM r.execution_deadline_at - statement_timestamp()) * 1000), r.deadline_ms, ", $crate::box_capacity::lease_slice_ms!(), ")")
+        concat!(
+            "COALESCE(LEAST(ceil(extract(epoch FROM r.execution_deadline_at - statement_timestamp()) * 1000),
+                CASE WHEN r.deadline_ms IS NULL THEN ", $crate::box_capacity::lease_slice_ms!(), " END),
+             r.deadline_ms, ", $crate::box_capacity::lease_slice_ms!(), ")"
+        )
     };
 }
 pub(crate) use box_lifetime_ms;

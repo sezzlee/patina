@@ -58,7 +58,7 @@ impl Worker {
                 ms
             }
         });
-        let ready = match launcher
+        let mut ready = match launcher
             .prepare_with_store(
                 &candidate,
                 capacity.incarnation,

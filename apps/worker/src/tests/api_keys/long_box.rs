@@ -31,6 +31,7 @@ impl Drop for Socket {
 struct Lease {
     identity: Option<LeaseIdentity>,
     created: Option<Instant>,
+    lifetime_ms: u64,
     expiring: Option<Instant>,
     bound: bool,
     deleted: bool,
@@ -45,6 +46,7 @@ impl Lease {
 }
 
 struct Launcher {
+    max_lifetime_ms: u64,
     incarnation: Uuid,
     state: Mutex<Lease>,
     past_former_lifetime: CancellationToken,
@@ -88,7 +90,7 @@ impl Launcher {
                     ..Default::default()
                 },
                 "free_cpu_millis": 1000, "free_memory_mib": 1024,
-                "max_lifetime_ms": 60_000, "renewable": true, "deadline_limited": true,
+                "max_lifetime_ms": self.max_lifetime_ms, "renewable": true, "deadline_limited": true,
             }),
         )
     }
@@ -118,6 +120,7 @@ impl Launcher {
                 let now = Instant::now();
                 state.identity = Some(identity);
                 state.created = Some(now);
+                state.lifetime_ms = create.lifetime_ms;
                 state.expiring = Some(now + Duration::from_millis(create.heartbeat_ms.unwrap()));
                 (
                     StatusCode::CREATED,
@@ -301,6 +304,7 @@ async fn long_profiles_keep_the_box_and_notify_capacity_on_create_and_release() 
     let socket = Socket(PathBuf::from(format!("/tmp/air-box-{}", Uuid::now_v7())));
     let listener = UnixListener::bind(&socket.0)?;
     let launcher = Arc::new(Launcher {
+        max_lifetime_ms: 60_000,
         incarnation: Uuid::now_v7(),
         state: Mutex::default(),
         past_former_lifetime: CancellationToken::new(),
@@ -317,9 +321,7 @@ async fn long_profiles_keep_the_box_and_notify_capacity_on_create_and_release() 
         }
     })
     .await;
-    let key = ProviderKey::parse(
-        "fixture-v1:MC4CAQAwBQYDK2VuBCIEIKioFblBclTKlT6pE9TDh3W491/LSm5CHWkW6uonueFT",
-    )?;
+    let key = launcher_key()?;
     let capacity = LauncherCapacity::new(
         LauncherClient::new(socket.0.clone(), "test-launcher")?,
         "sha256:".to_owned() + &"a".repeat(64),
@@ -403,6 +405,7 @@ async fn on_demand_preparation_frees_the_only_slot_and_cancel_releases_late_box(
     let started = CancellationToken::new();
     let release = CancellationToken::new();
     let launcher = Arc::new(Launcher {
+        max_lifetime_ms: 60_000,
         incarnation: Uuid::now_v7(),
         state: Mutex::default(),
         past_former_lifetime: CancellationToken::new(),
@@ -461,5 +464,89 @@ async fn on_demand_preparation_frees_the_only_slot_and_cancel_releases_late_box(
     assert_eq!(lease.identity.unwrap().run_id, first.0);
     assert_eq!(fixture.snapshot(first).await?.status, "cancelled");
     assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 2);
+    Ok(())
+}
+
+fn launcher_key() -> TestResult<ProviderKey> {
+    let key = ProviderKey::parse(
+        "fixture-v1:MC4CAQAwBQYDK2VuBCIEIKioFblBclTKlT6pE9TDh3W491/LSm5CHWkW6uonueFT",
+    )?;
+    Ok(key)
+}
+
+async fn always_box_lease(budget_ms: i64, maximum_ms: u64) -> TestResult<(u64, String)> {
+    let fixture = Fixture::new(None).await?;
+    fixture
+        .neutral(json!({"model":"claude-sonnet-4-6","sandboxMode":"always"}))
+        .await?;
+    query(
+        "UPDATE application SET max_native_tools='full', max_web_search='off',
+           root_execution_limit_us=$2 WHERE id=$1",
+    )
+    .bind(fixture.app.0)
+    .bind(budget_ms * 1000)
+    .execute(&fixture.pool)
+    .await?;
+    query("UPDATE provider_key SET provider='anthropic' WHERE name=$1")
+        .bind(&fixture.profile.0)
+        .execute(&fixture.pool)
+        .await?;
+    let provider = Server::start(|_, _| claude_stream()).await;
+    let socket = Socket(PathBuf::from(format!("/tmp/air-box-{}", Uuid::now_v7())));
+    let launcher = Arc::new(Launcher {
+        max_lifetime_ms: maximum_ms,
+        incarnation: Uuid::now_v7(),
+        state: Mutex::default(),
+        past_former_lifetime: CancellationToken::new(),
+        runner_stop: CancellationToken::new(),
+        preparation: None,
+    });
+    let server = launch_server(UnixListener::bind(&socket.0)?, Arc::clone(&launcher));
+    // Put the handover threshold at claim time without waiting out the lease.
+    let worker = fixture
+        .worker_with_grace(
+            Some(launcher_key()?),
+            Duration::from_millis(maximum_ms - 5000),
+        )
+        .with_api_key_test_host(provider.base.clone())
+        .with_launcher(Some(LauncherCapacity::new(
+            LauncherClient::new(socket.0.clone(), "test-launcher")?,
+            "sha256:".to_owned() + &"a".repeat(64),
+            1000,
+            1024,
+        )));
+    let run = fixture.enqueue(None).await?;
+    let stop = launcher.runner_stop.clone();
+    let task = tokio::spawn(worker.for_application(fixture.app).run(stop.clone()));
+    let released = timeout(Duration::from_secs(10), stop.cancelled()).await;
+    stop.cancel();
+    task.await??;
+    server.abort();
+    if released.is_err() {
+        let row = fixture.snapshot(run).await?;
+        panic!("box not released: {} {:?}", row.status, row.failure_code);
+    }
+    let lifetime = {
+        let lease = launcher.state.lock().await;
+        assert!(lease.bound && lease.deleted);
+        lease.lifetime_ms
+    };
+    recover_expired_runs(&fixture.pool, Some(fixture.app)).await?;
+    Ok((lifetime, fixture.snapshot(run).await?.status))
+}
+
+#[tokio::test]
+async fn always_box_covers_the_first_ledger_budget_without_handover() -> TestResult {
+    let (lifetime, status) = always_box_lease(900_000, 1_205_000).await?;
+    assert_eq!(lifetime, 1_055_000);
+    assert_eq!(status, "succeeded");
+    Ok(())
+}
+
+#[tokio::test]
+async fn always_box_hands_over_at_the_bound_launcher_maximum() -> TestResult {
+    let (lifetime, status) = always_box_lease(900_000, 705_000).await?;
+    assert_eq!(lifetime, 855_000);
+    assert_eq!(status, "queued");
     Ok(())
 }

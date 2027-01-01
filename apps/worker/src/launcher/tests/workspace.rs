@@ -24,8 +24,8 @@ async fn workspace_transfer_uses_the_attached_lease_and_bounds_both_directions()
             run_id: RunId(Uuid::now_v7()),
             fence: 1,
         },
-        deadline_ms: Some(1000),
-        execution_deadline_at: None,
+        budget: BoxBudget::BeforeClaim(1_000),
+        max_run_ms: 30_000,
         network_hosts: Vec::new(),
         session_box: None,
     };

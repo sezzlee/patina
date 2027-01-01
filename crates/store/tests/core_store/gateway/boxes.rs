@@ -3,7 +3,7 @@ use super::*;
 #[tokio::test]
 async fn box_start_failures_stop_at_three_and_ignore_stale_fences() -> TestResult {
     use patina_store::{
-        box_capacity::{BoxCandidate, record_box_start_failure},
+        box_capacity::{BoxBudget, BoxCandidate, record_box_start_failure},
         execution::RunFence,
     };
     let fixture = Fixture::new(4, None).await?;
@@ -35,8 +35,8 @@ async fn box_start_failures_stop_at_three_and_ignore_stale_fences() -> TestResul
         Ok::<_, sqlx::Error>(BoxCandidate {
             identity: run,
             preparation_id,
-            deadline_ms: Some(1000),
-            execution_deadline_at: None,
+            budget: BoxBudget::BeforeClaim(1_000),
+            max_run_ms: 30_000,
             network_hosts: Vec::new(),
             session_box: None,
         })

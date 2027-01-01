@@ -22,8 +22,8 @@ async fn box_tools_dispatch_through_ready_box_and_surface_loss_once() {
                 run_id: RunId(Uuid::now_v7()),
                 fence: 7,
             },
-            deadline_ms: Some(1_000),
-            execution_deadline_at: None,
+            budget: BoxBudget::BeforeClaim(1_000),
+            max_run_ms: 30_000,
             network_hosts: vec!["example.com".to_owned()],
             session_box: None,
         };

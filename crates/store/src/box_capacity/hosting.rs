@@ -1,15 +1,20 @@
 use uuid::Uuid;
 
-use super::LEASE_SLICE_MS;
 use crate::run::{claim::ClaimedRun, fence::RunFence};
+
+#[derive(Clone, Copy)]
+pub enum BoxBudget {
+    BeforeClaim(i64),
+    Until(chrono::DateTime<chrono::Utc>),
+}
 
 /// A reservation for the next fence. The run remains queued or parked until claim.
 #[derive(Clone)]
 pub struct BoxCandidate {
     pub identity: RunFence,
     pub preparation_id: Uuid,
-    pub deadline_ms: Option<i32>,
-    pub execution_deadline_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub budget: BoxBudget,
+    pub max_run_ms: i64,
     pub network_hosts: Vec<String>,
     pub session_box: Option<Box<crate::session::session_boxes::Reservation>>,
 }
@@ -35,11 +40,8 @@ impl BoxDispatch {
             Self::Available(hosting) | Self::AvailableWithSession(hosting, _) => {
                 Some(hosting.max_lifetime_ms)
             }
-            // The box was leased until this deadline, so the run fits whatever time is left.
-            Self::Ready(candidate) if candidate.execution_deadline_at.is_some() => Some(i64::MAX),
-            Self::Ready(candidate) => {
-                Some(i64::from(candidate.deadline_ms.unwrap_or(LEASE_SLICE_MS)))
-            }
+            // Recheck the same host capacity that admitted this preparation.
+            Self::Ready(candidate) => Some(candidate.max_run_ms),
         }
     }
 
