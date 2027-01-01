@@ -35,6 +35,8 @@ impl BoxDispatch {
             Self::Available(hosting) | Self::AvailableWithSession(hosting, _) => {
                 Some(hosting.max_lifetime_ms)
             }
+            // The box was leased until this deadline, so the run fits whatever time is left.
+            Self::Ready(candidate) if candidate.execution_deadline_at.is_some() => Some(i64::MAX),
             Self::Ready(candidate) => {
                 Some(i64::from(candidate.deadline_ms.unwrap_or(LEASE_SLICE_MS)))
             }

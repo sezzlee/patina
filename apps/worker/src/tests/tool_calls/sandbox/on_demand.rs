@@ -108,7 +108,7 @@ async fn ready_native(fixture: &Fixture) -> TestResult<ClaimedRun> {
         LEASE,
         QUEUE,
         Some(BoxHosting {
-            max_lifetime_ms: 60_000,
+            max_lifetime_ms: 86_400_000,
             named_network: false,
         }),
     )
@@ -248,6 +248,24 @@ async fn on_demand_handover_resumes_one_mutation_and_loss_requires_attention() -
         }
     }
     Ok(())
+}
+
+#[tokio::test]
+async fn on_demand_run_without_a_deadline_claims_its_prepared_box() -> TestResult {
+    let fixture = sandbox_fixture("on_demand").await?;
+    let id = fixture.enqueue(None).await?;
+    let (first, provider) = park_native(&fixture).await?;
+    let outlasts_slice: bool = query_scalar(
+        "SELECT execution_deadline_at > now() + $3 * interval '1 ms'
+         FROM run WHERE (application_id,id)=($1,$2)",
+    )
+    .bind(fixture.app.0)
+    .bind(id.0)
+    .bind(patina_store::box_capacity::LEASE_SLICE_MS)
+    .fetch_one(&fixture.pool)
+    .await?;
+    assert!(outlasts_slice);
+    resume_native(&fixture, &first, &provider, false).await
 }
 
 #[tokio::test]
