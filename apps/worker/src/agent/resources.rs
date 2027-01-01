@@ -115,9 +115,7 @@ impl Presentation {
             text,
             " Estimated context remaining before this observation: {context_left} tokens."
         );
-        Ok(Message::user()
-            .with_text(text)
-            .with_metadata(MessageMetadata::agent_only()))
+        Ok(observation(text))
     }
 
     fn work_facts(
@@ -271,11 +269,7 @@ impl AgentRun<'_> {
                 "Resources at decision. Application budget: {} of {} USD this month.",
                 budget.spent_usd, budget.monthly_budget_usd
             );
-            return Ok(Some(
-                Message::user()
-                    .with_text(text)
-                    .with_metadata(MessageMetadata::agent_only()),
-            ));
+            return Ok(Some(observation(text)));
         }
         let note = presentation.ledger_note(
             &snapshot.resources,
@@ -285,13 +279,17 @@ impl AgentRun<'_> {
             context_left,
         )?;
         Ok(Some(if let Some(plan) = plan {
-            Message::user()
-                .with_text(note.as_concat_text() + &plan)
-                .with_metadata(MessageMetadata::agent_only())
+            observation(note.as_concat_text() + &plan)
         } else {
             note
         }))
     }
+}
+
+fn observation(text: String) -> Message {
+    Message::user()
+        .with_text(text)
+        .with_metadata(MessageMetadata::agent_only().with_run_context())
 }
 
 pub(crate) fn is_observation(message: &Message) -> bool {

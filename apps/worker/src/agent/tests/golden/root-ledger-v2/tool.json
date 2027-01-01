@@ -28,7 +28,7 @@
             "type": "input_text"
           }
         ],
-        "role": "user",
+        "role": "developer",
         "type": "message"
       }
     ],
@@ -392,7 +392,7 @@
             "type": "input_text"
           }
         ],
-        "role": "user",
+        "role": "developer",
         "type": "message"
       },
       {
@@ -413,7 +413,7 @@
             "type": "input_text"
           }
         ],
-        "role": "user",
+        "role": "developer",
         "type": "message"
       }
     ],
