@@ -190,3 +190,104 @@ async fn concurrent_create_only_publishes_let_exactly_one_win() -> TestResult {
     assert_eq!(name, winner);
     Ok(())
 }
+
+#[tokio::test]
+async fn publishing_compatible_profile_requires_context_window_until_set_on_key() -> TestResult {
+    use std::collections::BTreeMap;
+
+    let fixture = Fixture::new(10, None).await?;
+    let key_name = format!("compat-prof-{}", uuid::Uuid::now_v7());
+    let patina_store::admin::provider_keys::CreateProviderKey::Created(_) =
+        patina_store::admin::provider_keys::create(
+            &fixture.pool,
+            &key_name,
+            "openai_compatible",
+            Some("http://127.0.0.1:8080/v1"),
+            patina_store::admin::provider_keys::VerifiedSecret {
+                sealed: b"sealed".to_vec(),
+                key_id: "key-1",
+                hint: "1111".into(),
+                models: json!([
+                    {"id": "gpt-4o", "displayName": null, "efforts": []},
+                    {"id": "qwen4@gpu0", "displayName": null, "efforts": [], "capabilities": {"contextWindow": 65_536}}
+                ]),
+            },
+        )
+        .await?
+    else {
+        return Err("expected created key".into());
+    };
+    let reference = format!("apikey:{key_name}");
+    let listed = patina_store::admin::models::list(&fixture.pool, &reference, None)
+        .await?
+        .ok_or("missing model list")?;
+    let gpt4o = listed
+        .models
+        .iter()
+        .find(|m| m.id == "gpt-4o")
+        .ok_or("missing gpt-4o")?;
+    assert!(gpt4o.pricing.is_none());
+    assert_eq!(gpt4o.context_window, None);
+    assert_eq!(gpt4o.context_source, None);
+
+    let id = ProfileId(format!("store-compat-{}", uuid::Uuid::now_v7()));
+    let mut request = publish_request("Local", Some(0))?;
+    request.credential_ref = Some(reference.clone());
+    request.settings = serde_json::from_value(json!({"model": "gpt-4o"}))?;
+
+    let refused = publish_profile_revision(&fixture.pool, &id, request).await?;
+    assert!(matches!(
+        refused,
+        PublishProfileRevision::ContextWindowRequired { ref field, ref model }
+            if field == "settings.model" && model == "gpt-4o"
+    ));
+
+    let mut allowed_request = publish_request("Local", Some(0))?;
+    allowed_request.credential_ref = Some(reference.clone());
+    allowed_request.settings = serde_json::from_value(json!({"model": "qwen4@gpu0"}))?;
+    allowed_request.allowed_models = vec!["gpt-4o".to_owned()];
+    let refused_allowed = publish_profile_revision(&fixture.pool, &id, allowed_request).await?;
+    assert!(matches!(
+        refused_allowed,
+        PublishProfileRevision::ContextWindowRequired { ref field, ref model }
+            if field == "allowedModels.0" && model == "gpt-4o"
+    ));
+
+    let updated = patina_store::admin::provider_keys::set_context_windows(
+        &fixture.pool,
+        &key_name,
+        &BTreeMap::from([("gpt-4o".to_owned(), 32_768)]),
+    )
+    .await?
+    .ok_or("missing updated key")?;
+    assert_eq!(updated.context_windows["gpt-4o"], 32_768);
+
+    let mut accepted = publish_request("Local", Some(0))?;
+    accepted.credential_ref = Some(reference);
+    accepted.settings = serde_json::from_value(json!({"model": "gpt-4o"}))?;
+    accepted.allowed_models = vec!["qwen4@gpu0".to_owned()];
+    let published = publish_profile_revision(&fixture.pool, &id, accepted).await?;
+    assert!(matches!(published, PublishProfileRevision::Published(_)));
+
+    query("INSERT INTO application_profile (application_id, profile_id) VALUES ($1, $2)")
+        .bind(fixture.id.0)
+        .bind(&id.0)
+        .execute(&fixture.pool)
+        .await?;
+    let patina_store::sessions::CreateSessionOutcome::Created(session) =
+        patina_store::sessions::create_session(&fixture.pool, fixture.scope("t"), &id, 1, None)
+            .await?
+    else {
+        return Err("expected created session".into());
+    };
+    let pinned: serde_json::Value = query_scalar(
+        "SELECT model_capabilities FROM session WHERE application_id = $1 AND id = $2",
+    )
+    .bind(fixture.id.0)
+    .bind(session.id.0)
+    .fetch_one(&fixture.pool)
+    .await?;
+    assert_eq!(pinned["gpt-4o"]["contextWindow"], 32_768);
+    assert_eq!(pinned["qwen4@gpu0"]["contextWindow"], 65_536);
+    Ok(())
+}

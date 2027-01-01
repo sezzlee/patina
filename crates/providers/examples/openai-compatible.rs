@@ -15,7 +15,7 @@ use oi_kit_provider_types::{
     model::ModelConfig,
 };
 use oi_kit_providers::base::Provider;
-use patina_contracts::admin::ProviderKeySecret;
+use patina_contracts::admin::{ProviderKeyProvider, ProviderKeySecret};
 use patina_providers::{
     ApiKey, OpenAiRunProvider,
     key_check::{ProviderKeyVerifier, Verification},
@@ -52,7 +52,14 @@ async fn list_models(base_url: &str, raw_key: String) -> Result<(), AnyError> {
     let secret: ProviderKeySecret = serde_json::from_value(serde_json::Value::String(raw_key))
         .map_err(|_| "COMPATIBLE_API_KEY must be 20 to 512 visible ASCII characters")?;
     let verifier = ProviderKeyVerifier::new(Url::parse("https://api.openai.com/v1")?)?;
-    match verifier.verify_openai_compatible(base_url, &secret).await {
+    match verifier
+        .verify(
+            ProviderKeyProvider::OpenAiCompatible,
+            Some(base_url),
+            &secret,
+        )
+        .await
+    {
         Verification::Valid(models) => {
             for model in models {
                 let window = match model.capabilities {

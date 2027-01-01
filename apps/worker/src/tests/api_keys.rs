@@ -314,7 +314,7 @@ async fn the_key_keeper_records_what_the_provider_answers() -> TestResult {
             "UPDATE provider_key SET keeper_lease = $2, keeper_until = now() + interval '1 minute',
                     sealed_secret = $3
              WHERE name = $1
-             RETURNING id, name, provider, sealed_secret, key_id, keeper_lease AS token",
+             RETURNING id, name, provider, base_url, sealed_secret, key_id, keeper_lease AS token",
         )
         .bind(&f.profile.0)
         .bind(token)
@@ -627,5 +627,133 @@ async fn provider_credit_blocks_queued_runs_until_a_probe_succeeds() -> TestResu
     .await?;
     assert_eq!(row.status, "succeeded");
     assert_eq!(scope_state(&f).await?, (false, false));
+    Ok(())
+}
+
+fn responses_stream(model: &str, text: &str) -> Response<Full<Bytes>> {
+    let body = format!(
+        "event: response.created\n\
+data: {}\n\n\
+event: response.output_text.delta\n\
+data: {}\n\n\
+event: response.completed\n\
+data: {}\n\n",
+        json!({"type":"response.created","response":{"id":"resp_1","object":"response","model":model,"status":"in_progress"}}),
+        json!({"type":"response.output_text.delta","item_id":"msg_1","output_index":0,"content_index":0,"delta":text}),
+        json!({"type":"response.completed","response":{"id":"resp_1","object":"response","created_at":1_798_725_067,"model":model,"status":"completed","output":[{"id":"msg_1","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":text}]}],"usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12,"input_tokens_details":{"cached_tokens":0}}}}),
+    );
+    Response::builder()
+        .header("content-type", "text/event-stream")
+        .body(Full::new(Bytes::from(body)))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn openai_compatible_worker_reaches_stored_base_url_with_key_and_exact_model_id() -> TestResult
+{
+    let sealer = ProviderKeySealer::parse(
+        "fixture-v1:MCowBQYDK2VuAyEAempW4xutwKVlm6C18Sq1X2CKEXHOzVaf8U2wUZEenXA=",
+    )?;
+    let model = "qwen4-high@gpu0";
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&calls);
+    let server = Server::start(move |request, body| {
+        seen.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(request.uri().path(), "/custom/v1/responses");
+        assert_eq!(request.headers()["authorization"], format!("Bearer {KEY}"));
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["model"], model);
+        responses_stream(model, "Hello from local")
+    })
+    .await;
+
+    let f = Fixture::new(None).await?;
+    let name = &f.profile.0;
+    let base_url = format!("{}/custom/v1", server.base);
+    query(
+        "UPDATE provider_key SET provider = 'openai_compatible', base_url = $2,
+                sealed_secret = $3, models = $4
+         WHERE name = $1",
+    )
+    .bind(name)
+    .bind(&base_url)
+    .bind(sealer.seal(name, KEY)?)
+    .bind(json!([{
+        "id": model, "displayName": null, "efforts": [],
+        "capabilities": {"contextWindow": 32_768}
+    }]))
+    .execute(&f.pool)
+    .await?;
+    query("UPDATE profile_revision SET settings = jsonb_build_object('model', $2::text) WHERE profile_id = $1")
+        .bind(name)
+        .bind(model)
+        .execute(&f.pool)
+        .await?;
+
+    let run = f.enqueue(60_000).await?;
+    let key = ProviderKey::parse(
+        "fixture-v1:MC4CAQAwBQYDK2VuBCIEIKioFblBclTKlT6pE9TDh3W491/LSm5CHWkW6uonueFT",
+    )?;
+    let worker = f.worker_with_key(Some(key));
+    let row = run_subscription(&f, worker, run, std::future::ready(Ok(()))).await?;
+    assert_eq!(row.status, "succeeded");
+    assert_eq!(
+        row.result,
+        Some(json!({"kind": "text", "text": "Hello from local"}))
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn openai_compatible_run_without_context_window_fails_before_any_request() -> TestResult {
+    let sealer = ProviderKeySealer::parse(
+        "fixture-v1:MCowBQYDK2VuAyEAempW4xutwKVlm6C18Sq1X2CKEXHOzVaf8U2wUZEenXA=",
+    )?;
+    let model = "ollama-plain";
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&calls);
+    let server = Server::start(move |_, _| {
+        seen.fetch_add(1, Ordering::SeqCst);
+        responses_stream(model, "should not run")
+    })
+    .await;
+
+    let f = Fixture::new(None).await?;
+    let name = &f.profile.0;
+    let base_url = format!("{}/v1", server.base);
+    query(
+        "UPDATE provider_key SET provider = 'openai_compatible', base_url = $2,
+                sealed_secret = $3, models = $4
+         WHERE name = $1",
+    )
+    .bind(name)
+    .bind(&base_url)
+    .bind(sealer.seal(name, KEY)?)
+    .bind(json!([{"id": model, "displayName": null, "efforts": []}]))
+    .execute(&f.pool)
+    .await?;
+    query("UPDATE profile_revision SET settings = jsonb_build_object('model', $2::text) WHERE profile_id = $1")
+        .bind(name)
+        .bind(model)
+        .execute(&f.pool)
+        .await?;
+
+    let run = f.enqueue(60_000).await?;
+    let key = ProviderKey::parse(
+        "fixture-v1:MC4CAQAwBQYDK2VuBCIEIKioFblBclTKlT6pE9TDh3W491/LSm5CHWkW6uonueFT",
+    )?;
+    let worker = f.worker_with_key(Some(key));
+    let row = run_subscription(&f, worker, run, std::future::ready(Ok(()))).await?;
+    assert_eq!(row.status, "failed");
+    assert_eq!(row.failure_code.as_deref(), Some("unsupported_capability"));
+    let message: String = query_scalar("SELECT failure_message FROM run WHERE id = $1")
+        .bind(run.0)
+        .fetch_one(&f.pool)
+        .await?;
+    assert!(message.contains(model), "{message}");
+    assert!(message.contains("provider key"), "{message}");
+    assert!(message.contains("new session"), "{message}");
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
     Ok(())
 }

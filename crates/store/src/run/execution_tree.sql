@@ -93,7 +93,7 @@ WITH root AS (
         'gen_ai.usage.cache_write.input_tokens',c.cache_write_tokens,
         'patina.usage.reasoning_tokens',c.reasoning_tokens,
         'patina.usage.uncached_input_tokens',CASE WHEN c.input_tokens>=c.cache_read_tokens+coalesce(c.cache_write_tokens,0)
-            AND (c.cache_write_tokens IS NOT NULL OR c.provider IN ('openai','google','gemini','chatgpt','antigravity'))
+            AND (c.cache_write_tokens IS NOT NULL OR c.provider IN ('openai','openai_compatible','google','gemini','chatgpt','antigravity'))
             THEN c.input_tokens-c.cache_read_tokens-coalesce(c.cache_write_tokens,0) END,
         'patina.usage.complete',c.input_tokens IS NOT NULL AND c.output_tokens IS NOT NULL,
         'patina.usage.estimated_input_tokens',c.estimated_input,

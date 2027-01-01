@@ -60,6 +60,7 @@ async fn admin_mcp_refuses_secrets_content_deletes_and_unlisted_operations_befor
         ("GET", "/provider-keys"),
         ("POST", "/provider-keys"),
         ("PUT", "/provider-keys/example/secret"),
+        ("PUT", "/provider-keys/example/context-windows"),
         ("DELETE", "/provider-keys/example"),
         ("GET", "/subscriptions"),
         ("POST", "/subscriptions"),

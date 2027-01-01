@@ -34,7 +34,13 @@ pub async fn list(
     };
     let describe = |id: &str, stored: Option<&SubscriptionModel>| {
         let provider = provider.map(|provider| model_provider(provider, id));
-        let mut info = resolve(reference, provider, id, stored);
+        let mut info = resolve(
+            reference,
+            provider,
+            id,
+            stored,
+            row.operator_context_window(id),
+        );
         let pricing = prices.get(id).cloned().or_else(|| {
             let (entry, _) = catalog::lookup(provider?, id)?;
             catalog::base_pricing(&entry.cost)

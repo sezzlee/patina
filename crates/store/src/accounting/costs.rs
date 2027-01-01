@@ -344,7 +344,7 @@ const FINISH_MODEL_CALL_SQL: &str = "WITH target AS (
                 SELECT CASE WHEN $3::bigint IS NOT NULL AND $6::bigint IS NOT NULL
                        AND ($4::bigint IS NOT NULL OR $3 = 0 OR p.cache_read = p.uncached_input)
                        AND ($5::bigint IS NOT NULL OR $3 = 0 OR p.cache_write = p.uncached_input
-                            OR (t.provider = 'openai' AND p.cache_write = 0))
+                            OR (t.provider IN ('openai', 'openai_compatible') AND p.cache_write = 0))
                        AND $3::numeric >= COALESCE($4, 0)::numeric + COALESCE($5, 0)::numeric
                        AND (p.reasoning IS NULL OR p.reasoning = p.output OR $6 = 0 OR $7 BETWEEN 0 AND $6)
                        AND ($7::bigint IS NULL OR $7 <= $6)

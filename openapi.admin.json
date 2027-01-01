@@ -15008,6 +15008,190 @@
         ]
       }
     },
+    "/admin/v1/provider-keys/{name}/context-windows": {
+      "put": {
+        "tags": ["Provider keys"],
+        "operationId": "setProviderKeyContextWindows",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetProviderKeyContextWindowsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Metadata for the key with updated context windows.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": ["no-store"]
+                }
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProviderKey"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid parameters or request.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The bearer credential is missing or invalid.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The operator credential does not permit this action.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The provider key was not found.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body too large.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Provider key sealing is unavailable on this instance.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error.",
+            "headers": {
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "adminKey": []
+          }
+        ]
+      }
+    },
     "/admin/v1/provider-keys/{name}/secret": {
       "put": {
         "tags": ["Provider keys"],
@@ -20044,7 +20228,7 @@
           },
           "model": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,199}$"
           },
           "outputSchema": {
             "type": "object",
@@ -21461,7 +21645,7 @@
       },
       "CostProvider": {
         "type": "string",
-        "enum": ["openai", "anthropic", "gemini"]
+        "enum": ["openai", "anthropic", "gemini", "openai_compatible"]
       },
       "CostReport": {
         "type": "object",
@@ -21852,6 +22036,10 @@
         "type": "object",
         "required": ["name", "provider", "secret"],
         "properties": {
+          "baseUrl": {
+            "type": "string",
+            "maxLength": 2048
+          },
           "name": {
             "type": "string",
             "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
@@ -24156,7 +24344,7 @@
       },
       "ModelContextSource": {
         "type": "string",
-        "enum": ["provider", "catalog", "estimate"]
+        "enum": ["provider", "operator", "catalog", "estimate"]
       },
       "ModelCostStatus": {
         "type": "string",
@@ -25745,6 +25933,8 @@
         "required": [
           "name",
           "provider",
+          "baseUrl",
+          "contextWindows",
           "credentialRef",
           "hint",
           "status",
@@ -25757,12 +25947,25 @@
           "updatedAt"
         ],
         "properties": {
+          "baseUrl": {
+            "type": ["string", "null"]
+          },
           "checkRequested": {
             "type": "boolean"
           },
           "checkedAt": {
             "type": ["string", "null"],
             "format": "date-time"
+          },
+          "contextWindows": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "propertyNames": {
+              "type": "string"
+            }
           },
           "createdAt": {
             "type": "string",
@@ -25805,7 +26008,7 @@
       },
       "ProviderKeyProvider": {
         "type": "string",
-        "enum": ["openai", "anthropic", "gemini"]
+        "enum": ["openai", "anthropic", "gemini", "openai_compatible"]
       },
       "ProviderKeySecret": {
         "type": "string",
@@ -26990,6 +27193,22 @@
           "sharedScopeId": {
             "type": ["string", "null"],
             "format": "uuid"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SetProviderKeyContextWindowsRequest": {
+        "type": "object",
+        "required": ["contextWindows"],
+        "properties": {
+          "contextWindows": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "maximum": 16000000,
+              "minimum": 1
+            },
+            "maxProperties": 200
           }
         },
         "additionalProperties": false

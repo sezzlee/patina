@@ -401,6 +401,15 @@ pub fn visible_ascii(s: &str, min: usize, max: usize) -> bool {
     (min..=max).contains(&s.len()) && s.bytes().all(|b| (0x21..=0x7e).contains(&b))
 }
 
+#[must_use]
+pub fn valid_model_id(model: &str) -> bool {
+    model.len() <= 200
+        && starts_with_alnum(model)
+        && model
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._:/@-".contains(&b))
+}
+
 fn starts_with_alnum(s: &str) -> bool {
     s.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
 }

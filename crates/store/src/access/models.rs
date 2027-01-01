@@ -6,8 +6,9 @@ use oi_kit_provider_types::{
     model::DEFAULT_CONTEXT_LIMIT,
 };
 use patina_contracts::admin::{
-    AdminModel, CatalogMatch, CostProvider, ModelCapabilities, ModelContextSource,
-    ModelThinkingMode, ModelWarning, SubscriptionModel, SubscriptionProvider,
+    AdminModel, CatalogMatch, CostProvider, MAX_CONTEXT_WINDOW_TOKENS, ModelCapabilities,
+    ModelContextSource, ModelThinkingMode, ModelWarning, ProviderKeyProvider, SubscriptionModel,
+    SubscriptionProvider,
 };
 use patina_contracts::v1::ReasoningEffort;
 use serde::Deserialize;
@@ -16,9 +17,57 @@ use sqlx::{PgConnection, query_as, types::Json};
 use crate::{StoreError, accounting::costs::catalog};
 
 fn key_provider(provider: &str) -> Option<CostProvider> {
-    catalog::PROVIDERS
+    match ProviderKeyProvider::from_storage(provider)? {
+        ProviderKeyProvider::OpenAi => Some(CostProvider::OpenAi),
+        ProviderKeyProvider::Anthropic => Some(CostProvider::Anthropic),
+        ProviderKeyProvider::Gemini => Some(CostProvider::Gemini),
+        ProviderKeyProvider::OpenAiCompatible => Some(CostProvider::OpenAiCompatible),
+    }
+}
+
+pub(crate) fn merge_reported_windows(
+    provider: &str,
+    previous: &serde_json::Value,
+    incoming: serde_json::Value,
+) -> serde_json::Value {
+    if provider != ProviderKeyProvider::OpenAiCompatible.as_str() {
+        return incoming;
+    }
+    let Ok(previous) = Vec::<SubscriptionModel>::deserialize(previous) else {
+        return incoming;
+    };
+    let windows: HashMap<String, usize> = previous
         .into_iter()
-        .find(|candidate| candidate.as_str() == provider)
+        .filter_map(|model| {
+            let window = model.capabilities?.context_window?;
+            Some((model.id, window))
+        })
+        .collect();
+    if windows.is_empty() {
+        return incoming;
+    }
+    let Ok(mut next) = Vec::<SubscriptionModel>::deserialize(&incoming) else {
+        return incoming;
+    };
+    let mut changed = false;
+    for model in &mut next {
+        let has_window = model
+            .capabilities
+            .as_ref()
+            .is_some_and(|caps| caps.context_window.is_some());
+        if !has_window && let Some(&window) = windows.get(&model.id) {
+            model
+                .capabilities
+                .get_or_insert_with(ModelCapabilities::default)
+                .context_window = Some(window);
+            changed = true;
+        }
+    }
+    if changed {
+        serde_json::to_value(next).unwrap_or(incoming)
+    } else {
+        incoming
+    }
 }
 
 fn subscription_provider(provider: SubscriptionProvider) -> CostProvider {
@@ -50,8 +99,19 @@ pub(crate) fn complete(value: &serde_json::Value) -> bool {
 pub(crate) struct Discovery {
     provider: String,
     pub models: Json<Vec<SubscriptionModel>>,
+    pub context_windows: serde_json::Value,
     pub(crate) models_refreshed_at: Option<DateTime<Utc>>,
     pub verified_key: bool,
+}
+
+impl Discovery {
+    pub(crate) fn operator_context_window(&self, model: &str) -> Option<usize> {
+        self.context_windows
+            .get(model)?
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .filter(|n| (1..=MAX_CONTEXT_WINDOW_TOKENS).contains(n))
+    }
 }
 
 pub(crate) async fn discovery(
@@ -60,16 +120,18 @@ pub(crate) async fn discovery(
 ) -> Result<Option<Discovery>, StoreError> {
     if let Some(name) = reference.strip_prefix("apikey:") {
         Ok(query_as(
-            "SELECT provider, models, models_refreshed_at, verified_at IS NOT NULL AS verified_key
-                     FROM provider_key WHERE name = $1",
+            "SELECT provider, models, context_windows, models_refreshed_at,
+                    verified_at IS NOT NULL AS verified_key
+             FROM provider_key WHERE name = $1",
         )
         .bind(name)
         .fetch_optional(connection)
         .await?)
     } else if let Some((provider, name)) = SubscriptionProvider::parse_credential_ref(reference) {
         Ok(query_as(
-            "SELECT provider, models, models_refreshed_at, false AS verified_key
-                     FROM subscription_account WHERE provider = $1 AND name = $2",
+            "SELECT provider, models, '{}'::jsonb AS context_windows, models_refreshed_at,
+                    false AS verified_key
+             FROM subscription_account WHERE provider = $1 AND name = $2",
         )
         .bind(provider.as_str())
         .bind(name)
@@ -132,8 +194,9 @@ pub(crate) async fn snapshot(
         let stored = row
             .as_ref()
             .and_then(|row| row.models.iter().find(|m| m.id == id));
+        let operator_window = row.as_ref().and_then(|row| row.operator_context_window(id));
         let provider = provider.map(|p| model_provider(p, id));
-        let resolved = resolve(reference, provider, id, stored);
+        let resolved = resolve(reference, provider, id, stored, operator_window);
         let google_thinking = stored
             .filter(|_| matches!(provider, Some(CostProvider::Gemini)))
             .and_then(|m| m.capabilities.as_ref()?.thinking_supported);
@@ -166,6 +229,9 @@ fn bundled(
     id: &str,
 ) -> Option<(&'static CanonicalModel, CatalogMatch)> {
     if let Some(provider) = provider {
+        if matches!(provider, CostProvider::OpenAiCompatible) {
+            return None;
+        }
         return catalog::lookup(provider, id);
     }
     let mut entries = catalog::PROVIDERS
@@ -179,6 +245,9 @@ fn bundled(
 /// a tier (`-high`, `-tiered-xhigh`) to the catalog's model name.
 #[must_use]
 pub fn bundled_context(provider: &str, model: &str) -> Option<usize> {
+    if provider == ProviderKeyProvider::OpenAiCompatible.as_str() {
+        return None;
+    }
     let catalog = match provider {
         "claude" => "anthropic",
         "antigravity" if model.starts_with("claude-") => "anthropic",
@@ -203,8 +272,18 @@ fn resolve_context(
     id: &str,
     model: Option<&CanonicalModel>,
     live: &ModelCapabilities,
-) -> (Option<usize>, ModelContextSource) {
-    use ModelContextSource::{Catalog, Estimate, Provider};
+    operator_context_window: Option<usize>,
+) -> (Option<usize>, Option<ModelContextSource>) {
+    use ModelContextSource::{Catalog, Estimate, Operator, Provider};
+    if matches!(provider, Some(CostProvider::OpenAiCompatible)) {
+        return if let Some(window) = live.context_window {
+            (Some(window), Some(Provider))
+        } else if let Some(window) = operator_context_window {
+            (Some(window), Some(Operator))
+        } else {
+            (None, None)
+        };
+    }
     let fallback = model
         .map(|entry| entry.limit.context)
         .filter(|&n| n > 0)
@@ -217,9 +296,9 @@ fn resolve_context(
             bundled_context(provider, id)
         });
     if live.input_token_limit.is_some() {
-        (None, Provider)
+        (None, Some(Provider))
     } else if let Some(window) = live.context_window {
-        (Some(window), Provider)
+        (Some(window), Some(Provider))
     } else {
         let window = fallback.unwrap_or(DEFAULT_CONTEXT_LIMIT);
         let source = if fallback.is_none() {
@@ -228,8 +307,8 @@ fn resolve_context(
             Catalog
         };
         match live.max_context_window {
-            Some(max) if max < window => (Some(max), Provider),
-            _ => (Some(window), source),
+            Some(max) if max < window => (Some(max), Some(Provider)),
+            _ => (Some(window), Some(source)),
         }
     }
 }
@@ -239,6 +318,7 @@ pub(crate) fn resolve(
     provider: Option<CostProvider>,
     id: &str,
     stored: Option<&SubscriptionModel>,
+    operator_context_window: Option<usize>,
 ) -> AdminModel {
     let (model, catalog_match) = bundled(provider, id)
         .map_or((None, CatalogMatch::None), |(entry, matched)| {
@@ -248,7 +328,14 @@ pub(crate) fn resolve(
     let live = stored
         .and_then(|model| model.capabilities.as_ref())
         .unwrap_or(&empty);
-    let (context_window, source) = resolve_context(reference, provider, id, model, live);
+    let (context_window, source) = resolve_context(
+        reference,
+        provider,
+        id,
+        model,
+        live,
+        operator_context_window,
+    );
     let reported = live.reasoning_efforts.clone().or_else(|| {
         let efforts = catalog::known_efforts(&stored?.efforts);
         (!efforts.is_empty()).then_some(efforts)
@@ -290,7 +377,7 @@ pub(crate) fn resolve(
         levels.retain(|level| *level != ReasoningEffort::None);
     }
     let mut warnings = Vec::new();
-    if source == ModelContextSource::Estimate {
+    if source.is_none() || source == Some(ModelContextSource::Estimate) {
         warnings.push(ModelWarning::ContextUnknown);
     }
     if thinking_supported.is_none() {
@@ -303,7 +390,7 @@ pub(crate) fn resolve(
             .map(|entry| entry.name.clone()),
         context_window,
         input_token_limit: live.input_token_limit,
-        context_source: Some(source),
+        context_source: source,
         max_output_tokens: live.max_output_tokens.or_else(|| {
             model
                 .and_then(|entry| entry.limit.output)

@@ -279,7 +279,8 @@ export const zCostPeriod = z.enum(['day', 'month']);
 export const zCostProvider = z.enum([
     'openai',
     'anthropic',
-    'gemini'
+    'gemini',
+    'openai_compatible'
 ]);
 
 export const zCostRunCounts = z.object({
@@ -782,6 +783,7 @@ export const zModelCallUsage = z.object({
 
 export const zModelContextSource = z.enum([
     'provider',
+    'operator',
     'catalog',
     'estimate'
 ]);
@@ -1320,10 +1322,12 @@ export const zProviderFailureDetail = z.object({
 export const zProviderKeyProvider = z.enum([
     'openai',
     'anthropic',
-    'gemini'
+    'gemini',
+    'openai_compatible'
 ]);
 
 export const zCreateProviderKeyRequest = z.strictObject({
+    baseUrl: z.string().max(2048).optional(),
     name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/),
     provider: zProviderKeyProvider
 });
@@ -1942,6 +1946,10 @@ export const zSetCredentialCapacityRequest = z.strictObject({
     sharedScopeId: z.uuid().nullable()
 });
 
+export const zSetProviderKeyContextWindowsRequest = z.strictObject({
+    contextWindows: z.record(z.string(), z.int().gte(1).lte(16000000))
+});
+
 export const zSetSkillDefaultRequest = z.strictObject({
     version: z.int().gte(1).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }).nullable()
 });
@@ -2115,8 +2123,10 @@ export const zSubscriptionModel = z.object({
 });
 
 export const zProviderKey = z.object({
+    baseUrl: z.string().nullable(),
     checkRequested: z.boolean(),
     checkedAt: z.iso.datetime({ offset: true }).nullable(),
+    contextWindows: z.record(z.string(), z.int().gte(0)),
     createdAt: z.iso.datetime({ offset: true }),
     credentialRef: z.string(),
     hint: z.string(),
@@ -2857,6 +2867,7 @@ export const zAdminRunDetail = zAdminRun.and(z.object({
 }));
 
 export const zCreateProviderKeyRequestWritable = z.strictObject({
+    baseUrl: z.string().max(2048).optional(),
     name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/),
     provider: zProviderKeyProvider,
     secret: zProviderKeySecret
@@ -2892,7 +2903,7 @@ export const zAgentDefinition = z.strictObject({
     formatVersion: z.int().gte(1).lte(1),
     instructions: zInstructions.optional(),
     limits: zRunLimits.optional(),
-    model: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:\/-]{0,199}$/).optional(),
+    model: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:\/@-]{0,199}$/).optional(),
     outputSchema: z.record(z.string(), z.unknown()).optional(),
     profile: zProfileBinding,
     reasoningEffort: zReasoningEffort.optional(),
@@ -3939,6 +3950,17 @@ export const zCheckProviderKeyPath = z.strictObject({
  * A check of the key was queued for a worker.
  */
 export const zCheckProviderKeyResponse = z.void();
+
+export const zSetProviderKeyContextWindowsBody = zSetProviderKeyContextWindowsRequest;
+
+export const zSetProviderKeyContextWindowsPath = z.strictObject({
+    name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/)
+});
+
+/**
+ * Metadata for the key with updated context windows.
+ */
+export const zSetProviderKeyContextWindowsResponse = zProviderKey;
 
 export const zReplaceProviderKeySecretBody = zReplaceProviderKeySecretRequestWritable;
 

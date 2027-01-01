@@ -94,6 +94,7 @@ impl ProviderKeyVerifier {
     pub async fn verify(
         &self,
         provider: ProviderKeyProvider,
+        base_url: Option<&str>,
         secret: &ProviderKeySecret,
     ) -> Verification {
         if provider == ProviderKeyProvider::OpenAi
@@ -107,6 +108,12 @@ impl ProviderKeyVerifier {
             }
             ProviderKeyProvider::Anthropic => (self.anthropic_models_url.as_str(), "x-api-key", ""),
             ProviderKeyProvider::Gemini => (self.gemini_models_url.as_str(), "x-goog-api-key", ""),
+            ProviderKeyProvider::OpenAiCompatible => {
+                let Some(base_url) = base_url else {
+                    return Verification::Unavailable;
+                };
+                return self.verify_openai_compatible(base_url, secret).await;
+            }
         };
         let Some(header) = auth_header(prefix, secret.expose()) else {
             return Verification::Unavailable;
@@ -178,7 +185,7 @@ impl ProviderKeyVerifier {
         Verification::Unavailable
     }
 
-    pub async fn verify_openai_compatible(
+    async fn verify_openai_compatible(
         &self,
         base_url: &str,
         secret: &ProviderKeySecret,
@@ -339,6 +346,7 @@ fn text_models(
         ProviderKeyProvider::OpenAi => ModelCapabilities::default(),
         ProviderKeyProvider::Gemini => gemini(fields),
         ProviderKeyProvider::Anthropic => anthropic(fields),
+        ProviderKeyProvider::OpenAiCompatible => compatible_capabilities(fields),
     })
 }
 
@@ -442,8 +450,25 @@ mod tests {
         let verify = |value: &str| {
             let secret = serde_json::from_value::<ProviderKeySecret>(json!(value)).unwrap();
             let verifier = &verifier;
-            async move { verifier.verify(ProviderKeyProvider::OpenAi, &secret).await }
+            async move {
+                verifier
+                    .verify(ProviderKeyProvider::OpenAi, None, &secret)
+                    .await
+            }
         };
+        let compatible_secret =
+            serde_json::from_value::<ProviderKeySecret>(json!("sk-fixture-valid-test-key"))
+                .unwrap();
+        assert!(matches!(
+            verifier
+                .verify(
+                    ProviderKeyProvider::OpenAiCompatible,
+                    None,
+                    &compatible_secret
+                )
+                .await,
+            Verification::Unavailable
+        ));
         assert!(matches!(
             verify("sk-fixture-valid-test-key").await,
             Verification::Valid(models) if models.len() == 1 && models[0].id == "text"

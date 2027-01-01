@@ -152,7 +152,10 @@ fn provider_request_uses_pinned_limits_and_thinking_without_a_catalog_entry() {
     let messages = [Message::user().with_text("Hi")];
     let (config, _) = model_config(&run, "claude", false, true).ok().unwrap();
     assert_eq!(
-        context::Budget::for_run(&run, "claude", &config).input,
+        context::Budget::for_run(&run, "claude", &config)
+            .ok()
+            .unwrap()
+            .input,
         506_952
     );
     let body = anthropic::create_request(
@@ -183,7 +186,10 @@ fn provider_request_uses_pinned_limits_and_thinking_without_a_catalog_entry() {
     });
     let (config, _) = model_config(&run, "google", false, true).ok().unwrap();
     assert_eq!(
-        context::Budget::for_run(&run, "google", &config).input,
+        context::Budget::for_run(&run, "google", &config)
+            .ok()
+            .unwrap()
+            .input,
         509_952
     );
     let body = google::create_request(&config, "", &messages, &[]).unwrap();
@@ -211,7 +217,10 @@ fn provider_request_uses_pinned_limits_and_thinking_without_a_catalog_entry() {
         .unwrap();
     assert_eq!(config.max_tokens, Some(4096));
     assert_eq!(
-        context::Budget::for_run(&run, "chatgpt_codex", &config).input,
+        context::Budget::for_run(&run, "chatgpt_codex", &config)
+            .ok()
+            .unwrap()
+            .input,
         265_856
     );
 }

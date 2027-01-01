@@ -21,6 +21,10 @@ mod tests;
 
 pub const OPENAI_COMPATIBLE_PROVIDER_NAME: &str = "openai_compatible";
 
+pub fn normalize_openai_compatible_base_url(raw: &str) -> Result<String, BuildError> {
+    Ok(CompatibleBaseUrl::parse(raw)?.as_str().to_owned())
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CompatibleBaseUrl(Url);
 

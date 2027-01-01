@@ -104,6 +104,10 @@ impl ProviderKeyKeeper {
             StrDeserializer::<serde::de::value::Error>::new(opened.as_str()),
         )
         .ok()?;
-        Some(self.verifier.verify(provider, &secret).await)
+        Some(
+            self.verifier
+                .verify(provider, claimed.base_url.as_deref(), &secret)
+                .await,
+        )
     }
 }

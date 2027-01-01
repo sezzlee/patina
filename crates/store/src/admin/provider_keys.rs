@@ -1,10 +1,13 @@
+use std::collections::BTreeMap;
+
 use chrono::{DateTime, Utc};
 use serde_json::Value;
-use sqlx::{FromRow, PgPool, query, query_as, query_scalar};
+use sqlx::{FromRow, PgPool, query, query_as, query_scalar, types::Json};
 use uuid::Uuid;
 
 use crate::{
     StoreError,
+    access::models::merge_reported_windows,
     provider::provider_capacity::{Credential, create_default_scope},
 };
 
@@ -13,6 +16,8 @@ pub struct ProviderKeyRecord {
     pub id: Uuid,
     pub name: String,
     pub provider: String,
+    pub base_url: Option<String>,
+    pub context_windows: Value,
     pub hint: String,
     pub verified_at: Option<DateTime<Utc>>,
     pub checked_at: Option<DateTime<Utc>>,
@@ -26,10 +31,16 @@ pub struct ProviderKeyRecord {
     pub last_used_at: Option<DateTime<Utc>>,
 }
 
+#[derive(FromRow)]
+pub struct ProviderKeyTarget {
+    pub provider: String,
+    pub base_url: Option<String>,
+}
+
 macro_rules! columns {
     () => {
-        "id, name, provider, hint, verified_at, checked_at, rejected_at, check_requested_at,
-         models, created_at, updated_at, revoked_at"
+        "id, name, provider, base_url, context_windows, hint, verified_at, checked_at, rejected_at,
+         check_requested_at, models, created_at, updated_at, revoked_at"
     };
 }
 
@@ -70,9 +81,9 @@ pub async fn list(pool: &PgPool) -> Result<Vec<ProviderKeyRecord>, StoreError> {
     .await?)
 }
 
-pub async fn provider(pool: &PgPool, name: &str) -> Result<Option<String>, StoreError> {
+pub async fn target(pool: &PgPool, name: &str) -> Result<Option<ProviderKeyTarget>, StoreError> {
     Ok(
-        query_scalar("SELECT provider FROM provider_key WHERE name = $1")
+        query_as("SELECT provider, base_url FROM provider_key WHERE name = $1")
             .bind(name)
             .fetch_optional(pool)
             .await?,
@@ -83,20 +94,22 @@ pub async fn create(
     pool: &PgPool,
     name: &str,
     provider: &str,
+    base_url: Option<&str>,
     secret: VerifiedSecret<'_>,
 ) -> Result<CreateProviderKey, StoreError> {
     let mut tx = pool.begin().await?;
     let record: Option<ProviderKeyRecord> = query_as(concat!(
-        "INSERT INTO provider_key (name, provider, sealed_secret, key_id, hint, models, models_refreshed_at,
-                                  verified_at, checked_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6,
-                 CASE WHEN $6 <> '[]'::jsonb THEN statement_timestamp() END,
+        "INSERT INTO provider_key (name, provider, base_url, sealed_secret, key_id, hint, models,
+                                  models_refreshed_at, verified_at, checked_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7,
+                 CASE WHEN $7 <> '[]'::jsonb THEN statement_timestamp() END,
                  statement_timestamp(), statement_timestamp(), statement_timestamp())
          ON CONFLICT (name) DO NOTHING RETURNING ",
         columns!()
     ))
     .bind(name)
     .bind(provider)
+    .bind(base_url)
     .bind(secret.sealed)
     .bind(secret.key_id)
     .bind(secret.hint)
@@ -123,7 +136,17 @@ pub async fn replace(
     name: &str,
     secret: VerifiedSecret<'_>,
 ) -> Result<Option<ProviderKeyRecord>, StoreError> {
-    Ok(query_as(with_last_used!(concat!(
+    let mut tx = pool.begin().await?;
+    let existing: Option<(String, Value)> =
+        query_as("SELECT provider, models FROM provider_key WHERE name = $1 FOR UPDATE")
+            .bind(name)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some((provider, existing_models)) = existing else {
+        return Ok(None);
+    };
+    let models = merge_reported_windows(&provider, &existing_models, secret.models);
+    let record = query_as(with_last_used!(concat!(
         "UPDATE provider_key
          SET sealed_secret = $2, key_id = $3, hint = $4, models = $5, revoked_at = NULL,
              models_refreshed_at = CASE WHEN $5 <> '[]'::jsonb THEN statement_timestamp() END,
@@ -137,7 +160,26 @@ pub async fn replace(
     .bind(secret.sealed)
     .bind(secret.key_id)
     .bind(secret.hint)
-    .bind(secret.models)
+    .bind(models)
+    .fetch_optional(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(record)
+}
+
+pub async fn set_context_windows(
+    pool: &PgPool,
+    name: &str,
+    context_windows: &BTreeMap<String, usize>,
+) -> Result<Option<ProviderKeyRecord>, StoreError> {
+    Ok(query_as(with_last_used!(concat!(
+        "UPDATE provider_key
+         SET context_windows = $2, updated_at = statement_timestamp()
+         WHERE name = $1 RETURNING ",
+        columns!()
+    )))
+    .bind(name)
+    .bind(Json(context_windows))
     .fetch_optional(pool)
     .await?)
 }

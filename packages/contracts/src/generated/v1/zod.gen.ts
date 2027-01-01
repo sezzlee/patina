@@ -3048,7 +3048,7 @@ export const zAgentDefinition = z.strictObject({
     formatVersion: z.int().gte(1).lte(1),
     instructions: zInstructions.optional(),
     limits: zRunLimits.optional(),
-    model: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:\/-]{0,199}$/).optional(),
+    model: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:\/@-]{0,199}$/).optional(),
     outputSchema: z.record(z.string(), z.unknown()).optional(),
     profile: zProfileBinding,
     reasoningEffort: zReasoningEffort.optional(),

@@ -200,7 +200,9 @@ function ConnectionWizard({
   const description = stepDescription(step, account?.status === 'active');
   const currentStep = STEP_NUMBER[step.kind];
 
-  const supportedApiKeyProviders = providerSchema.options;
+  const supportedApiKeyProviders = providerSchema.options.filter(
+    (provider) => provider !== 'openai_compatible',
+  );
   const supportedSet = new Set<string>(supportedApiKeyProviders);
   const upcomingApiKeyProviders = ALL_API_KEY_PROVIDERS.filter(
     (provider) => !supportedSet.has(provider),

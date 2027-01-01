@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 use patina_contracts::{
     ApplicationId, ProfileId,
-    admin::{PublishProfileRevisionRequest, PublishSettings},
+    admin::{CostProvider, PublishProfileRevisionRequest, PublishSettings},
     v1::AdapterKind,
 };
 use serde::Deserialize;
@@ -111,6 +111,7 @@ pub enum PublishProfileRevision {
     UndiscoveredModel(i64),
     UnsupportedEffort { field: String },
     OutputLimitExceeded { model: String, maximum: usize },
+    ContextWindowRequired { field: String, model: String },
     RevisionConflict { latest: Option<i32> },
 }
 
@@ -348,12 +349,24 @@ async fn check_catalog_limits(
                 )
             }));
         }
-        let entry = models::resolve(
-            reference,
-            provider.map(|p| models::model_provider(p, model)),
-            model,
-            stored,
-        );
+        let operator_window = discovery
+            .as_ref()
+            .and_then(|row| row.operator_context_window(model));
+        let resolved_provider = provider.map(|p| models::model_provider(p, model));
+        let entry = models::resolve(reference, resolved_provider, model, stored, operator_window);
+        if matches!(resolved_provider, Some(CostProvider::OpenAiCompatible))
+            && entry.context_window.is_none()
+        {
+            let field = if index == 0 {
+                "settings.model".to_owned()
+            } else {
+                format!("allowedModels.{}", index - 1)
+            };
+            return Ok(Some(PublishProfileRevision::ContextWindowRequired {
+                field,
+                model: model.to_owned(),
+            }));
+        }
         if let Some(maximum) = entry.max_output_tokens
             && requested_limit > maximum
         {

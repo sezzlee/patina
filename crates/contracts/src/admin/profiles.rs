@@ -6,7 +6,8 @@ use serde_json::{Map, Value};
 use crate::{
     ApplicationId, ProfileId,
     v1::{
-        AdapterKind, Capabilities, PositiveInt, ReasoningEffort, js_whitespace, present, valid_host,
+        AdapterKind, Capabilities, PositiveInt, ReasoningEffort, js_whitespace, present,
+        valid_host, valid_model_id,
     },
 };
 
@@ -754,17 +755,6 @@ impl ProfileToolPolicy {
     }
 }
 
-fn valid_model_id(model: &str) -> bool {
-    model.len() <= 200
-        && model
-            .as_bytes()
-            .first()
-            .is_some_and(u8::is_ascii_alphanumeric)
-        && model
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._:/-".contains(&b))
-}
-
 fn unique(items: &[String]) -> bool {
     items.iter().collect::<HashSet<_>>().len() == items.len()
 }
@@ -978,5 +968,22 @@ mod tests {
                 "{invalid}"
             );
         }
+    }
+
+    #[test]
+    fn model_ids_with_at_sign_are_accepted_for_profiles() {
+        let mut request: super::PublishProfileRevisionRequest = serde_json::from_value(json!({
+            "displayName": "Local",
+            "adapterKind": "agent",
+            "adapter": "patina",
+            "capabilities": {"textStreaming": true, "tools": false, "approvals": false, "structuredOutput": false},
+            "settings": {"model": "qwen4@gpu0"},
+            "allowedModels": ["qwen4@gpu0", "llama3:8b@node-1"],
+            "limits": {"maxOutputTokens": 128},
+        }))
+        .unwrap();
+        request.validate().unwrap();
+        assert!(request.settings.restrict_for_mcp());
+        assert_eq!(request.settings.model(), Some("qwen4@gpu0"));
     }
 }

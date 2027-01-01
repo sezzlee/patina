@@ -16,6 +16,8 @@ pub enum CostProvider {
     OpenAi,
     Anthropic,
     Gemini,
+    #[serde(rename = "openai_compatible")]
+    OpenAiCompatible,
 }
 
 impl CostProvider {
@@ -25,6 +27,7 @@ impl CostProvider {
             Self::OpenAi => "openai",
             Self::Anthropic => "anthropic",
             Self::Gemini => "gemini",
+            Self::OpenAiCompatible => "openai_compatible",
         }
     }
 }

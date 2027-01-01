@@ -111,6 +111,15 @@ pub fn build_worker_api_key_provider(
     build_worker_at(provider, provider.default_host(), key)
 }
 
+pub fn build_worker_openai_compatible_provider(
+    base_url: &str,
+    key: ApiKey,
+) -> Result<Arc<dyn Provider>, BuildError> {
+    Ok(Arc::new(OpenAiRunProvider::openai_compatible(
+        base_url, key,
+    )?))
+}
+
 #[cfg(any(test, feature = "test-support"))]
 pub fn build_worker_api_key_provider_at(
     provider: ApiKeyProvider,

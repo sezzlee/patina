@@ -43,7 +43,7 @@ macro_rules! subscription_estimate {
                     SELECT CASE
                       WHEN (c.cache_read_tokens IS NOT NULL OR c.input_tokens = 0 OR p.cache_read = p.uncached_input)
                        AND (c.cache_write_tokens IS NOT NULL OR c.input_tokens = 0 OR p.cache_write = p.uncached_input
-                            OR (c.provider = 'openai' AND p.cache_write = 0))
+                            OR (c.provider IN ('openai', 'openai_compatible') AND p.cache_write = 0))
                       THEN (
                         (c.input_tokens::numeric - COALESCE(c.cache_read_tokens, 0) - COALESCE(c.cache_write_tokens, 0)) * p.uncached_input
                         + COALESCE(c.cache_read_tokens, 0) * p.cache_read
