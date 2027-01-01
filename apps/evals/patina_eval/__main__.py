@@ -147,13 +147,14 @@ def main():
             return print(
                 "Estimate only. Owner approval and --approve-comparison are required to run."
             )
-    if live and m.suite == "discovery":
-        from .suites import discovery
+    if live and m.suite in ("discovery", "commands"):
+        from .contract import WORKER_PILOTS
 
+        pilot = WORKER_PILOTS[m.suite]
         if args.command in ("audit", "split"):
-            return print(discovery.audit())
+            return print(pilot.audit())
         if args.command == "review":
-            for c in discovery.cases():
+            for c in pilot.cases():
                 print(c.id, c.turns[0])
                 for label, output in c.examples().items():
                     print(label, output.text, c.score(output))

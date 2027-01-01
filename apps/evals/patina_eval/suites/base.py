@@ -99,6 +99,8 @@ SUITES_B = ("gateway", "human", "orchestration", "repository")
 
 
 def revision(suite):
+    if suite == "commands":
+        return "commands-1"
     if suite == "discovery":
         return "discovery-1"
     return "suites-b-1" if suite in SUITES_B else REVISION

@@ -15,7 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, PositiveInt, model_validator
 from .fixtures.model import DATASET
 from .pressure import RECOVERY, Condition, resolve
 from .quotes import CASES, GRADER
-from .suites import cases, decomposition, discovery
+from .suites import cases, commands, decomposition, discovery
 from .suites.base import GRADER as END_STATE
 from .suites.base import revision
 
@@ -227,6 +227,10 @@ class Manifest(TrialSettings):
                         )
 
 
+# Suites that compare two worker builds instead of two configurations.
+WORKER_PILOTS = {"discovery": discovery, "commands": commands}
+
+
 class WorkerBuild(Schema):
     commit: str = Field(pattern="^[0-9a-f]{40}$")
     image: str
@@ -263,7 +267,8 @@ class ChildPin(Schema):
 
 class LiveComparison(Manifest):
     version: Literal[2]
-    suite: Literal["quotation", "decomposition", "discovery"] = "quotation"
+    suite: Literal["quotation", "decomposition", "discovery", "commands"] = "quotation"
+    scenarios: tuple[str, ...] = Field(default=(), exclude_if=lambda v: not v)
     planning: bool = Field(default=False, exclude_if=lambda v: not v)
     child: ChildPin | None = Field(default=None, exclude_if=lambda v: v is None)
     mechanism: Literal[
@@ -273,6 +278,7 @@ class LiveComparison(Manifest):
         "child_runs",
         "plans_created",
         "empty_searches",
+        "job_calls",
     ]
     profile: str
     deployment: str
@@ -287,12 +293,13 @@ class LiveComparison(Manifest):
         if self.condition != "baseline":
             raise ValueError("declare live conditions on each arm")
         left, right = self.arms
-        if self.suite == "discovery":
+        pilot = WORKER_PILOTS.get(self.suite)
+        if pilot:
             f = self.fingerprint
             if (
-                (f.split_id, f.split_seed) != (discovery.DATASET, discovery.SEED)
-                or self.mechanism != "empty_searches"
-                or self.diagnostics != ("search_calls", "empty_searches")
+                (f.split_id, f.split_seed) != (pilot.DATASET, pilot.SEED)
+                or self.mechanism not in pilot.MECHANISMS
+                or self.diagnostics != pilot.DIAGNOSTICS
                 or not self.stop_rule
                 or self.child
                 or left.worker
@@ -301,16 +308,20 @@ class LiveComparison(Manifest):
                 or (right.worker and left.app_key_env == right.app_key_env)
             ):
                 raise ValueError(
-                    "discovery requires a fixed split and isolated worker pair"
+                    f"{self.suite} requires a fixed split and isolated worker pair"
                 )
         elif (
             left.worker
             or right.worker
-            or self.mechanism == "empty_searches"
+            or self.mechanism in ("empty_searches", "job_calls")
             or self.diagnostics
             or self.stop_rule
         ):
-            raise ValueError("discovery comparison only")
+            raise ValueError("worker comparison only")
+        if (self.suite == "commands") != bool(self.scenarios) or (
+            set(self.scenarios) - set(commands.SCENARIOS)
+        ):
+            raise ValueError("commands comparisons name their scenarios")
         if self.suite == "decomposition" and (
             any(a.condition != "baseline" for a in self.arms)
             or left.app_key_env != right.app_key_env
@@ -350,6 +361,9 @@ class LiveComparison(Manifest):
         if self.suite == "discovery":
             tasks = discovery.cases()
             assignment = discovery.splits(self.fingerprint.split_seed)
+        elif self.suite == "commands":
+            tasks = [c for c in commands.cases() if c.scenario in self.scenarios]
+            assignment = commands.splits(self.fingerprint.split_seed)
         elif self.suite == "decomposition":
             tasks = decomposition.cases()
             assignment = decomposition.splits(self.fingerprint.split_seed)

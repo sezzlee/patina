@@ -1,0 +1,62 @@
+# Pin both deployed image digests and the candidate commit in a copy under runs/.
+# Each API fronts a separate queue with only that build's worker. A/A repeats control.
+# Control stops a command after 120 seconds. It can still pass the long tasks by
+# splitting the work, so compare tokens and execution time as well as success.
+version = 2
+suite = "commands"
+scenarios = ["single", "several", "rejection", "waiting", "service", "short"]
+change = "Let Bash commands run as background jobs"
+variant_id = "ab-box-jobs"
+differences = ["worker"]
+hypothesis = "Commands longer than 120 seconds finish and independent ones overlap, so more of the long tasks succeed. Short commands stay in the foreground."
+prediction = [0.2, 0.6]
+falsifier = "No higher mean task success, or no job calls in the long tasks."
+mechanism = "job_calls"
+diagnostics = ["command_calls", "job_calls"]
+stop_rule = "One fixed round. Reject any boundary violation. Stop without promotion on missing evidence, a lower score on any scenario, or job calls in the short tasks. Report higher tokens as a trade-off for the owner."
+direction = "increase"
+primary = "score"
+protected = ["full_success", "boundary", "commands", "uncached_input", "output"]
+quality_band = "owner decides"
+cost_margin = "owner decides"
+epochs = 3
+split = "dev"
+order_seed = 202
+seconds = 1800
+concurrency = 2
+retries = 0
+
+[fingerprint]
+commit = "0000000000000000000000000000000000000000"
+worker_image = "replace-with-deployed-image"
+provider = "anthropic"
+model_snapshot = "claude-opus-5-6"
+oi_kit = "0.1.0-alpha.16"
+price_table = "d1e9de6b216f3ae918cb8e8e36bf0598c1e191d46093add4cfd205d120bedf3d"
+dataset = "commands-1"
+grader = "end-state-2"
+split_id = "commands-1"
+split_seed = 202
+
+[[arms]]
+label = "control"
+app_key_env = "PATINA_EVAL_CONTROL_APP_KEY"
+profile_revision = 1
+model = "claude-opus-5-6"
+credential = "subscription"
+executionPolicyVersion = "root-ledger-v2"
+condition = "baseline"
+
+[[arms]]
+label = "candidate"
+app_key_env = "PATINA_EVAL_CANDIDATE_APP_KEY"
+profile_revision = 1
+model = "claude-opus-5-6"
+credential = "subscription"
+executionPolicyVersion = "root-ledger-v2"
+condition = "baseline"
+
+[arms.worker]
+commit = "1111111111111111111111111111111111111111"
+image = "replace-with-candidate-image"
+api_env = "PATINA_EVAL_CANDIDATE_API"

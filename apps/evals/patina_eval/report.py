@@ -189,6 +189,9 @@ def task_table(m, arm, rows, results):
     if m.suite == "discovery":
         lines[2] += " search_tools calls | Empty searches |"
         lines[3] += " ---: | ---: |"
+    if m.suite == "commands":
+        lines[2] += " bash calls | job calls |"
+        lines[3] += " ---: | ---: |"
     if m.suite == "decomposition":
         lines[2] += " Children | Plans |"
         lines[3] += " ---: | ---: |"
@@ -214,10 +217,8 @@ def task_table(m, arm, rows, results):
             attempt_total(group, "model_calls"),
             attempt_total(group, "execution_ms"),
         ]
-        if m.suite == "discovery":
-            values.extend(
-                attempt_total(group, k) for k in ("search_calls", "empty_searches")
-            )
+        if m.suite in ("discovery", "commands"):
+            values.extend(attempt_total(group, k) for k in m.diagnostics)
         if m.suite == "decomposition":
             values.extend(
                 attempt_total(group, k) for k in ("child_runs", "plans_created")
@@ -313,7 +314,7 @@ def compare(m, rows):
     diagnostics = list(
         dict.fromkeys(["execution_ms", m.mechanism] + (["model_calls"] if live else []))
     )
-    if m.suite == "discovery":
+    if m.suite in ("discovery", "commands"):
         diagnostics.extend(k for k in m.diagnostics if k not in diagnostics)
         lines.append(m.stop_rule)
     if m.suite == "decomposition":

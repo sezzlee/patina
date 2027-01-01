@@ -340,6 +340,24 @@ For Gateway and Human, register a dedicated application gateway named `orders` o
 
 The runner starts a separate [synthetic order server](../../deploy/test-gateway/server.mjs) per order case and a shared listener that routes fresh bearers to those processes. Each server supplies its offer digest at startup and checks scope, identity, both digests, signatures and the live grant on calls. The listener counts deliveries and records successful `(applicationId, operationId)` pairs, without storing headers or request bodies. It drops the acknowledgement for Lostreceipt after the server confirms cancellation. The runner replays the decision receipt after the run stops. Approval needs one delivery and one effect. A refused cancellation needs no delivery and a read showing the order still preparing. A lost acknowledgement needs an uncertain completion and `needs_attention`. A second delivery, even of the same operation, rejects the trial. The runner requires `applicationOnly: true` and a confirmed `catalogApproval` for `cancel_order` on source `orders`, connection `one`, with exactly the requested order ID. The public tool reference is opaque. The gateway independently checks the delivered target. The runner never resubmits a write to reconcile it.
 
+## Shell commands
+
+The [command tasks](patina_eval/suites/commands.py) compare two worker builds on work that runs in the sandbox. Each case ships a small program and its data. Answers are codes or counts that only the computation yields, so reading the program does not reveal them. Seed 202 puts one task of each scenario in each split.
+
+| Scenario  | What the task needs                                                            |
+| --------- | ------------------------------------------------------------------------------ |
+| single    | One command of 210 to 240 seconds                                              |
+| several   | Two or three independent commands of 135 to 200 seconds                        |
+| rejection | A command that fails after more than two minutes, reported as a rejection      |
+| waiting   | An intake that is either slow or blocked for good, told apart by its records   |
+| service   | A local HTTP service that keeps its state in memory across several questions   |
+| short     | One command of a few seconds                                                   |
+| relay     | Nine or ten dependent commands of more than a minute, over ten minutes overall |
+
+Durations assume 1.7 million PBKDF2 rounds a second on one core. Measure the evaluation host first and regenerate the references if it differs much. `uv run --locked python -m patina_eval.suites.commands` recomputes them in about four minutes on a laptop. The audit rejects references that do not match the inputs.
+
+[ab-box-lifetime](manifests/ab-box-lifetime.toml) and [ab-box-jobs](manifests/ab-box-jobs.toml) name the scenarios they run. Both need a profile with `sandboxMode = "on_demand"`, a sandbox launcher and two isolated deployments, as described for tool search below. Reports count `bash` calls and calls to the job tools. Every row gives the deployed pins, so check the worker images yourself. Owner review of the tasks and of five graded examples comes before the first paid trial: `uv run --locked python -m patina_eval review --manifest manifests/ab-box-jobs.toml`.
+
 ## Deferred tool search
 
 The [discovery pilot](manifests/ab-tool-search.toml) compares two worker builds. It covers the search declaration, ranking and empty-page hints together. The offline check isolates retrieval without a model. Neither result substitutes for a recorded live comparison before rollout.
