@@ -55,7 +55,7 @@ Prices are stored per provider and model ID, so two OpenAI-compatible connection
 ## Limits
 
 - **No provider web search.** Patina never requests the model's own web search tool for this provider.
-- **No JSON schema with application tools.** A run that combines `outputSchema` with application tools fails early.
+- **No JSON schema with tools.** A run that combines `outputSchema` with application tools, skills or a sandbox fails before the model is called. New profiles have the sandbox on by default, so set **Workspace (sandbox)** to **None** in profiles that return JSON.
 - **Fixed address.** The base URL cannot be edited after creation; create another connection for a different address.
 - **Session-pinned context windows.** Context window changes apply only to sessions created afterward.
 - **Shared model prices.** Prices apply per `(provider, model)` across all OpenAI-compatible connections, and bundled prices are never used.

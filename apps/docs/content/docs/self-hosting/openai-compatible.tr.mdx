@@ -55,7 +55,7 @@ Fiyatlar sağlayıcı ve model kimliğine göre saklanır; aynı model kimliğin
 ## Sınırlar
 
 - **Sağlayıcı web araması yok.** Patina bu sağlayıcı için modelin yerleşik web aramasını istemez.
-- **JSON şeması ile uygulama araçları birlikte kullanılamaz.** `outputSchema` ile uygulama araçlarını birlikte isteyen bir run erken aşamada başarısız olur.
+- **JSON şeması araçlarla birlikte kullanılamaz.** `outputSchema` ile birlikte uygulama aracı, skill ya da sandbox kullanan bir run, model çağrılmadan başarısız olur. Yeni profillerde sandbox varsayılan olarak açıktır; JSON döndüren profillerde **Çalışma alanı (sandbox)** ayarını **Yok** yap.
 - **Sabit adres.** Temel adres oluşturulduktan sonra değiştirilemez; farklı bir adres için yeni bağlantı eklenir.
 - **Oturuma sabitlenen bağlam pencereleri.** Bağlam penceresi değişiklikleri yalnızca sonrasında açılan oturumları etkiler.
 - **Ortak model fiyatları.** Fiyatlar tüm OpenAI uyumlu sunucu bağlantıları arasında `(sağlayıcı, model)` çiftine göre paylaşılır ve yerleşik katalog fiyatları kullanılmaz.
