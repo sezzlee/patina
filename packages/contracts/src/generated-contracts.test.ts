@@ -142,6 +142,8 @@ describe('generated Rust contracts', () => {
       name: 'fixture',
       provider: 'openai',
       credentialRef: 'apikey:fixture',
+      baseUrl: null,
+      contextWindows: {},
       hint: 'xxxx',
       status: 'active',
       verifiedAt: null,
