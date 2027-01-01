@@ -1,7 +1,7 @@
 use oi_kit_provider_types::conversation::message::{Message, MessageMetadata};
 use patina_execution::{
     OperationOutcome,
-    box_tools::ToolResult,
+    box_tools::{ToolResult, whole_characters},
     jobs::{
         JobCursor, JobId, JobRequest, JobState, JobStatus, JobStream, MAX_POLL_MS, MAX_RUNNING_JOBS,
     },
@@ -79,11 +79,19 @@ impl Page {
                 .data
                 .as_ref()
                 .map_or(&[][..], patina_execution::OutputChunk::as_bytes);
-            let shown = if json!(String::from_utf8_lossy(bytes)).to_string().len() <= room * 6 {
+            let mut shown = if json!(String::from_utf8_lossy(bytes)).to_string().len() <= room * 6 {
                 bytes.len()
             } else {
                 bytes.len().min(room)
             };
+            let more = *next - ((bytes.len() - shown) as u64) < stream.observed_bytes;
+            if more || self.status.state == JobState::Running {
+                // The next page completes a cut character, unless nothing else fits here.
+                let whole = whole_characters(&bytes[..shown]).len();
+                if whole > 0 || !more {
+                    shown = whole;
+                }
+            }
             let data = &mut view[name];
             data["text"] = json!(String::from_utf8_lossy(&bytes[..shown]));
             *next -= (bytes.len() - shown) as u64;
@@ -241,8 +249,15 @@ impl AgentRun<'_> {
         if ends.is_empty() {
             return Ok(());
         }
+        let running = jobs::list(self.pool, self.run.fence)
+            .await?
+            .iter()
+            .any(|job| {
+                job.final_status.is_none()
+                    && ends.iter().all(|end| end.status.id.0 != job.tool_call_id)
+            });
         // Until the post-exit export commits, recovery must still fence these jobs.
-        match self.checkpoint_workspace().await {
+        match self.checkpoint_workspace(running).await {
             // A local-only workspace records its non-recoverability even on cancellation.
             Err(RunError::Cancelled) if self.objects.is_none() => {}
             result => result?,
@@ -250,11 +265,9 @@ impl AgentRun<'_> {
         if !jobs::finish(self.pool, self.run.fence, ends).await? {
             return Err(RunError::FenceLost);
         }
-        let open = jobs::list(self.pool, self.run.fence)
-            .await?
-            .iter()
-            .any(|j| j.final_status.is_none());
-        self.box_mutation.open_jobs.store(open, Ordering::Release);
+        self.box_mutation
+            .open_jobs
+            .store(running, Ordering::Release);
         Ok(())
     }
 
@@ -564,7 +577,8 @@ impl AgentRun<'_> {
                 result = &mut poll => result?,
             };
             if page.status.state != JobState::Running || ms == 0 || Instant::now() >= until {
-                return if probe == cursor {
+                // A waiting poll returns a short page, so fetch what it left unread.
+                return if probe == cursor && page.next == page.observed() {
                     Ok(page)
                 } else {
                     lease.poll(id, cursor, 0).await

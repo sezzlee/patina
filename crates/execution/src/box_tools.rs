@@ -25,6 +25,20 @@ pub const BASH_PREVIEW_BYTES: usize = 16 * 1024;
 pub const BASH_DEFAULT_TIMEOUT_MS: u64 = 30_000;
 pub const BASH_MAX_TIMEOUT_MS: u64 = 120_000;
 
+/// Drops a character cut off at the end, so text shown or saved in parts stays readable.
+#[must_use]
+pub fn whole_characters(bytes: &[u8]) -> &[u8] {
+    let tail = bytes.len().saturating_sub(3);
+    let cut = bytes[tail..]
+        .iter()
+        .rposition(|byte| byte & 0xc0 == 0xc0)
+        .map(|at| tail + at)
+        .filter(|at| {
+            std::str::from_utf8(&bytes[*at..]).is_err_and(|error| error.error_len().is_none())
+        });
+    cut.map_or(bytes, |at| &bytes[..at])
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String")]
 pub struct WorkspacePath(String);

@@ -232,6 +232,15 @@ async fn foreground_exit_and_timeout_reap_other_groups_without_touching_a_job() 
             Some(1000),
             BashStatus::TimedOut,
         ),
+        (
+            r"exec perl -e '$| = 1; my $other = fork;
+                if (!$other) { setpgrp(0, 0); sleep 100; exit }
+                select(undef, undef, undef, 0.2);
+                setpgrp(0, $other) or exit 3;
+                print $$; sleep 100'",
+            Some(1000),
+            BashStatus::TimedOut,
+        ),
     ] {
         let mut input = bash(command);
         input.timeout_ms = timeout_ms;

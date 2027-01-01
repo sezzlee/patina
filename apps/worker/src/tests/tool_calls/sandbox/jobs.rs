@@ -17,7 +17,7 @@ use tokio_util::codec::{FramedRead, FramedWrite};
     clippy::too_many_lines,
     reason = "Exercise the execution client against one stateful lease, including cancellation frames"
 )]
-async fn runner(
+pub(super) async fn runner(
     fence: RunFence,
     deadline: Instant,
     waiting: Arc<Notify>,
@@ -46,6 +46,7 @@ async fn runner(
         let mut entries: Vec<JobStatus> = vec![];
         let mut outputs = std::collections::HashMap::new();
         let mut exited = None;
+        let mut promoted = None;
         while let Ok(msg) = receive(&mut reader, identity, deadline).await {
             let ClientMessage::Execute {
                 operation_id,
@@ -132,11 +133,17 @@ async fn runner(
                         }
                         OperationOutcome::Cancelled
                     } else {
+                        let split = promoted == Some(id) && cursor.stdout >= 11;
+                        let shown = if wait_ms > 0 { 2 } else { 4 };
                         let stdout = JobStream {
-                            data: (cursor.stdout == 0)
-                                .then(|| OutputChunk::new(b"once".to_vec()).unwrap()),
+                            data: match cursor.stdout {
+                                0 => Some(&b"once"[..shown]),
+                                11 if split => Some("ç".as_bytes()),
+                                _ => None,
+                            }
+                            .map(|bytes| OutputChunk::new(bytes.to_vec()).unwrap()),
                             skipped_bytes: if cursor.stdout == 0 { 7 } else { 0 },
-                            observed_bytes: 11,
+                            observed_bytes: if split { 13 } else { 11 },
                             saved_path: (status.state != JobState::Running)
                                 .then(|| outputs[&id].clone()),
                         };
@@ -150,7 +157,11 @@ async fn runner(
                             result: ToolResult::JobOutput {
                                 status,
                                 cursor: JobCursor {
-                                    stdout: 11,
+                                    stdout: match cursor.stdout {
+                                        0 => 7 + shown as u64,
+                                        11 if split => 13,
+                                        seen => seen,
+                                    },
                                     stderr: 0,
                                 },
                                 stdout,
@@ -222,6 +233,7 @@ async fn runner(
                         remaining_ms: timeout_ms - wait_ms,
                     };
                     entries.push(status);
+                    promoted = Some(id);
                     outputs.insert(
                         id,
                         format!(
@@ -237,13 +249,13 @@ async fn runner(
                         result: ToolResult::JobOutput {
                             status,
                             cursor: JobCursor {
-                                stdout: 11,
+                                stdout: 12,
                                 stderr: 0,
                             },
                             stdout: JobStream {
-                                data: Some(OutputChunk::new(b"prefix-once".to_vec()).unwrap()),
+                                data: Some(OutputChunk::new(b"prefix-once\xc3".to_vec()).unwrap()),
                                 skipped_bytes: 0,
-                                observed_bytes: 11,
+                                observed_bytes: 12,
                                 saved_path: None,
                             },
                             stderr: JobStream {
@@ -289,7 +301,7 @@ async fn runner(
     ))
 }
 
-fn start(id: &str) -> (&str, &str, Value) {
+pub(super) fn start(id: &str) -> (&str, &str, Value) {
     (
         id,
         "bash",
@@ -329,6 +341,7 @@ async fn jobs_share_the_box_report_unread_bytes_once_and_stop_before_success() -
                 ("promote", "bash", json!({"command":"long"})),
                 ("next", "job_wait", json!({"id":"job_4","wait_ms":0})),
                 ("hard", "bash", json!({"command":"long","timeout_ms":500})),
+                ("ended", "job_wait", json!({"id":"job_3","wait_ms":1000})),
             ])),
             Ok(Message::assistant().with_text("done")),
         ],
@@ -381,8 +394,11 @@ async fn jobs_share_the_box_report_unread_bytes_once_and_stop_before_success() -
     assert_eq!(data(1, 3)["jobs"][2]["code"], 4);
     assert_eq!(data(1, 4)["id"], "job_4");
     assert_eq!(data(1, 4)["stdout"]["text"], "prefix-once");
-    assert_eq!(data(1, 5)["stdout"]["text"], "");
+    assert_eq!(data(1, 4)["stdout"]["unread_bytes"], 1);
+    assert_eq!(data(1, 5)["stdout"]["text"], "ç");
     assert_eq!(data(1, 6)["status"], "exited");
+    assert_eq!(data(1, 7)["stdout"]["text"], "once");
+    assert_eq!(data(1, 7)["stdout"]["unread_bytes"], 0);
     let prompts = provider.prompts.lock().unwrap();
     assert!(
         prompts
@@ -668,5 +684,46 @@ async fn on_demand_job_stops_for_input_and_resume_explains_it_without_reusing_it
     assert!(!notes[2].contains("run waited"));
     let replies = provider.responses.lock().unwrap();
     assert!(replies[1][0].2.contains("job_2"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_invalid_mutating_call_is_answered_and_does_not_cancel_the_run() -> TestResult {
+    let (f, claim) = claim_box_tool_run("full").await?;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let (client, task) = runner(claim.fence, deadline, Arc::default(), false).await?;
+    let client = tokio::sync::Mutex::new(client);
+    let provider = ProviderScript::new(
+        &with_agent_tools(patina_tools::box_tools::catalog()?)?,
+        [
+            Ok(turn(&[
+                ("stop", "job_stop", json!({})),
+                ("write", "write", json!({"path":"a.txt"})),
+            ])),
+            Ok(Message::assistant().with_text("done")),
+        ],
+    );
+    let tools = BoxTools::new(&client, deadline);
+    let p = &provider;
+    f.worker()
+        .supervise(&claim, &CancellationToken::new(), |agent| async move {
+            agent
+                .execute_for_box(ModelSource::ApiKey(p), Some(&tools), RemoteTools::default())
+                .await
+        })
+        .await;
+    drop(client);
+    task.await?;
+    assert_eq!(
+        f.snapshot(claim.fence.run_id).await?.status,
+        "succeeded",
+        "{:?}",
+        f.events(claim.fence.run_id).await?
+    );
+    let responses = provider.responses.lock().unwrap();
+    assert!(
+        responses[0].len() == 2 && responses[0].iter().all(|(_, failed, _)| *failed),
+        "{responses:?}"
+    );
     Ok(())
 }

@@ -16,7 +16,23 @@ pub async fn append_run_event(
     event_type: &str,
     payload: &Value,
 ) -> Result<LeaseState, StoreError> {
-    append_event(pool, run, event_type, payload, None).await
+    append_event(pool, run, event_type, payload, None, false).await
+}
+
+/// What the worker does with a requested call. A rejected one is answered without running.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ToolDispatch {
+    ReadOnly,
+    Mutation,
+    Rejected,
+}
+
+pub async fn append_rejected_tool(
+    pool: &PgPool,
+    run: RunFence,
+    payload: &Value,
+) -> Result<LeaseState, StoreError> {
+    append_event(pool, run, "tool.requested", payload, None, true).await
 }
 
 pub async fn append_context_compaction(
@@ -38,15 +54,19 @@ pub async fn begin_resumed_box_call(
     pool: &PgPool,
     run: RunFence,
     call: Uuid,
-    mutation: bool,
+    dispatch: ToolDispatch,
 ) -> Result<LeaseState, StoreError> {
     let mut tx = pool.begin().await?;
     let Some(guard) = Guard::for_fence(&mut tx, run).await? else {
         return Ok(LeaseState::FenceLost);
     };
+    let mutation = dispatch == ToolDispatch::Mutation;
+    let rejected = dispatch == ToolDispatch::Rejected;
     let name:Option<String>=query_scalar("SELECT payload->>'name' FROM run_event WHERE (application_id,run_id)=($1,$2) AND type='tool.requested' AND payload->>'toolCallId'=$3 ORDER BY seq DESC LIMIT 1")
           .bind(run.application_id.0).bind(run.run_id.0).bind(call.to_string()).fetch_optional(&mut *tx).await?;
-    if name.is_none_or(|n| !guard.permits_tool(&n, mutation)) {
+    if name.is_none_or(|n| {
+        !(guard.permits_tool(&n, mutation) || rejected && guard.permits_tool(&n, true))
+    }) {
         return Ok(LeaseState::CancelRequested);
     }
     let cancelled: Option<bool> = query_scalar(
@@ -148,7 +168,7 @@ pub async fn append_box_mutation_event(
             ("tool.completed", (!uncertain).then_some((operation, false)))
         }
     };
-    append_event(pool, run, event_type, payload, change).await
+    append_event(pool, run, event_type, payload, change, false).await
 }
 
 async fn append_event(
@@ -157,6 +177,7 @@ async fn append_event(
     event_type: &str,
     payload: &Value,
     box_mutation: Option<(Uuid, bool)>,
+    rejected: bool,
 ) -> Result<LeaseState, StoreError> {
     let mut tx = pool.begin().await?;
     let Some(guard) = Guard::for_fence(&mut tx, run).await? else {
@@ -214,7 +235,9 @@ async fn append_event(
         let mutation = matches!(box_mutation, Some((_, true)));
         if mutation || event_type == "tool.requested" {
             let name = payload["name"].as_str().unwrap_or_default();
-            let allowed = guard.permits_tool(name, mutation) && guard.permits(&mut tx, run).await?;
+            let allowed = (guard.permits_tool(name, mutation)
+                || rejected && guard.permits_tool(name, true))
+                && guard.permits(&mut tx, run).await?;
             if !allowed {
                 return Ok(LeaseState::CancelRequested);
             }

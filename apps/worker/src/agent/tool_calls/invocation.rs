@@ -1,7 +1,8 @@
 use oi_kit_provider_types::conversation::message::{Message, ToolRequest};
 use patina_contracts::v1::ToolOutcome;
 use patina_store::execution::{
-    BoxMutationEvent, LeaseState, append_box_mutation_event, append_run_event,
+    BoxMutationEvent, LeaseState, ToolDispatch, append_box_mutation_event, append_rejected_tool,
+    append_run_event,
 };
 use patina_store::run_steps::StepKind;
 use patina_tools::box_tools::{
@@ -12,6 +13,7 @@ use patina_tools::{
     Catalog, Definition, DispatchContext, DispatchOutcome, Dispatcher, MASKED, ParkedCall,
 };
 use serde_json::{Value, json};
+use std::sync::atomic::Ordering;
 use tokio::time::timeout;
 use uuid::Uuid;
 
@@ -109,8 +111,15 @@ impl AgentRun<'_> {
             )
             .await?;
         }
+        let dispatch = if mutation {
+            ToolDispatch::Mutation
+        } else if definition.is_some_and(Definition::mutates) {
+            ToolDispatch::Rejected
+        } else {
+            ToolDispatch::ReadOnly
+        };
         let state = self
-            .request_tool(event_id, existing.is_some(), mutation, &request)
+            .request_tool(event_id, existing.is_some(), dispatch, &request)
             .await?;
         let mut cancelled =
             matches!(state, LeaseState::CancelRequested) || self.cancellation.is_cancelled();
@@ -306,7 +315,8 @@ impl AgentRun<'_> {
                 ToolOutcome::Rejected | ToolOutcome::Uncertain
             )
         {
-            self.checkpoint_workspace().await?;
+            let job_running = self.box_mutation.open_jobs.load(Ordering::Acquire);
+            self.checkpoint_workspace(job_running).await?;
         }
         if (existing.is_some() || job.is_some())
             && !matches!(result.outcome, ToolOutcome::Uncertain)
@@ -329,7 +339,7 @@ impl AgentRun<'_> {
         &self,
         event_id: Uuid,
         resumed: bool,
-        mutation: bool,
+        dispatch: ToolDispatch,
         request: &Value,
     ) -> Result<LeaseState, RunError> {
         Ok(if resumed {
@@ -337,10 +347,10 @@ impl AgentRun<'_> {
                 self.pool,
                 self.run.fence,
                 event_id,
-                mutation,
+                dispatch,
             )
             .await?
-        } else if mutation {
+        } else if dispatch == ToolDispatch::Mutation {
             append_box_mutation_event(
                 self.pool,
                 self.run.fence,
@@ -349,6 +359,8 @@ impl AgentRun<'_> {
                 request,
             )
             .await?
+        } else if dispatch == ToolDispatch::Rejected {
+            append_rejected_tool(self.pool, self.run.fence, request).await?
         } else {
             append_run_event(self.pool, self.run.fence, "tool.requested", request).await?
         })

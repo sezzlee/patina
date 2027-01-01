@@ -293,8 +293,8 @@ async fn polling_pages_both_streams_and_counts_bytes_drained_past_the_cap() {
     )
     .attach(3 * MAX_CAPTURE_BYTES)
     .await;
-    let command = "printf x >> starts; printf prefix; printf before >&2
-        head -c 2097152 /dev/zero; printf edge
+    let command = "printf x >> starts; printf prefix:; printf before >&2
+        yes é | tr -d '\n' | head -c 2097152; printf edge
         while [[ ! -e resume && $SECONDS -lt 4 ]]; do :; done
         printf suffix; printf done >&2";
     let before = worker.remaining_output_budget();
@@ -344,15 +344,15 @@ async fn polling_pages_both_streams_and_counts_bytes_drained_past_the_cap() {
             && next.stderr == stderr.observed_bytes
         {
             assert_eq!(status.state, JobState::Exited { code: 0 });
-            assert_eq!(
-                std::fs::read(root.path().join(stdout.saved_path.unwrap())).unwrap(),
-                received[0][..MAX_CAPTURE_BYTES]
-            );
+            // The cap falls inside a two-byte character.
+            let saved =
+                std::fs::read_to_string(root.path().join(stdout.saved_path.unwrap())).unwrap();
+            assert_eq!(saved.as_bytes(), &received[0][..MAX_CAPTURE_BYTES - 1]);
             break;
         }
     }
     assert!(skipped > 0);
-    assert_eq!(received[0].len() as u64 + skipped, 2_097_168);
+    assert_eq!(received[0].len() as u64 + skipped, 2_097_169);
     assert!(received[0].starts_with(b"prefix"));
     assert!(received[0].ends_with(b"edgesuffix"));
     assert_eq!(received[1], b"beforedone");
