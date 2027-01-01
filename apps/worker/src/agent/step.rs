@@ -71,6 +71,20 @@ impl AgentRun<'_> {
         let mut overflow_detail = None;
         let mut fresh = matches!(phase, Some(ContextCompactionPhase::BeforeCall));
         let mut notes = notes;
+        // A move or provider wait can settle jobs after the request was
+        // checkpointed. Keep that prefix and commit the change as a new suffix.
+        let mut jobs = Vec::new();
+        if self.run.box_tools.enabled() && (fresh || self.run.resumed) {
+            jobs = patina_store::execution::jobs::list(self.pool, self.run.fence).await?;
+            jobs.retain(|j| !j.announced);
+        }
+        if !fresh && self.run.resumed && !jobs.is_empty() {
+            phase = Some(ContextCompactionPhase::BeforeCall);
+            restore_preparation = true;
+            suffix_len = 0;
+            fresh = true;
+            notes.clear();
+        }
         let workflow_turn = if fresh && self.run.workflow_id.is_some() {
             // Join the checkpointed suffix so retries and forks share the same
             // limits, and later steps can append updates without rewriting them.
@@ -160,7 +174,14 @@ impl AgentRun<'_> {
                 } else {
                     suffix
                 };
+                // Each pending exit can include two saved paths and stream counts.
+                let job_reserve = if fresh {
+                    jobs.len().saturating_mul(640)
+                } else {
+                    0
+                };
                 let reserved = context::messages_tokens(&additions)
+                    .saturating_add(job_reserve)
                     .saturating_add(observation.map_or(0, resources::Presentation::reserve))
                     .saturating_add(if observation.is_some() && self.run.planning.is_some() {
                         384
@@ -196,11 +217,17 @@ impl AgentRun<'_> {
                 let start = messages.len();
                 loop {
                     messages.append(&mut additions);
-                    if let Some(presentation) = observation {
-                        // Only sample after summaries and cooldowns. A committed
-                        // request (including an overflow retry) reuses its suffix.
-                        self.await_model_admission().await?;
-                        if let Some(note) = self
+                    // Sample after summaries and cooldowns. An overflow retry
+                    // reuses the committed suffix.
+                    self.await_model_admission().await?;
+                    if fresh
+                        && !jobs.is_empty()
+                        && let Some(note) = Box::pin(self.job_note(&jobs)).await?
+                    {
+                        messages.push(note);
+                    }
+                    if let Some(presentation) = observation
+                        && let Some(note) = self
                             .resource_note(
                                 presentation,
                                 provider,
@@ -210,17 +237,13 @@ impl AgentRun<'_> {
                                 ),
                             )
                             .await?
-                        {
-                            messages.push(note);
-                        }
+                    {
+                        messages.push(note);
                     }
                     suffix_len = messages.len() - start;
                     let request = conversation.request(settings, messages);
                     if suffix_len > 0 && request.pressure() > budget.input {
                         return Err(RunError::ContextLengthExceeded(overflow_detail));
-                    }
-                    if observation.is_none() {
-                        self.await_model_admission().await?;
                     }
                     self.check_handover()?;
                     if request_cursor
@@ -285,6 +308,15 @@ impl AgentRun<'_> {
                                     (true, false) => "overflow",
                                     (false, false) => "",
                                 };
+                            let resumed_scope;
+                            let scope = if messages.iter().rev().take(suffix_len).any(|m| {
+                                m.metadata.operation_note("patina", "job_resume").is_some()
+                            }) {
+                                resumed_scope = format!("{scope}-job-resume");
+                                &resumed_scope
+                            } else {
+                                scope
+                            };
                             let mut generation = purpose.generation(self.run.fence, step, scope);
                             generation.compacted = revision != conversation.revision;
                             generation

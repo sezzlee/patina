@@ -326,6 +326,13 @@ impl Client {
             .last_result
             .checked_add(1)
             .ok_or_else(|| self.lost(WireError::Sequence))?;
+        // The worker bounds and paces job replies, and must still be able to stop
+        // a job after foreground output has used up the lease's budget.
+        let remaining_output = if matches!(operation, Operation::Job(_)) {
+            MAX_CAPTURE_BYTES
+        } else {
+            self.remaining_output.min(MAX_CAPTURE_BYTES)
+        };
         let (reply, result) = oneshot::channel();
         let dispatch_started = Arc::new(AtomicBool::new(false));
         requests
@@ -336,10 +343,7 @@ impl Client {
                     delivery,
                     deadline,
                     cancel: cancel.clone(),
-                    output_limit: self
-                        .remaining_output
-                        .min(MAX_CAPTURE_BYTES)
-                        .min(max_output_bytes),
+                    output_limit: remaining_output.min(max_output_bytes),
                 },
                 reply,
                 dispatch_started: Arc::clone(&dispatch_started),
@@ -634,7 +638,7 @@ impl Capture {
                 return Ok(Some(OperationOutput {
                     operation_id,
                     outcome,
-                    capture_bytes: if fetch {
+                    capture_bytes: if fetch || matches!(request.operation, Operation::Job(_)) {
                         0
                     } else {
                         structured + self.stdout.len() + self.stderr.len()

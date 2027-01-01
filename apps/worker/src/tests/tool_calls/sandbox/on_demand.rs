@@ -31,7 +31,7 @@ async fn assert_parked_events(fixture: &Fixture, id: RunId, outcomes: &[&str]) -
     Ok(())
 }
 
-async fn run_native(
+pub(super) async fn run_native(
     fixture: &Fixture,
     claim: &ClaimedRun,
     provider: &ProviderScript,
@@ -89,7 +89,7 @@ async fn park_native(fixture: &Fixture) -> TestResult<(ClaimedRun, ProviderScrip
     Ok((first, provider))
 }
 
-async fn ready_native(fixture: &Fixture) -> TestResult<ClaimedRun> {
+pub(super) async fn ready_native(fixture: &Fixture) -> TestResult<ClaimedRun> {
     use patina_store::{
         box_capacity::{BoxHosting, Dispatch},
         execution::claim_with_ready_box,
@@ -335,7 +335,7 @@ async fn on_demand_cancel_or_expiry_closes_the_unsent_call() -> TestResult {
 }
 
 #[tokio::test]
-async fn on_demand_declares_all_six_tools_unless_the_session_disables_them() -> TestResult {
+async fn on_demand_declares_job_tools_unless_the_session_disables_them() -> TestResult {
     let fixture = sandbox_fixture("on_demand").await?;
     for (policy, enabled) in [
         (None, true),
@@ -354,13 +354,35 @@ async fn on_demand_declares_all_six_tools_unless_the_session_disables_them() -> 
             .map(|tool| tool.name.to_string())
             .collect::<Vec<_>>();
         if enabled {
-            assert_eq!(names, ["bash", "edit", "glob", "grep", "read", "write"]);
+            assert_eq!(
+                names,
+                [
+                    "bash",
+                    "edit",
+                    "glob",
+                    "grep",
+                    "job_status",
+                    "job_stop",
+                    "job_wait",
+                    "read",
+                    "write"
+                ]
+            );
         }
-        let provider = ProviderScript::new(
-            &with_agent_tools(local)?,
-            [Ok(Message::assistant().with_text("ready"))],
-        );
+        let mut steps = Vec::new();
+        if !enabled {
+            steps.push(Ok(turn(&[
+                ("status", "job_status", json!({})),
+                ("wait", "job_wait", json!({"id":"job_1","wait_ms":1})),
+                ("stop", "job_stop", json!({"id":"job_1"})),
+            ])));
+        }
+        steps.push(Ok(Message::assistant().with_text("ready")));
+        let provider = ProviderScript::new(&with_agent_tools(local)?, steps);
         run_native(&fixture, &claim, &provider, None).await;
+        if !enabled {
+            assert_events(&fixture, id, &["rejected"; 3]).await?;
+        }
         assert_eq!(fixture.snapshot(id).await?.status, "succeeded");
     }
     Ok(())

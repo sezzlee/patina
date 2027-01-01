@@ -43,7 +43,13 @@ The [root resource ledger](/docs/guides/limits#root-resource-ledger) requires fi
 
 A run normally moves from `queued` to `running`. It can wait for a person, an MCP task, a workflow, a [team member](/docs/guides/teams) or a sandbox (`waiting`). Only `succeeded`, `failed` and `cancelled` end the run.
 
-The profile’s `sandboxMode` determines when the sandbox starts. The default `on_demand` starts it on first use. `always` starts it before the run. Both modes offer `read`, `grep`, `glob`, `bash`, `write` and `edit`. `off` disables the sandbox and all six tools. The application’s `maxNativeTools` and the session’s `policy.tools.native` accept `full` or `none`. New applications default to `full`. Omitting `policy.tools.native` keeps the application ceiling. A `none` ceiling hides all six tools.
+The profile’s `sandboxMode` determines when the sandbox starts. The default `on_demand` starts it on first use. `always` starts it before the run. Both modes offer `read`, `grep`, `glob`, `bash`, `job_status`, `job_wait`, `job_stop`, `write` and `edit`. `off` disables the sandbox and all nine tools. The application’s `maxNativeTools` and the session’s `policy.tools.native` accept `full` or `none`. New applications default to `full`. Omitting `policy.tools.native` keeps the application ceiling. A `none` ceiling hides all nine tools.
+
+With `run_in_background: true`, `bash` returns a run-local ID such as `job_1`. Up to four jobs can run alongside foreground commands. Each box lease allows 32 starts. Background commands use the remaining run time unless `timeout_ms` specifies a shorter limit. The box lease also bounds that time.
+
+`job_status` lists jobs. With an ID it also returns unread output. `job_wait` waits up to 120 seconds and `job_stop` stops a job. Both return state and unread output. Saved streams remain available under `@results` after the box closes.
+
+Patina stops jobs when the run ends, releases its box to wait, or moves to a new worker or box. A resumed run sees the stopped jobs and their reasons. If Patina cannot confirm an outcome, the run enters `needs_attention` and the command is not automatically retried.
 
 The operator enables gateway tools on the application’s registration. With a fenced grant, the profile’s `settings.toolPolicy.gateway`, agent’s `tools.gateway` and session’s `policy.tools.gateway` can each narrow that set. Omitted fields impose no restriction. An empty allowlist (`{"mode":"allowlist","tools":[]}` on the profile or session, `[]` on the agent) allows none. If the registration still needs discovery, the API lists the gateway’s tools with the grant’s token before it accepts the run or workflow. Both the API and the worker must be able to reach the gateway. The run keeps the tools and definitions known at that point. Tools discovered later stay out of it. Without a workspace, an oversized result reports the byte limit and needs a smaller page or narrower request.
 

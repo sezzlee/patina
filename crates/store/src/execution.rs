@@ -102,6 +102,8 @@ pub(crate) use worker_compatible;
 macro_rules! unresolved_write {
     () => {
         "(r.step_mutation_pending OR r.gateway_write_in_flight IS NOT NULL
+          OR EXISTS (SELECT FROM box_job j WHERE (j.application_id,j.run_id)=(r.application_id,r.id)
+             AND j.final_status IS NULL)
           OR r.box_mutation_in_flight IS NOT NULL OR EXISTS (
              SELECT FROM gateway_operation o WHERE (o.application_id,o.run_id)=(r.application_id,r.id)
                AND (o.state='task_pending' OR (o.state='sent' AND o.effect='write'
@@ -147,6 +149,7 @@ mod events;
 mod fair_dispatch;
 mod finish;
 pub(crate) mod fleet;
+pub mod jobs;
 mod lease;
 mod recovery;
 pub(crate) mod split_answers;

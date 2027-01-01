@@ -52,10 +52,7 @@ async fn request(worker: &mut Client, request: JobRequest) -> ToolResult {
         OperationOutcome::ReadOnly { result } if !mutation => result,
         other => panic!("unexpected job outcome {other:?}"),
     };
-    assert_eq!(
-        before - worker.remaining_output_budget(),
-        serde_json::to_vec(&result).unwrap().len()
-    );
+    assert_eq!(before, worker.remaining_output_budget());
     result
 }
 

@@ -11,12 +11,19 @@ pub const GREP: &str = "grep";
 pub const GLOB: &str = "glob";
 pub const WRITE: &str = "write";
 pub const EDIT: &str = "edit";
+pub const JOB_STATUS: &str = "job_status";
+pub const JOB_WAIT: &str = "job_wait";
+pub const JOB_STOP: &str = "job_stop";
 pub const BASH: &str = "bash";
 
 /// Builds the catalog of workspace operations permitted by the run's tool policy.
 ///
 /// # Errors
 /// Returns an error if a tool definition or its budget is invalid.
+#[expect(
+    clippy::too_many_lines,
+    reason = "The stable sandbox definitions share one schema builder and budget"
+)]
 pub fn catalog() -> Result<Catalog, CatalogError> {
     let path = json!({"type": "string", "minLength": 1, "maxLength": PATH_BYTES});
     let cursor = json!({"type": "string", "minLength": 1, "maxLength": CURSOR_BYTES});
@@ -43,6 +50,7 @@ pub fn catalog() -> Result<Catalog, CatalogError> {
         };
     let text = json!({"type": "string", "maxLength": MUTATION_TEXT_BYTES});
     let revision = json!({"type": "string", "minLength": 1, "maxLength": REVISION_BYTES});
+    let id = json!({"type":"string","pattern":"^job_[1-9][0-9]*$"});
     Catalog::new([
         definition(
             READ,
@@ -92,13 +100,35 @@ pub fn catalog() -> Result<Catalog, CatalogError> {
         )?,
         definition(
             BASH,
-            "Run a foreground Bash command in the box with no stdin or persistent shell state. The working directory is relative to the workspace. The command is limited to 16 KiB. Timeout defaults to 30 seconds and is capped at 120 seconds. Long output shows its start and end; the omitted middle is saved under @results (`saved_path`, up to 1 MiB per stream) and can be read with Read or Grep.",
+            "Run Bash in the box without stdin or persistent shell state. cwd is relative to the workspace. The command limit is 16 KiB. Foreground timeout defaults to 30 seconds and is capped at 120 seconds. run_in_background returns a job id immediately. Background timeout_ms defaults to the time left and is bounded by the run deadline and box lease. Up to 4 jobs run at once, 32 per lease. Jobs end with the run and stop when it waits for an answer, approval, another agent, external task or provider capacity, or moves to another worker or box. Saved output is under @results (up to 1 MiB per stream).",
             &["command"],
             json!({
                 "command": {"type": "string", "maxLength": BASH_COMMAND_BYTES},
                 "cwd": path,
+                "run_in_background": {"type":"boolean"},
                 "timeout_ms": {"type": "integer", "minimum": 1}
             }),
+            true,
+        )?,
+        definition(
+            JOB_STATUS,
+            "List this run’s jobs with state, elapsed_ms and remaining_ms. With id, return one job and its next unread output. skipped_bytes counts omitted bytes. unread_bytes counts bytes still pending.",
+            &[],
+            json!({"id":id}),
+            false,
+        )?,
+        definition(
+            JOB_WAIT,
+            "Wait for a job to end or for wait_ms to elapse (up to 120000 ms). Returns its state and next unread output.",
+            &["id", "wait_ms"],
+            json!({"id":id,"wait_ms":{"type":"integer","minimum":0,"maximum":120_000}}),
+            false,
+        )?,
+        definition(
+            JOB_STOP,
+            "Stop a job and return its final state and next unread output. saved_path identifies saved output and not_saved_bytes counts bytes outside it.",
+            &["id"],
+            json!({"id":id}),
             true,
         )?,
     ])

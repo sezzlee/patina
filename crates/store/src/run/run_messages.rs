@@ -230,6 +230,16 @@ pub async fn commit_request(
         return Ok(RequestCommit::InboxChanged);
     }
     let outcome = append_locked(&mut tx, run, kind, payload).await?;
+    if matches!(outcome, AppendStep::Committed) {
+        query(
+            "UPDATE box_job SET announced=true WHERE (application_id,run_id)=($1,$2)
+            AND final_status IS NOT NULL AND NOT announced",
+        )
+        .bind(run.application_id.0)
+        .bind(run.run_id.0)
+        .execute(&mut *tx)
+        .await?;
+    }
     if matches!(outcome, AppendStep::Committed) && pending.iter().any(|(_, agent)| *agent) {
         deliver_mail(&mut tx, run, Some(step)).await?;
     }

@@ -24,7 +24,7 @@
       {
         "content": [
           {
-            "text": "Resources at decision. Execution time remaining: <duration> ms. Wall time remaining: <duration> ms. Application budget: 0 of 50 USD this month. Model attempts remaining: 4. Model turns remaining: 3. Max output tokens per generation: 128. Estimated context remaining before this observation: 120543 tokens.",
+            "text": "Resources at decision. Execution time remaining: <duration> ms. Wall time remaining: <duration> ms. Application budget: 0 of 50 USD this month. Model attempts remaining: 4. Model turns remaining: 3. Max output tokens per generation: 128. Estimated context remaining before this observation: 119234 tokens.",
             "type": "input_text"
           }
         ],
@@ -44,7 +44,7 @@
     "thinking": null,
     "tools": [
       {
-        "description": "Run a foreground Bash command in the box with no stdin or persistent shell state. The working directory is relative to the workspace. The command is limited to 16 KiB. Timeout defaults to 30 seconds and is capped at 120 seconds. Long output shows its start and end; the omitted middle is saved under @results (`saved_path`, up to 1 MiB per stream) and can be read with Read or Grep.",
+        "description": "Run Bash in the box without stdin or persistent shell state. cwd is relative to the workspace. The command limit is 16 KiB. Foreground timeout defaults to 30 seconds and is capped at 120 seconds. run_in_background returns a job id immediately. Background timeout_ms defaults to the time left and is bounded by the run deadline and box lease. Up to 4 jobs run at once, 32 per lease. Jobs end with the run and stop when it waits for an answer, approval, another agent, external task or provider capacity, or moves to another worker or box. Saved output is under @results (up to 1 MiB per stream).",
         "name": "bash",
         "parameters": {
           "additionalProperties": false,
@@ -57,6 +57,9 @@
               "maxLength": 4095,
               "minLength": 1,
               "type": "string"
+            },
+            "run_in_background": {
+              "type": "boolean"
             },
             "timeout_ms": {
               "minimum": 1,
@@ -197,6 +200,67 @@
           },
           "required": [
             "pattern"
+          ],
+          "type": "object"
+        },
+        "strict": false,
+        "type": "function"
+      },
+      {
+        "description": "List this run’s jobs with state, elapsed_ms and remaining_ms. With id, return one job and its next unread output. skipped_bytes counts omitted bytes. unread_bytes counts bytes still pending.",
+        "name": "job_status",
+        "parameters": {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "pattern": "^job_[1-9][0-9]*$",
+              "type": "string"
+            }
+          },
+          "required": [],
+          "type": "object"
+        },
+        "strict": false,
+        "type": "function"
+      },
+      {
+        "description": "Stop a job and return its final state and next unread output. saved_path identifies saved output and not_saved_bytes counts bytes outside it.",
+        "name": "job_stop",
+        "parameters": {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "pattern": "^job_[1-9][0-9]*$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "type": "object"
+        },
+        "strict": false,
+        "type": "function"
+      },
+      {
+        "description": "Wait for a job to end or for wait_ms to elapse (up to 120000 ms). Returns its state and next unread output.",
+        "name": "job_wait",
+        "parameters": {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "pattern": "^job_[1-9][0-9]*$",
+              "type": "string"
+            },
+            "wait_ms": {
+              "maximum": 120000,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "id",
+            "wait_ms"
           ],
           "type": "object"
         },

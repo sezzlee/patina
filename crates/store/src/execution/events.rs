@@ -71,21 +71,29 @@ pub async fn complete_resumed_call(
     pool: &PgPool,
     run: RunFence,
     box_call: Option<Uuid>,
+    job: Option<super::jobs::JobCall>,
     event: &Value,
     result: &Value,
 ) -> Result<crate::run::run_steps::AppendStep, StoreError> {
     use crate::run::run_steps::{AppendStep, StepKind, append_locked};
     let mut tx = pool.begin().await?;
     lock_run_fence(&mut tx, run).await?;
+    // While idle, mirror one open job in the legacy mutation slot so
+    // previous-release recovery also fences the run during a rolling upgrade.
     let written = query(
         "WITH completed AS (
             UPDATE run SET box_wait_tool_call_id=NULL, box_wait_fence=NULL, wait_generation=NULL,
-                box_resume_consumed=false, box_mutation_in_flight=NULL,
+                box_resume_consumed=false, box_mutation_in_flight=COALESCE($7::uuid,
+                    (SELECT tool_call_id FROM box_job WHERE (application_id,run_id)=($1,$2)
+                        AND final_status IS NULL LIMIT 1)),
                 last_event_seq=last_event_seq+1, updated_at=clock_timestamp()
             WHERE (application_id,id,fence)=($1,$2,$3) AND status='running'
               AND box_wait_tool_call_id IS NOT DISTINCT FROM $4
               AND ($4 IS NULL OR (box_resume_consumed AND box_attached_fence=fence))
-              AND (box_mutation_in_flight IS NULL OR box_mutation_in_flight=$4)
+              AND (CASE WHEN $6::uuid IS NOT NULL THEN box_mutation_in_flight=$6
+                ELSE box_mutation_in_flight IS NULL OR box_mutation_in_flight=$4
+                OR EXISTS (SELECT FROM box_job j WHERE (j.application_id,j.run_id,j.tool_call_id)=($1,$2,run.box_mutation_in_flight)
+                    AND j.final_status IS NULL) END)
               AND lease_expires_at>clock_timestamp()
             RETURNING last_event_seq
          ) INSERT INTO run_event(application_id,run_id,seq,type,payload)
@@ -96,10 +104,29 @@ pub async fn complete_resumed_call(
     .bind(run.fence)
     .bind(box_call)
     .bind(event)
+    .bind(job.as_ref().map(|j| j.id))
+    .bind(job.as_ref().and_then(|j| j.started.map(|_| j.id)))
     .execute(&mut *tx)
     .await?;
     if written.rows_affected() == 0 {
         return Ok(AppendStep::FenceLost);
+    }
+    if let Some(super::jobs::JobCall {
+        id,
+        started: Some(number),
+    }) = job
+    {
+        query(
+            "INSERT INTO box_job(application_id,run_id,fence,tool_call_id,number)
+             VALUES ($1,$2,$3,$4,$5)",
+        )
+        .bind(run.application_id.0)
+        .bind(run.run_id.0)
+        .bind(run.fence)
+        .bind(id)
+        .bind(number)
+        .execute(&mut *tx)
+        .await?;
     }
     let saved = append_locked(&mut tx, run, StepKind::ToolResult, result).await?;
     if !matches!(saved, AppendStep::FenceLost) {
@@ -153,7 +180,9 @@ async fn append_event(
                  usage_observation = COALESCE(report.observation, run.usage_observation),
                  box_mutation_in_flight = CASE
                      WHEN $8 AND cancel_requested_at IS NULL THEN $7
-                     WHEN NOT $8 AND box_mutation_in_flight = $7 THEN NULL
+                     WHEN NOT $8 AND box_mutation_in_flight = $7 THEN
+                        (SELECT tool_call_id FROM box_job WHERE (application_id,run_id)=($1,$2)
+                            AND final_status IS NULL LIMIT 1)
                      ELSE box_mutation_in_flight END
              FROM (SELECT ($6::jsonb #>> '{usage,inputTokens}')::int AS input_tokens,
                           ($6::jsonb #>> '{usage,outputTokens}')::int AS output_tokens,

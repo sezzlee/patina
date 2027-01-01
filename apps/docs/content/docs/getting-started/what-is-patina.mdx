@@ -18,7 +18,7 @@ Every application keeps its own keys, tools, budgets and data isolated while sha
 
 ## What a run can do
 
-- **Use a sandbox.** Built-in `Bash`, `Read`, `Write`, `Edit`, `Grep` and `Glob` tools run inside a Docker sandbox on Linux. The agent loop stays in the worker, so the sandbox has no route to any model provider and nothing inside it can spend your keys.
+- **Use a sandbox.** Foreground and background `bash` commands and the `read`, `write`, `edit`, `grep` and `glob` tools run inside a Docker sandbox on Linux. The agent loop stays in the worker, so the sandbox has no route to any model provider and nothing inside it can spend your keys.
 - **Authorize writes.** The registered gateway checks its own writes by default. In `forward` mode, Patina pauses for approval through your application. Profiles can also let an agent ask structured questions with `ask_user`.
 - **Use your tools.** Connect MCP servers per application, expose your own API through the application's tool gateway, and enable provider-native web search and page reading (`web_fetch` via Firecrawl).
 - **Remember across turns.** Each [session](/docs/concepts/sessions-and-runs) keeps its conversation history, files and skills between runs.

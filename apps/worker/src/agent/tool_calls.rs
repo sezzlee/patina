@@ -345,7 +345,7 @@ impl AgentRun<'_> {
             parked.response_index,
             parked.index,
             None,
-            Some(Completion::Resumed(None, event)),
+            Some(Completion::Resumed(None, event, None)),
         )
         .await?;
         if self.run.access == patina_store::execution::ClaimAccess::DeliverWorkflowResult {
@@ -485,11 +485,12 @@ impl AgentRun<'_> {
         if let Some(completion) = completion {
             let payload = serde_json::to_value(result).map_err(|_| RunError::Store)?;
             let saved = match completion {
-                Completion::Resumed(box_call, event) => {
+                Completion::Resumed(box_call, event, job) => {
                     patina_store::execution::complete_resumed_call(
                         self.pool,
                         self.run.fence,
                         box_call,
+                        job,
                         &event,
                         &payload,
                     )
@@ -537,7 +538,11 @@ impl AgentRun<'_> {
 
 enum Completion {
     Delegate(Uuid, Value, Value),
-    Resumed(Option<Uuid>, Value),
+    Resumed(
+        Option<Uuid>,
+        Value,
+        Option<patina_store::execution::jobs::JobCall>,
+    ),
 }
 
 enum Called {

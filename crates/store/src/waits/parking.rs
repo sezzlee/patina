@@ -83,6 +83,7 @@ pub(crate) async fn lock_for_park(
                 execution_deadline_at, clock_timestamp() AS checked_at,
                 (box_mutation_in_flight IS NULL
                  OR (($4::uuid IS NOT NULL OR $6) AND box_mutation_in_flight = $5))
+                AND NOT EXISTS (SELECT FROM box_job WHERE (application_id,run_id)=($1,$2) AND final_status IS NULL)
                 AND gateway_write_in_flight IS NOT DISTINCT FROM $4 AS write_clear
          FROM locked",
     )

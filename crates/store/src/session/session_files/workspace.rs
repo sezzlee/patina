@@ -18,7 +18,9 @@ const ACTIVE: &str = concat!(
     JOIN session s ON (s.application_id, s.id) = (r.application_id, r.session_id)
     JOIN profile_revision p ON (p.profile_id, p.revision) = (s.profile_id, s.profile_revision)
     WHERE r.application_id = $1 AND r.id = $2 AND r.fence = $3 AND r.status = 'running'
-      AND r.lease_expires_at > clock_timestamp() AND r.cancel_requested_at IS NULL
+      AND r.lease_expires_at > clock_timestamp()
+      AND (r.cancel_requested_at IS NULL OR EXISTS (SELECT FROM box_job j
+           WHERE (j.application_id,j.run_id,j.fence)=(r.application_id,r.id,r.fence) AND j.final_status IS NULL))
       AND s.workflow_id IS NOT DISTINCT FROM r.workflow_id
       AND (r.workflow_id IS NULL OR EXISTS (SELECT FROM workflow w
            WHERE (w.application_id,w.id)=(r.application_id,r.workflow_id) AND w.rust_owned))
@@ -49,6 +51,7 @@ pub struct WorkspaceWrite {
 
 #[derive(Default)]
 pub struct WorkspaceStored {
+    pub during_job: bool,
     pub stored: usize,
     pub removed: usize,
     pub dropped: Vec<DroppedSessionFile>,
@@ -190,6 +193,7 @@ pub async fn record_session_workspace(
     if active(&mut tx, run).await? != Some(session) || should_stop() {
         return Ok(None);
     }
+    saved.during_job = mark_job_copy(&mut tx, run).await?;
     if !saved.dropped.is_empty() {
         record_dropped(&mut tx, run, &mut saved.dropped).await?;
     }
@@ -296,5 +300,18 @@ async fn files(
     .bind(application.0)
     .bind(session.0)
     .fetch_all(tx)
+    .await?)
+}
+
+async fn mark_job_copy(tx: &mut PgConnection, run: RunFence) -> Result<bool, StoreError> {
+    Ok(query_scalar(
+        "UPDATE run SET workspace_during_job=EXISTS (
+        SELECT FROM box_job WHERE (application_id,run_id)=($1,$2) AND final_status IS NULL)
+        WHERE (application_id,id,fence)=($1,$2,$3) RETURNING workspace_during_job",
+    )
+    .bind(run.application_id.0)
+    .bind(run.run_id.0)
+    .bind(run.fence)
+    .fetch_one(tx)
     .await?)
 }

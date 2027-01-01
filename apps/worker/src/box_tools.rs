@@ -14,7 +14,7 @@ use patina_store::{
 };
 use patina_tools::{
     DispatchContext, DispatchOutcome, Dispatcher, ToolOutput,
-    box_tools::{BASH, EDIT, GLOB, GREP, READ, WRITE},
+    box_tools::{BASH, EDIT, GLOB, GREP, JOB_STATUS, JOB_STOP, JOB_WAIT, READ, WRITE},
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -161,6 +161,87 @@ impl BoxTools<'_> {
         Ok((path, output.outcome))
     }
 
+    /// # Errors
+    /// Returns a transport error if the lease cannot confirm the operation.
+    pub async fn job(
+        &self,
+        request: patina_execution::jobs::JobRequest,
+        deadline: Instant,
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> Result<OperationOutcome, ClientError> {
+        let (client, _) = self
+            .client
+            .ok_or(ClientError::BeforeOperation(WireError::State))?;
+        let mut client = client.lock().await;
+        client.use_run_operation_ids();
+        let budget = if matches!(
+            request,
+            patina_execution::jobs::JobRequest::Poll { wait_ms: 1.., .. }
+        ) {
+            2048
+        } else {
+            PAGE_BYTES
+        };
+        Ok(client
+            .execute_bounded(Operation::Job(request), deadline, cancel, budget)
+            .await?
+            .outcome)
+    }
+
+    #[must_use]
+    pub fn job_deadline(&self) -> Option<Instant> {
+        self.client.map(|(_, at)| at)
+    }
+
+    /// # Errors
+    /// Returns the Bash validation error before sending the start.
+    pub fn background(input: &Value) -> Result<patina_execution::box_tools::Bash, ErrorCode> {
+        match operation(BASH, input)? {
+            Operation::Bash(bash) => Ok(bash),
+            _ => Err(ErrorCode::InvalidCommand),
+        }
+    }
+
+    /// # Errors
+    /// A lost lease prevents fetching the saved stream.
+    pub async fn publish_job_stream(
+        &self,
+        path: &str,
+        job: patina_execution::jobs::JobId,
+        deadline: Instant,
+    ) -> Result<Option<usize>, ClientError> {
+        let (Some(durable), Some((client, _))) = (&self.durable, self.client) else {
+            return Ok(None);
+        };
+        let name = path
+            .strip_prefix("@results/")
+            .ok_or(ClientError::AfterOperation(WireError::State))?;
+        let output = client
+            .lock()
+            .await
+            .execute(
+                Operation::FetchResult {
+                    name: name.to_owned(),
+                },
+                deadline,
+                &tokio_util::sync::CancellationToken::new(),
+            )
+            .await?;
+        let size = output.stdout.len();
+        if matches!(output.outcome, OperationOutcome::ResultFetched { .. })
+            && !output.truncated
+            && durable
+                .save_output(name, Bytes::from(output.stdout), Some(job))
+                .await
+                == PublishResult::Published
+        {
+            self.cached.lock().await.insert(name.to_owned());
+            Ok(Some(size))
+        } else {
+            Ok(None)
+        }
+    }
+
     async fn save_bash_results(
         &self,
         durable: &DurableResults<'_>,
@@ -277,20 +358,37 @@ impl BoxTools<'_> {
 
 impl DurableResults<'_> {
     async fn save(&self, name: &str, data: Bytes) -> PublishResult {
+        self.save_output(name, data, None).await
+    }
+
+    async fn save_output(
+        &self,
+        name: &str,
+        data: Bytes,
+        job: Option<patina_execution::jobs::JobId>,
+    ) -> PublishResult {
         let (Some(_), Ok(size_bytes)) = (parse_result_filename(name), i32::try_from(data.len()))
         else {
             return PublishResult::Unavailable;
         };
         let sha256 = Sha256::digest(&data).into();
-        let Ok(StageResult::Staged(key)) =
-            run_results::stage(self.pool, self.run, self.session, name, size_bytes, &sha256).await
+        let Ok(StageResult::Staged(key)) = run_results::stage_output(
+            self.pool,
+            self.run,
+            self.session,
+            name,
+            size_bytes,
+            &sha256,
+            job,
+        )
+        .await
         else {
             return PublishResult::Unavailable;
         };
         if self.objects.put(&key, data).await.is_err() {
             return PublishResult::Unavailable;
         }
-        run_results::publish(self.pool, self.run, self.session, name)
+        run_results::publish_output(self.pool, self.run, self.session, name, job)
             .await
             .unwrap_or(PublishResult::Unavailable)
     }
@@ -298,12 +396,15 @@ impl DurableResults<'_> {
 
 impl Dispatcher for BoxTools<'_> {
     fn needs_box(&self, name: &str, input: &Value) -> bool {
-        self.pending() && self.permits(name, input)
+        self.pending()
+            && !matches!(name, JOB_STATUS | JOB_WAIT | JOB_STOP)
+            && self.permits(name, input)
     }
 
     fn permits(&self, name: &str, input: &Value) -> bool {
-        matches!(name, READ | GREP | GLOB | WRITE | EDIT | BASH)
-            && (!self.pending() || operation(name, input).is_ok())
+        matches!(name, JOB_STATUS | JOB_WAIT | JOB_STOP)
+            || matches!(name, READ | GREP | GLOB | WRITE | EDIT | BASH)
+                && (!self.pending() || operation(name, input).is_ok())
     }
 
     fn min_output_bytes(&self) -> Option<usize> {
@@ -316,6 +417,10 @@ impl Dispatcher for BoxTools<'_> {
         input: &Value,
         context: &DispatchContext<'_>,
     ) -> DispatchOutcome {
+        if name == BASH && input["run_in_background"] == true {
+            // Only the fenced job path can accept a background start.
+            return DispatchOutcome::Rejected;
+        }
         let mut operation = match operation(name, input) {
             Ok(operation) => operation,
             Err(code) => return tool_result(&ToolResult::Error { code }),
@@ -435,7 +540,13 @@ fn operation(name: &str, input: &Value) -> Result<Operation, ErrorCode> {
         GLOB => serde_json::from_value(input.clone()).map(Operation::Glob),
         WRITE => serde_json::from_value(input.clone()).map(Operation::Write),
         EDIT => serde_json::from_value(input.clone()).map(Operation::Edit),
-        BASH => serde_json::from_value(input.clone()).map(Operation::Bash),
+        BASH => {
+            let mut args = input.clone();
+            if let Some(args) = args.as_object_mut() {
+                args.remove("run_in_background");
+            }
+            serde_json::from_value(args).map(Operation::Bash)
+        }
         _ => return Err(ErrorCode::InvalidPattern),
     }
     .map_err(|_| ErrorCode::InvalidRange)?;

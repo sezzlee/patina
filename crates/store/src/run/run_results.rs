@@ -47,6 +47,19 @@ pub async fn stage(
     size_bytes: i32,
     sha256: &[u8; 32],
 ) -> Result<StageResult, StoreError> {
+    stage_output(pool, run, session, name, size_bytes, sha256, None).await
+}
+
+/// A job can publish its already produced streams during cancellation cleanup.
+pub async fn stage_output(
+    pool: &PgPool,
+    run: RunFence,
+    session: SessionId,
+    name: &str,
+    size_bytes: i32,
+    sha256: &[u8; 32],
+    job: Option<patina_execution::jobs::JobId>,
+) -> Result<StageResult, StoreError> {
     let object_key = format!(
         "{}results/{}",
         session_file_prefix(run.application_id, session),
@@ -60,7 +73,10 @@ pub async fn stage(
              SELECT r.application_id, r.session_id, r.id, r.fence FROM run r
              WHERE (r.application_id, r.id, r.fence, r.session_id) = ($1, $2, $3, $4)
                AND r.status = 'running' AND r.lease_expires_at > clock_timestamp()
-               AND r.cancel_requested_at IS NULL
+               AND (($9::uuid IS NULL AND r.cancel_requested_at IS NULL)
+                OR EXISTS (SELECT FROM box_job j
+                   WHERE (j.application_id,j.run_id,j.fence,j.tool_call_id)=(r.application_id,r.id,r.fence,$9)
+                     AND j.final_status IS NULL))
          )
          INSERT INTO run_result (application_id, session_id, run_id, fence,
                                  name, object_key, sha256, size_bytes)
@@ -75,6 +91,7 @@ pub async fn stage(
     .bind(&object_key)
     .bind(sha256.as_slice())
     .bind(size_bytes)
+    .bind(job.map(|id|id.0))
     .fetch_optional(&mut *tx)
     .await?;
     if let Some(key) = &staged {
@@ -90,7 +107,7 @@ pub async fn stage(
     let Some(guard) = ledger else {
         return Ok(StageResult::Unavailable);
     };
-    if !guard.permits(&mut tx, run).await? {
+    if job.is_none() && !guard.permits(&mut tx, run).await? {
         return Ok(StageResult::Unavailable);
     }
     tx.commit().await?;
@@ -106,6 +123,17 @@ pub async fn publish(
     run: RunFence,
     session: SessionId,
     name: &str,
+) -> Result<PublishResult, StoreError> {
+    publish_output(pool, run, session, name, None).await
+}
+
+/// A job can publish its already produced streams during cancellation cleanup.
+pub async fn publish_output(
+    pool: &PgPool,
+    run: RunFence,
+    session: SessionId,
+    name: &str,
+    job: Option<patina_execution::jobs::JobId>,
 ) -> Result<PublishResult, StoreError> {
     let mut tx = pool.begin().await?;
     let ledger = crate::ledger::Guard::for_fence(&mut tx, run).await?;
@@ -135,7 +163,10 @@ pub async fn publish(
                   (o.application_id, o.session_id, o.run_id, o.fence)
          WHERE (r.application_id, r.id, r.fence, r.session_id) = ($1, $2, $3, $4)
            AND r.status = 'running' AND r.lease_expires_at > clock_timestamp()
-           AND r.cancel_requested_at IS NULL AND o.name = $5
+           AND (($7::uuid IS NULL AND r.cancel_requested_at IS NULL)
+                OR EXISTS (SELECT FROM box_job j
+                   WHERE (j.application_id,j.run_id,j.fence,j.tool_call_id)=(r.application_id,r.id,r.fence,$7)
+                     AND j.final_status IS NULL)) AND o.name = $5
          ), claimed AS (
              DELETE FROM session_file_upload u USING target
              WHERE (u.application_id,u.session_id,u.object_key)=($1,$4,target.object_key)
@@ -153,12 +184,13 @@ pub async fn publish(
     .bind(session.0)
     .bind(name)
     .bind(SESSION_RESULTS_MAX_BYTES)
+    .bind(job.map(|id|id.0))
     .fetch_optional(&mut *tx)
     .await?;
     let Some(guard) = ledger else {
         return Ok(PublishResult::Unavailable);
     };
-    if !guard.permits(&mut tx, run).await? {
+    if job.is_none() && !guard.permits(&mut tx, run).await? {
         return Ok(PublishResult::Unavailable);
     }
     tx.commit().await?;

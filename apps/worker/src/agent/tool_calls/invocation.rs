@@ -4,7 +4,9 @@ use patina_store::execution::{
     BoxMutationEvent, LeaseState, append_box_mutation_event, append_run_event,
 };
 use patina_store::run_steps::StepKind;
-use patina_tools::box_tools::{BASH, EDIT, GLOB, GREP, READ, WRITE};
+use patina_tools::box_tools::{
+    BASH, EDIT, GLOB, GREP, JOB_STATUS, JOB_STOP, JOB_WAIT, READ, WRITE,
+};
 use patina_tools::mcp::discovery::{SEARCH, Source};
 use patina_tools::{
     Catalog, Definition, DispatchContext, DispatchOutcome, Dispatcher, MASKED, ParkedCall,
@@ -113,6 +115,7 @@ impl AgentRun<'_> {
         let mut cancelled =
             matches!(state, LeaseState::CancelRequested) || self.cancellation.is_cancelled();
         let mut native_sample = None;
+        let mut job = None;
         if !cancelled && invocation.is_ok() {
             progress.started(index);
         }
@@ -121,6 +124,25 @@ impl AgentRun<'_> {
             LeaseState::CancelRequested => ResultView::rejected(CANCELLED),
             LeaseState::Active if cancelled => ResultView::rejected(CANCELLED),
             LeaseState::Active => match invocation {
+                Ok(invocation)
+                    if dispatcher.permits(name, &invocation.input)
+                        && (matches!(name, JOB_STATUS | JOB_WAIT | JOB_STOP)
+                            || (name == BASH && invocation.input["run_in_background"] == true)) =>
+                {
+                    let (outcome, number) = Box::pin(self.job_call(
+                        event_id,
+                        name,
+                        &invocation.input,
+                        invocation.output_limit,
+                    ))
+                    .await?;
+                    job = mutation.then_some(patina_store::execution::jobs::JobCall {
+                        id: event_id,
+                        started: number,
+                    });
+                    native_sample = Some(false);
+                    view(outcome)
+                }
                 Ok(invocation) if name == "resources" => {
                     let text = Box::pin(self.resource_result()).await?;
                     if text.len() > invocation.output_limit {
@@ -271,6 +293,7 @@ impl AgentRun<'_> {
         // A result stays available even if shutdown interrupts the usage write.
         self.record_native_sample(native_sample).await;
         if mutation
+            && job.is_none()
             && matches!(name, BASH | WRITE | EDIT)
             && !matches!(
                 result.outcome,
@@ -279,12 +302,14 @@ impl AgentRun<'_> {
         {
             self.checkpoint_workspace().await?;
         }
-        if existing.is_some() && !matches!(result.outcome, ToolOutcome::Uncertain) {
+        if (existing.is_some() || job.is_some())
+            && !matches!(result.outcome, ToolOutcome::Uncertain)
+        {
             self.tool_finished(event_id, &result.outcome, &result.model, &result.images)
                 .await?;
             return Ok(Called::WithCompletion(
                 progress.received.remove(&index).ok_or(RunError::Store)?,
-                Completion::Resumed(Some(event_id), payload),
+                Completion::Resumed(existing, payload, job),
             ));
         }
         self.record_completion(event_id, definition, mutation, result, &payload)
