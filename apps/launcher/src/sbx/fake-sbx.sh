@@ -42,7 +42,11 @@ policy_check() {
 }
 
 case "$verb" in
-    create) ;;
+    create) cp "$1/spec.yaml" "$FIXTURE/kit.yaml" ;;
+    template) cat "$FIXTURE/templates" ;;
+    settings)
+        [ "$*" = 'get ssh.agentForwardingEnabled --json' ] || exit 9
+        printf '{"default":true,"key":"%s","value":%s}\n' "$2" "$(cat "$FIXTURE/ssh_forwarding")" ;;
     daemon) printf '{"status":"running","socket":"%s/daemon.sock"}\n' "$FIXTURE" ;;
     exec)
         if [ "$#" -eq 8 ] && [ "$8" = --wait-for-lease ]; then

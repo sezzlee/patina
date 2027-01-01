@@ -56,12 +56,7 @@ async fn run() -> Result<(), MainError> {
     let mut terminate = signal(SignalKind::terminate()).map_err(MainError::Signal)?;
     let mut interrupt = signal(SignalKind::interrupt()).map_err(MainError::Signal)?;
     let socket = LockedSocket::bind(&config.socket).await?;
-    let backend = SbxBackend::new(
-        config.sbx_binary,
-        config.sbx_socket,
-        &config.deployment,
-        config.sbx_kit,
-    );
+    let backend = SbxBackend::new(config.sbx_binary, config.sbx_socket, &config.deployment);
     backend.preflight().await?;
     let leases = Leases::start(Arc::new(backend), config.deployment, config.limits).await?;
     let serving = control::serve(&socket.listener, Arc::clone(&leases), token, async {

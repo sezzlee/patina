@@ -11,6 +11,7 @@ use std::{
 use async_trait::async_trait;
 use patina_execution::workspace::MAX_WORKSPACE_BYTES;
 use serde::Deserialize;
+use tempfile::TempDir;
 use thiserror::Error;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -23,7 +24,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     backend::{Backend, BackendError, BoxSpec, InventoryBox, RunnerIo, RunningBox},
-    config::{Deployment, KitReference},
+    config::{Deployment, TemplateDigest},
     lease::owned_id,
     network::resolve_public,
 };
@@ -32,6 +33,10 @@ const CLI_TIMEOUT: Duration = Duration::from_secs(10);
 const CREATE_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_OUTPUT: u64 = 1024 * 1024;
 const MIN_MEMORY_MIB: u32 = 512;
+// The image follows. Retained session boxes are replaced when this text changes.
+const KIT: &str = "schemaVersion: \"2\"\nkind: sandbox\nname: patina-shell\nsandbox:\n  entrypoint: [bash]\n  image: ";
+// sbx lists images it assembled from registry kits under this name and may remove them.
+const ASSEMBLED_KITS: &str = "docker.io/library/sandbox-kit-assembled";
 const CANARY: &str = "patina-canary.invalid:443";
 const ENVIRONMENT: &[&str] = &[
     "HOME",
@@ -53,8 +58,12 @@ pub(crate) enum SbxError {
     Timeout,
     #[error("sandbox CLI returned an unexpected response")]
     Response,
+    #[error("the approved sandbox template is not loaded")]
+    Template,
     #[error("sandbox network policy could not be verified")]
     Policy,
+    #[error("sbx setting ssh.agentForwardingEnabled must be false")]
+    SshForwarding,
 }
 
 struct Runner {
@@ -69,24 +78,17 @@ pub(crate) struct SbxBackend {
     binary: PathBuf,
     socket: PathBuf,
     prefix: String,
-    kit: KitReference,
     environment: Vec<(&'static str, OsString)>,
     runners: Mutex<HashMap<String, Runner>>,
     cli_timeout: Duration,
 }
 
 impl SbxBackend {
-    pub fn new(
-        binary: PathBuf,
-        socket: PathBuf,
-        deployment: &Deployment,
-        kit: KitReference,
-    ) -> Self {
+    pub fn new(binary: PathBuf, socket: PathBuf, deployment: &Deployment) -> Self {
         Self {
             binary,
             socket,
             prefix: deployment.box_prefix(),
-            kit,
             environment: ENVIRONMENT
                 .iter()
                 .filter_map(|&key| env::var_os(key).map(|value| (key, value)))
@@ -112,6 +114,17 @@ impl SbxBackend {
             .all(|endpoint| matches!(endpoint.version.as_str(), "0.54.1" | "v0.54.1"))
         {
             return Err(SbxError::Response);
+        }
+        // Turning this on needs a daemon restart, which also restarts the launcher.
+        let forwarding = self
+            .run(
+                &["settings", "get", "ssh.agentForwardingEnabled", "--json"],
+                self.cli_timeout,
+            )
+            .await?;
+        let forwarding: BooleanSetting = json(forwarding.success()?)?;
+        if forwarding.value {
+            return Err(SbxError::SshForwarding);
         }
         self.verify_global().await
     }
@@ -264,6 +277,21 @@ impl SbxBackend {
         Ok(())
     }
 
+    // sbx pins a kit image only by tag, so the tag is looked up from the approved digest each time.
+    async fn template_image(&self, digest: &TemplateDigest) -> Result<String, SbxError> {
+        let output = self
+            .run(&["template", "ls", "--json"], self.cli_timeout)
+            .await?;
+        let templates: Vec<LoadedTemplate> = json(output.success()?)?;
+        templates
+            .into_iter()
+            .find(|template| {
+                template.digest == digest.as_str() && template.repository != ASSEMBLED_KITS
+            })
+            .map(|template| format!("{}:{}", template.repository, template.tag))
+            .ok_or(SbxError::Template)
+    }
+
     async fn create_box(&self, spec: &BoxSpec, waiting: bool) -> Result<RunningBox, SbxError> {
         let shape = &spec.shape;
         if owned_id(&self.prefix, &spec.name).is_none()
@@ -277,13 +305,13 @@ impl SbxBackend {
         if !spec.network_hosts.is_empty() && !resolve_public(&spec.network_hosts).await {
             return Err(SbxError::Policy);
         }
+        let kit = local_kit(&self.template_image(&shape.template).await?)?;
+        let kit_path = kit.path().to_str().ok_or(SbxError::Response)?;
         let cpus = (shape.cpu_millis / 1000).to_string();
         let memory = format!("{}m", shape.memory_mib);
         let mut args = vec![
             "create",
-            self.kit.as_str(),
-            "--template",
-            shape.template.as_str(),
+            kit_path,
             "--pull",
             "never",
             "--name",
@@ -489,7 +517,7 @@ impl Backend for SbxBackend {
     }
 
     fn policy_domain(&self) -> &str {
-        self.kit.as_str()
+        KIT
     }
 
     async fn restart(&self, spec: &BoxSpec) -> Result<RunningBox, BackendError> {
@@ -666,8 +694,30 @@ impl CliOutput {
     }
 }
 
+fn local_kit(image: &str) -> Result<TempDir, SbxError> {
+    let directory = tempfile::Builder::new().prefix("patina-shell-").tempdir()?;
+    let image = serde_json::to_string(image).map_err(|_| SbxError::Response)?;
+    std::fs::write(
+        directory.path().join("spec.yaml"),
+        format!("{KIT}{image}\n"),
+    )?;
+    Ok(directory)
+}
+
 fn json<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, SbxError> {
     serde_json::from_slice(bytes).map_err(|_| SbxError::Response)
+}
+
+#[derive(Deserialize)]
+struct LoadedTemplate {
+    repository: String,
+    tag: String,
+    digest: String,
+}
+
+#[derive(Deserialize)]
+struct BooleanSetting {
+    value: bool,
 }
 
 #[derive(Deserialize)]
