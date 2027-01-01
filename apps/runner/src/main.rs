@@ -8,6 +8,10 @@ use tokio::{
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mode = std::env::args_os().nth(1);
+    #[cfg(target_os = "linux")]
+    if mode.as_deref() == Some(OsStr::new("--supervise")) {
+        return Ok(patina_runner::supervisor::run()?);
+    }
     let waiting = mode.as_deref() == Some(OsStr::new("--wait-for-lease"));
     if let Some(mode) = mode.filter(|_| !waiting) {
         workspace::run(&mode)?;

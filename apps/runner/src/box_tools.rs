@@ -1,5 +1,6 @@
 mod bash;
 mod files;
+pub(crate) mod jobs;
 mod mutation;
 mod read;
 mod search;
@@ -119,7 +120,7 @@ fn applied(result: &ToolResult) -> bool {
     matches!(result, ToolResult::Write { .. } | ToolResult::Edit { .. })
 }
 
-async fn send_result(
+pub(crate) async fn send_result(
     outcome: OperationOutcome,
     outgoing: &mpsc::Sender<ServerMessage>,
     call: Call,

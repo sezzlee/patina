@@ -16,6 +16,7 @@ use tokio_util::{
 };
 
 use crate::box_tools::{BASH_PREVIEW_BYTES, PAGE_BYTES, ToolResult};
+use crate::jobs::JobRequest;
 use crate::{
     CancelReason, ClientMessage, FrameCodec, LeaseIdentity, LeaseToken, Limits, MAX_CAPTURE_BYTES,
     MAX_CHUNK_BYTES, MAX_RESULT_BYTES, MAX_RUN_RESULT_BYTES, Operation, OperationId,
@@ -720,6 +721,7 @@ fn structured_bytes(operation: &Operation, outcome: &OperationOutcome) -> Result
                 result: result @ (ToolResult::Bash { .. } | ToolResult::Error { .. }),
             },
         ) => result,
+        (Operation::Job(request), outcome) => return job_bytes(request, outcome),
         (_, OperationOutcome::ReadOnly { .. } | OperationOutcome::Mutation { .. })
         | (Operation::Diagnostic, OperationOutcome::OutputLimit)
         | (
@@ -750,4 +752,84 @@ fn append(target: &mut Vec<u8>, chunk: OutputChunk, remaining: usize) -> Result<
     }
     target.extend(bytes);
     Ok(())
+}
+
+fn job_bytes(request: &JobRequest, outcome: &OperationOutcome) -> Result<usize, WireError> {
+    use OperationOutcome::{Mutation, ReadOnly};
+    use ToolResult::{Error, Job, JobError, JobOutput, Jobs};
+    let result = match (request, outcome) {
+        (
+            JobRequest::List,
+            ReadOnly {
+                result: result @ Jobs { jobs },
+            },
+        ) if jobs.len() <= crate::jobs::MAX_LEASE_JOBS => result,
+        (
+            JobRequest::Start { id, .. } | JobRequest::Stop { id },
+            Mutation {
+                result: result @ Job { status },
+            },
+        ) if *id == status.id => result,
+        (
+            JobRequest::Poll {
+                id, cursor: before, ..
+            },
+            ReadOnly {
+                result:
+                    result @ JobOutput {
+                        status,
+                        cursor,
+                        stdout,
+                        stderr,
+                    },
+            },
+        ) if *id == status.id => {
+            for (from, to, stream) in [
+                (before.stdout, cursor.stdout, stdout),
+                (before.stderr, cursor.stderr, stderr),
+            ] {
+                let bytes = stream
+                    .data
+                    .as_ref()
+                    .map_or(0, |chunk| chunk.as_bytes().len() as u64);
+                if from
+                    .checked_add(bytes)
+                    .and_then(|n| n.checked_add(stream.skipped_bytes))
+                    != Some(to)
+                    || to > stream.observed_bytes
+                {
+                    return Err(WireError::Sequence);
+                }
+            }
+            result
+        }
+        (
+            JobRequest::Start { .. },
+            Mutation {
+                result: result @ Error { .. },
+            },
+        )
+        | (
+            JobRequest::Start { .. } | JobRequest::Stop { .. },
+            Mutation {
+                result: result @ JobError { .. },
+            },
+        )
+        | (
+            JobRequest::Poll { .. },
+            ReadOnly {
+                result: result @ JobError { .. },
+            },
+        ) => result,
+        (
+            _,
+            OperationOutcome::Cancelled
+            | OperationOutcome::TimedOut
+            | OperationOutcome::OutputLimit,
+        ) => return Ok(0),
+        _ => return Err(WireError::State),
+    };
+    serde_json::to_vec(result)
+        .map(|bytes| bytes.len())
+        .map_err(|_| WireError::Json)
 }

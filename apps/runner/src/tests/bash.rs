@@ -259,20 +259,6 @@ async fn bash_isolates_the_environment_and_cleans_up_children() {
             Some(BASH_MAX_TIMEOUT_MS),
             BashStatus::TimedOut,
         ),
-        #[cfg(target_os = "linux")]
-        (
-            r#"set -m; sleep 100 & printf '%s' "$!""#,
-            Duration::from_secs(4),
-            None,
-            BashStatus::Exited,
-        ),
-        #[cfg(target_os = "linux")]
-        (
-            r#"setsid bash -c 'trap "" TERM; sleep 100 & printf "%s" "$!"; wait' & wait"#,
-            Duration::from_secs(4),
-            Some(200),
-            BashStatus::TimedOut,
-        ),
     ] {
         let output = worker
             .execute(

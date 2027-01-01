@@ -185,3 +185,7 @@ async fn stdio_diagnostic(waiting: bool) {
     assert!(output.status.success());
     assert!(output.stderr.is_empty());
 }
+
+#[cfg(target_os = "linux")]
+#[path = "socket/jobs.rs"]
+mod jobs;

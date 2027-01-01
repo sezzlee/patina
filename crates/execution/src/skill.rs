@@ -93,7 +93,7 @@ mod tests {
         };
         let frame = Frame::new(lease, message);
         let mut previous = serde_json::to_value(&frame).unwrap();
-        previous["version"] = serde_json::json!(3);
+        previous["version"] = serde_json::json!(4);
         let previous = serde_json::from_value(previous).unwrap();
         let mut codec = FrameCodec::<ClientMessage>::default();
         let mut wire = BytesMut::new();

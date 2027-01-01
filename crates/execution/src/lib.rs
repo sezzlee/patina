@@ -2,6 +2,7 @@ mod bootstrap;
 pub mod box_tools;
 mod client;
 mod codec;
+pub mod jobs;
 pub mod launcher;
 pub mod network;
 mod protocol;

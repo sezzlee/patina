@@ -27,6 +27,7 @@ use crate::{
 
 mod bash;
 mod delivery;
+mod jobs;
 
 const LEASE: LeaseIdentity = LeaseIdentity {
     launcher_incarnation: Uuid::from_u128(1),
