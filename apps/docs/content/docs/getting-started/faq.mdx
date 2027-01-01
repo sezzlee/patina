@@ -11,7 +11,7 @@ faq:
   - question: Which AI model providers does Patina support?
     answer: Patina uses your own OpenAI, Anthropic and Gemini API keys, or your own OpenAI-compatible server (https://patina.sezzlee.app/docs/self-hosting/openai-compatible), and keys stay on your servers and never enter a sandbox. Operators can also sign in with a ChatGPT, Claude or Antigravity subscription through unofficial adapters that are not affiliated with or endorsed by OpenAI, Anthropic or Google and may stop working at any time.
   - question: How does Patina protect provider keys when an agent runs shell commands?
-    answer: The agent loop runs in the worker, never inside the sandbox. Built-in shell and file tools (Bash, Read, Write, Edit, Grep and Glob) execute inside a Docker sandbox that has no network route to any model provider, so nothing in the sandbox can access or spend your keys.
+    answer: The agent loop runs in the worker, never inside the sandbox. Foreground and background Bash commands and file operations execute inside a Docker sandbox that has no network route to any model provider, so nothing in the sandbox can access or spend your keys.
   - question: Does Patina require Redis or a separate queue service?
     answer: No. PostgreSQL holds the fair queue (using FOR UPDATE SKIP LOCKED), runs, sessions, conversation history and events. The single-machine Docker Compose quickstart runs PostgreSQL, RustFS for session files, the API, a worker and the admin panel.
   - question: Which operating systems does Patina support?

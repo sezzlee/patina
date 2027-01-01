@@ -46,6 +46,7 @@ mod evidence;
 mod history;
 mod inference;
 mod interruption;
+mod jobs;
 pub(crate) use interruption::Interrupted;
 mod ledger;
 mod manifest;
@@ -79,6 +80,7 @@ fn profile_revoked() -> RunError {
     ))
 }
 
+#[derive(Clone)]
 pub(crate) struct AgentRun<'a> {
     pub(crate) gateways: &'a crate::gateway::Gateways,
     pub(crate) handover: &'a CancellationToken,
@@ -87,7 +89,7 @@ pub(crate) struct AgentRun<'a> {
     pub run: &'a ClaimedRun,
     pub tool_cancel_grace: Duration,
     pub cancellation: CancellationToken,
-    pub box_mutation: BoxMutation,
+    pub box_mutation: BoxMutation<'a>,
     pub deadline: Option<Instant>,
     pub context_trimming: ContextTrimming,
     pub interrupted: Interrupted,
@@ -97,16 +99,21 @@ pub(crate) struct AgentRun<'a> {
 }
 
 #[derive(Clone, Default)]
-pub(crate) struct BoxMutation(Arc<AtomicBool>);
+pub(crate) struct BoxMutation<'a> {
+    sent: Arc<AtomicBool>,
+    open_jobs: Arc<AtomicBool>,
+    tools: Option<&'a patina_worker::box_tools::BoxTools<'a>>,
+    cursors: Arc<Mutex<HashMap<uuid::Uuid, patina_execution::jobs::JobCursor>>>,
+}
 
-impl BoxMutation {
+impl BoxMutation<'_> {
     pub(crate) fn track<'a>(
         &'a self,
         definition: &Definition,
         context: DispatchContext<'a>,
     ) -> DispatchContext<'a> {
         if definition.mutates() {
-            context.with_send_marker(&self.0)
+            context.with_send_marker(&self.sent)
         } else {
             context
         }
@@ -114,12 +121,12 @@ impl BoxMutation {
 
     fn settle(&self, outcome: &DispatchOutcome) {
         if !matches!(outcome, DispatchOutcome::Uncertain) {
-            self.0.store(false, Ordering::Release);
+            self.sent.store(false, Ordering::Release);
         }
     }
 
     pub(crate) fn pending(&self) -> bool {
-        self.0.load(Ordering::Acquire)
+        self.sent.load(Ordering::Acquire) || self.open_jobs.load(Ordering::Acquire)
     }
 }
 

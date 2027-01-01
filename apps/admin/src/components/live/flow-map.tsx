@@ -49,6 +49,9 @@ const SANDBOX_TOOLS = new Set([
   'write',
   'edit',
   'bash',
+  'job_status',
+  'job_wait',
+  'job_stop',
 ]);
 
 // Application gateway tools and external MCP tools share the `mcp_` prefix in

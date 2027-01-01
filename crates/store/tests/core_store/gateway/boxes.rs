@@ -83,3 +83,99 @@ async fn offline_box_with_native_tools_requests_gateway_write_approval() -> Test
     }));
     Ok(())
 }
+
+#[tokio::test]
+async fn open_box_job_fences_recovery_and_marks_only_concurrent_workspace_copies() -> TestResult {
+    use patina_execution::jobs::{JobId, JobState, JobStatus};
+    use patina_store::{
+        execution::{
+            BoxMutationEvent, append_box_mutation_event, complete_resumed_call, jobs,
+            recover_expired_runs, release_for_recovery,
+        },
+        run_steps::AppendStep,
+        session_files::{load_run_workspace, record_session_workspace},
+    };
+    for lost in [false, true] {
+        let (fixture, run, _) = write_gateway_fixture("tenant", true).await?;
+        let pool = &fixture.pool;
+        let id = Uuid::now_v7();
+        append_box_mutation_event(
+            pool,
+            run,
+            id,
+            BoxMutationEvent::Requested,
+            &json!({"name":"bash","toolCallId":id}),
+        )
+        .await?;
+        assert_eq!(
+            complete_resumed_call(
+                pool,
+                run,
+                None,
+                Some(jobs::JobCall {
+                    id,
+                    started: Some(1)
+                }),
+                &json!({"toolCallId":id,"outcome":"succeeded"}),
+                &json!({})
+            )
+            .await?,
+            AppendStep::Committed
+        );
+        let mut other = run;
+        other.application_id = patina_contracts::ApplicationId(Uuid::now_v7());
+        assert!(jobs::list(pool, other).await?.is_empty());
+        let session = load_run_workspace(pool, run)
+            .await?
+            .ok_or("no workspace")?
+            .session;
+        let save = || record_session_workspace(pool, run, session, vec![], &[], vec![], || false);
+        assert!(save().await?.ok_or("copy refused")?.during_job);
+        let flags = || {
+            sqlx::query_as::<_, (bool, bool)>(
+                "SELECT workspace_during_job, box_mutation_in_flight IS NOT NULL
+                 FROM run WHERE (application_id,id)=($1,$2)",
+            )
+            .bind(run.application_id.0)
+            .bind(run.run_id.0)
+            .fetch_one(pool)
+        };
+        assert_eq!(flags().await?, (true, true));
+        assert_eq!(
+            patina_store::limit_waits::park(
+                pool,
+                run,
+                patina_contracts::v1::LimitReason::ModelCalls,
+                None
+            )
+            .await?,
+            patina_store::mcp_tasks::Parked::Refused
+        );
+        if lost {
+            release_for_recovery(pool, run).await?;
+            recover_expired_runs(pool, Some(fixture.id)).await?;
+            let status: String =
+                query_scalar("SELECT status::text FROM run WHERE (application_id,id)=($1,$2)")
+                    .bind(run.application_id.0)
+                    .bind(run.run_id.0)
+                    .fetch_one(pool)
+                    .await?;
+            assert_eq!(status, "needs_attention");
+        } else {
+            let end = jobs::End {
+                status: JobStatus {
+                    id: JobId(id),
+                    state: JobState::Stopped,
+                    elapsed_ms: 42,
+                    remaining_ms: 0,
+                },
+                streams: json!({}),
+                reason: Some("worker moved"),
+            };
+            assert!(jobs::finish(pool, run, &[end]).await?);
+            assert_eq!(flags().await?, (false, false));
+            assert!(!save().await?.ok_or("copy refused")?.during_job);
+        }
+    }
+    Ok(())
+}

@@ -267,7 +267,10 @@ async fn save_archive(
     let (saved, discard) = match result {
         Ok((saved, exact)) => {
             log_saved(&saved);
-            (Some(exact && saved.dropped.is_empty()), saved.discard)
+            (
+                Some(exact && !saved.during_job && saved.dropped.is_empty()),
+                saved.discard,
+            )
         }
         Err(error) => {
             tracing::warn!("workspace_not_saved");
@@ -303,6 +306,7 @@ async fn save_archive(
 
 fn log_saved(saved: &WorkspaceStored) {
     tracing::info!(
+        during_job = saved.during_job,
         stored = saved.stored,
         removed = saved.removed,
         dropped = saved.dropped.len(),

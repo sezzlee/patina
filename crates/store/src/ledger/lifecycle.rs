@@ -279,10 +279,10 @@ impl Guard {
                 p.search == Search::Live
                     && p.domains.as_ref().is_none_or(|domains| !domains.is_empty())
             }
-            box_tools::BASH | box_tools::EDIT | box_tools::WRITE => {
+            box_tools::BASH | box_tools::JOB_STOP | box_tools::EDIT | box_tools::WRITE => {
                 mutation && p.native == Native::Full && p.rights.contains(&Right::Workspace)
             }
-            box_tools::READ | box_tools::GREP | box_tools::GLOB => {
+            box_tools::JOB_STATUS | box_tools::JOB_WAIT | box_tools::READ | box_tools::GREP | box_tools::GLOB => {
                 !mutation && p.native == Native::Full && p.rights.contains(&Right::Workspace)
             }
             _ if name.starts_with("mcp_") => p.rights.iter().any(|right| {

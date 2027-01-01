@@ -76,6 +76,27 @@ export const builtinTools = [
     eventName: 'own',
   },
   {
+    name: 'job_status',
+    declared: 'gated',
+    gate: 'sandbox',
+    effect: 'none',
+    eventName: 'own',
+  },
+  {
+    name: 'job_wait',
+    declared: 'gated',
+    gate: 'sandbox',
+    effect: 'none',
+    eventName: 'own',
+  },
+  {
+    name: 'job_stop',
+    declared: 'gated',
+    gate: 'sandbox',
+    effect: 'box',
+    eventName: 'own',
+  },
+  {
     name: 'write',
     declared: 'gated',
     gate: 'sandbox',

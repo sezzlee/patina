@@ -173,7 +173,9 @@ impl AgentRun<'_> {
                 objects,
                 cancellation: &self.cancellation,
             });
-        Box::pin(self.execute_turns(
+        let mut agent = self.clone();
+        agent.box_mutation.tools = tools;
+        Box::pin(agent.supervise_jobs(agent.execute_turns(
             source,
             &catalog,
             &crate::gateway::RunTools {
@@ -187,7 +189,7 @@ impl AgentRun<'_> {
             },
             results.as_ref(),
             gateway,
-        ))
+        )))
         .await
     }
 

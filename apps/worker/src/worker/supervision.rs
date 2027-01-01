@@ -580,7 +580,7 @@ impl PendingPark {
 pub(crate) async fn watch_box(
     loss: impl Future,
     deadline: Instant,
-    mutation: &BoxMutation,
+    mutation: &BoxMutation<'_>,
     execute: impl Future<Output = Result<Finished, RunError>>,
 ) -> Result<Finished, RunError> {
     let message = tokio::select! {

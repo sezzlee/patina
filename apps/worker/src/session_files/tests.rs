@@ -153,6 +153,7 @@ fn workspace_saved_log_contains_counts_only() {
         .finish();
     tracing::subscriber::with_default(subscriber, || {
         log_saved(&WorkspaceStored {
+            during_job: true,
             stored: 2,
             removed: 1,
             dropped: vec![DroppedSessionFile {
@@ -165,7 +166,7 @@ fn workspace_saved_log_contains_counts_only() {
     let event: serde_json::Value = serde_json::from_slice(&bytes.lock().unwrap()).unwrap();
     assert_eq!(
         event["fields"],
-        serde_json::json!({"message":"workspace_saved", "stored":2, "removed":1, "dropped":1})
+        serde_json::json!({"message":"workspace_saved", "during_job":true, "stored":2, "removed":1, "dropped":1})
     );
 }
 
@@ -254,5 +255,56 @@ async fn discarded_workspace_upload_leaves_no_cleanup_intent() -> crate::tests::
         .await?,
         0
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn regular_workspace_archive_is_not_exact_during_a_job() -> crate::tests::TestResult {
+    use crate::tests::{MemoryObjects, tool_calls::claim_box_tool_run};
+    use patina_store::execution::{
+        BoxMutationEvent, append_box_mutation_event, complete_resumed_call,
+    };
+    let (f, claim) = claim_box_tool_run("full").await?;
+    let id = Uuid::now_v7();
+    let snapshot = load_run_workspace(&f.pool, claim.fence)
+        .await?
+        .ok_or("no workspace")?;
+    let bytes = archive(&[("workspace/a", b'0', b"x")], Some(b"workspace/a\0"));
+    let objects = MemoryObjects::default();
+    let cancel = CancellationToken::new();
+    let copy = || {
+        save_archive(
+            &f.pool,
+            claim.fence,
+            &objects,
+            &bytes,
+            &snapshot,
+            &cancel,
+            Instant::now() + std::time::Duration::from_secs(10),
+        )
+    };
+    assert_eq!(copy().await, Some(true));
+    let event = serde_json::json!({"name":"bash","toolCallId":id});
+    append_box_mutation_event(
+        &f.pool,
+        claim.fence,
+        id,
+        BoxMutationEvent::Requested,
+        &event,
+    )
+    .await?;
+    complete_resumed_call(
+        &f.pool,
+        claim.fence,
+        None,
+        Some(patina_store::execution::jobs::JobCall {
+            id,
+            started: Some(1),
+        }),
+        &serde_json::json!({"toolCallId":id,"outcome":"succeeded"}),
+        &serde_json::json!({}),
+    )
+    .await?;
+    assert_eq!(copy().await, Some(false));
     Ok(())
 }

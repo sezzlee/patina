@@ -18,7 +18,7 @@ Sunucular ortak kullanılırken her uygulamanın anahtarları, araçları, büt�
 
 ## Bir run neler yapabilir?
 
-- **Kutu (sandbox) kullanır.** Yerleşik `Bash`, `Read`, `Write`, `Edit`, `Grep` ve `Glob` araçları Linux üzerinde bir Docker kutusunda çalışır. Agent döngüsü worker'da kalır; kutunun hiçbir model sağlayıcısına yolu yoktur ve içindeki hiçbir şey anahtarlarınızı harcayamaz.
+- **Kutu (sandbox) kullanır.** Ön ve arka plandaki `bash` komutları ile `read`, `write`, `edit`, `grep` ve `glob` araçları Linux üzerinde bir Docker kutusunda çalışır. Agent döngüsü worker'da kalır; kutunun hiçbir model sağlayıcısına yolu yoktur ve içindeki hiçbir şey anahtarlarınızı harcayamaz.
 - **Yazma yetkisini denetler.** Kayıtlı gateway varsayılan olarak kendi yazma işlemlerini yetkilendirir. `forward` modunda Patina uygulamanız üzerinden onay bekler. Profil izin verirse ajan `ask_user` ile soru sorabilir.
 - **Kendi araçlarınızı kullanır.** Uygulama başına MCP sunucuları bağlayabilir, kendi API'nizi uygulamanın araç gateway'i üzerinden açabilir, run'lara sağlayıcının kendi web aramasını ve Firecrawl üzerinden sayfa okumayı (`web_fetch`) verebilirsiniz.
 - **Turlar arasında hatırlar.** Her [session](/tr/docs/concepts/sessions-and-runs) konuşma geçmişini, dosyalarını ve skill'lerini run'lar arasında saklar.

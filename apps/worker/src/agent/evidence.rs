@@ -2,7 +2,7 @@ use super::{AgentRun, RunError};
 use patina_store::evidence::{self, Fingerprint};
 use patina_tools::{
     Definition,
-    box_tools::{BASH, EDIT, GLOB, GREP, READ, WRITE},
+    box_tools::{BASH, EDIT, GLOB, GREP, JOB_STATUS, JOB_STOP, JOB_WAIT, READ, WRITE},
     mcp::discovery::Source,
 };
 use serde_json::Value;
@@ -57,7 +57,7 @@ impl AgentRun<'_> {
                 READ => Some("file_read"),
                 WRITE | EDIT => Some("file_write"),
                 GREP | GLOB => Some("file_search"),
-                BASH => Some("shell"),
+                BASH | JOB_STATUS | JOB_WAIT | JOB_STOP => Some("shell"),
                 "web_fetch" => Some("web_fetch"),
                 "team" if args["action"] == "share" && args["path"].is_string() => {
                     Some("file_share")
