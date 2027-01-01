@@ -2,6 +2,7 @@ use super::{
     AgentRun, Completion, FailureCode, HashMap, MessageStream, ModelCallUsage, ModelRequest,
     ModelSource, PgPool, ProviderError, RunError, Turn, failure, json, operator_cost, save_prefix,
 };
+use patina_providers::OPENAI_COMPATIBLE_PROVIDER_NAME;
 use patina_store::ledger::{
     Dimension, Outcome,
     provider::{self, Checkpoint, Decision, Observation, Receipt, Request},
@@ -205,7 +206,7 @@ impl AgentRun<'_> {
                 Ok(response) => response,
                 Err(None) => {
                     // The Responses adapters retry only after rejecting encrypted reasoning.
-                    if matches!(name, "openai" | "chatgpt_codex") {
+                    if is_responses_provider(name) {
                         for message in replay.to_mut() {
                             if let Some(output) = &mut message.metadata.responses_output {
                                 output.retain(|item| item["type"] != "reasoning");
@@ -243,6 +244,13 @@ impl AgentRun<'_> {
     }
 }
 
+fn is_responses_provider(name: &str) -> bool {
+    matches!(
+        name,
+        "openai" | "chatgpt_codex" | OPENAI_COMPATIBLE_PROVIDER_NAME
+    )
+}
+
 fn prepare<'a>(
     source: &'a ModelSource<'_>,
     request: &ModelRequest<'_>,
@@ -250,7 +258,7 @@ fn prepare<'a>(
     match source {
         ModelSource::ApiKey(p) => {
             let mut config = operator_cost::metered_search(request.config.clone(), p.get_name());
-            if p.get_name() == "openai" {
+            if matches!(p.get_name(), "openai" | OPENAI_COMPATIBLE_PROVIDER_NAME) {
                 config = config.with_merged_request_params(HashMap::from([(
                     "patina_single_attempt".into(),
                     json!(true),

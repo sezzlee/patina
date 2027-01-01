@@ -1,12 +1,13 @@
 use serde_json::Value;
-use sqlx::{FromRow, PgPool, query_as, query_scalar};
+use sqlx::{FromRow, PgPool, query, query_as, query_scalar};
 use uuid::Uuid;
 
-use crate::{StoreError, run::fence::RunFence};
+use crate::{StoreError, access::models::merge_reported_windows, run::fence::RunFence};
 
 #[derive(FromRow)]
 pub struct SealedProviderKey {
     pub provider: String,
+    pub base_url: Option<String>,
     pub sealed_secret: Vec<u8>,
     pub key_id: String,
 }
@@ -17,7 +18,7 @@ pub async fn find_provider_key(
     name: &str,
 ) -> Result<Option<SealedProviderKey>, StoreError> {
     Ok(query_as(
-        "SELECT key.provider, key.sealed_secret, key.key_id FROM run r
+        "SELECT key.provider, key.base_url, key.sealed_secret, key.key_id FROM run r
          JOIN session s ON (s.application_id, s.id) = (r.application_id, r.session_id)
          LEFT JOIN profile_revision p ON (p.profile_id, p.revision) = (s.profile_id, s.profile_revision)
          JOIN provider_key key ON p.credential_ref = 'apikey:' || key.name
@@ -39,6 +40,7 @@ pub struct ClaimedKeyCheck {
     pub id: Uuid,
     pub name: String,
     pub provider: String,
+    pub base_url: Option<String>,
     pub sealed_secret: Vec<u8>,
     pub key_id: String,
     pub token: Uuid,
@@ -76,7 +78,7 @@ pub async fn claim_key_check(
              ORDER BY check_requested_at NULLS LAST, checked_at NULLS FIRST, id
              LIMIT 1 FOR UPDATE SKIP LOCKED
          )
-         RETURNING id, name, provider, sealed_secret, key_id, keeper_lease AS token",
+         RETURNING id, name, provider, base_url, sealed_secret, key_id, keeper_lease AS token",
     )
     .bind(Uuid::new_v4())
     .bind(key_id)
@@ -94,7 +96,24 @@ pub async fn record_key_check(
         KeyCheckOutcome::Rejected => (false, true, None),
         KeyCheckOutcome::Unavailable => (false, false, None),
     };
-    let recorded: Option<bool> = query_scalar(
+    let incoming = models.filter(|list| crate::access::models::complete(list));
+    let mut tx = pool.begin().await?;
+    let existing: Option<Value> = query_scalar(
+        "SELECT models FROM provider_key
+         WHERE id = $1 AND keeper_lease = $2 AND keeper_until > clock_timestamp()
+           AND revoked_at IS NULL
+         FOR UPDATE",
+    )
+    .bind(claimed.id)
+    .bind(claimed.token)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(existing) = existing else {
+        return Ok(RecordedKeyCheck::LeaseLost);
+    };
+    let merged =
+        incoming.map(|list| merge_reported_windows(&claimed.provider, &existing, list.clone()));
+    query(
         "UPDATE provider_key
          SET models = coalesce($4, models),
              models_refreshed_at = CASE WHEN $4 IS NOT NULL THEN statement_timestamp() ELSE models_refreshed_at END,
@@ -102,22 +121,17 @@ pub async fn record_key_check(
              rejected_at = CASE WHEN $2 THEN NULL WHEN $3 THEN clock_timestamp() ELSE rejected_at END,
              checked_at = clock_timestamp(),
              check_requested_at = NULL, keeper_lease = NULL, keeper_until = NULL
-         WHERE id = $1 AND keeper_lease = $5 AND keeper_until > clock_timestamp()
-           AND revoked_at IS NULL
-         RETURNING true",
+         WHERE id = $1 AND keeper_lease = $5",
     )
     .bind(claimed.id)
     .bind(accepted)
     .bind(rejected)
-    .bind(models.filter(|list| crate::access::models::complete(list)))
+    .bind(merged)
     .bind(claimed.token)
-    .fetch_optional(pool)
+    .execute(&mut *tx)
     .await?;
-    Ok(if recorded.is_some() {
-        RecordedKeyCheck::Recorded
-    } else {
-        RecordedKeyCheck::LeaseLost
-    })
+    tx.commit().await?;
+    Ok(RecordedKeyCheck::Recorded)
 }
 
 /// Queues a check of the API key the run's attempt used; a run on a subscription changes nothing.

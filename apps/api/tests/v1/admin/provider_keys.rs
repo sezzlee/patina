@@ -140,7 +140,8 @@ fn assert_active(reply: &Value, name: &str, hint: &str, ids: &[&str]) -> TestRes
     assert_eq!(
         *reply,
         json!({
-            "name": name, "provider": "openai", "credentialRef": format!("apikey:{name}"),
+            "name": name, "provider": "openai", "baseUrl": null, "contextWindows": {},
+            "credentialRef": format!("apikey:{name}"),
             "hint": hint, "status": "active", "verifiedAt": reply["verifiedAt"],
             "checkedAt": reply["checkedAt"], "checkRequested": false, "lastUsedAt": null,
             "models": ids.iter().map(|id| json!({"id": id, "displayName": null, "efforts": [], "quota": null})).collect::<Vec<_>>(),
@@ -426,11 +427,13 @@ async fn provider_keys_require_admin_auth_sealing_and_valid_fields() -> TestResu
     let name = "fixture";
     let item = format!("{PATH}/{name}");
     let secret_path = format!("{item}/secret");
+    let windows_path = format!("{item}/context-windows");
     let check_path = format!("{item}/check");
     for (method, path) in [
         (Method::GET, PATH),
         (Method::POST, PATH),
         (Method::PUT, secret_path.as_str()),
+        (Method::PUT, windows_path.as_str()),
         (Method::DELETE, item.as_str()),
         (Method::POST, check_path.as_str()),
     ] {
@@ -462,34 +465,8 @@ async fn provider_keys_require_admin_auth_sealing_and_valid_fields() -> TestResu
         Some(ADMIN_KEY),
         Some(configured),
     );
-    for (body, path) in [
-        (create_body("Invalid", FIRST), "name"),
-        (create_body(&"a".repeat(64), FIRST), "name"),
-        (
-            json!({"name": name, "provider": "mistral", "secret": FIRST}),
-            "provider",
-        ),
-        (
-            json!({"name": name, "provider": "openai", "secret": {}}),
-            "secret",
-        ),
-        (json!({"name": name, "provider": "openai"}), "secret"),
-        (create_body(name, "too short"), "secret"),
-        (create_body(FIRST, FIRST), "secret"),
-        (
-            json!({"name": name, "provider": "openai", "secret": FIRST, "baseUrl": FIRST}),
-            "request",
-        ),
-        (json!(["openai", FIRST]), "request"),
-    ] {
-        send(&router, Method::POST, PATH, Some(body))
-            .await?
-            .assert_error(
-                StatusCode::BAD_REQUEST,
-                "invalid_request",
-                &format!("The request is not valid: {path}."),
-            );
-    }
+    assert_invalid_create_requests(&router, name).await?;
+    assert_invalid_context_windows(&router, &windows_path).await?;
     send(
         &router,
         Method::PUT,
@@ -508,6 +485,11 @@ async fn provider_keys_require_admin_auth_sealing_and_valid_fields() -> TestResu
             format!("{PATH}/Invalid/secret"),
             Some(json!({"secret": FIRST})),
         ),
+        (
+            Method::PUT,
+            format!("{PATH}/Invalid/context-windows"),
+            Some(json!({"contextWindows": {}})),
+        ),
         (Method::DELETE, format!("{PATH}/Invalid"), None),
     ] {
         send(&router, method, &path, body).await?.assert_error(
@@ -516,5 +498,286 @@ async fn provider_keys_require_admin_auth_sealing_and_valid_fields() -> TestResu
             "The request is not valid: request.",
         );
     }
+    Ok(())
+}
+
+async fn assert_invalid_create_requests(router: &Router, name: &str) -> TestResult {
+    for (body, path) in [
+        (create_body("Invalid", FIRST), "name"),
+        (create_body(&"a".repeat(64), FIRST), "name"),
+        (
+            json!({"name": name, "provider": "mistral", "secret": FIRST}),
+            "provider",
+        ),
+        (
+            json!({"name": name, "provider": "openai", "secret": {}}),
+            "secret",
+        ),
+        (json!({"name": name, "provider": "openai"}), "secret"),
+        (create_body(name, "too short"), "secret"),
+        (create_body(FIRST, FIRST), "secret"),
+        (
+            json!({"name": name, "provider": "openai", "secret": FIRST, "baseUrl": "http://127.0.0.1:8080/v1"}),
+            "baseUrl",
+        ),
+        (
+            json!({"name": name, "provider": "openai_compatible", "secret": FIRST}),
+            "baseUrl",
+        ),
+        (
+            json!({"name": name, "provider": "openai_compatible", "secret": FIRST, "baseUrl": format!("http://127.0.0.1:8080/{}", "a".repeat(2040))}),
+            "baseUrl",
+        ),
+        (
+            json!({"name": name, "provider": "openai_compatible", "secret": FIRST, "baseUrl": "ftp://127.0.0.1:8080/v1"}),
+            "baseUrl",
+        ),
+        (
+            json!({"name": name, "provider": "openai_compatible", "secret": FIRST, "baseUrl": "http://169.254.169.254/v1"}),
+            "baseUrl",
+        ),
+        (
+            json!({"name": name, "provider": "openai_compatible", "secret": FIRST, "baseUrl": "http://8.8.8.8/v1"}),
+            "baseUrl",
+        ),
+        (
+            json!({"name": name, "provider": "openai_compatible", "secret": FIRST, "baseUrl": format!("http://127.0.0.1:8080/{FIRST}")}),
+            "secret",
+        ),
+        (
+            json!({"name": name, "provider": "openai", "secret": FIRST, "extra": "nope"}),
+            "request",
+        ),
+        (json!(["openai", FIRST]), "request"),
+    ] {
+        send(router, Method::POST, PATH, Some(body))
+            .await?
+            .assert_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                &format!("The request is not valid: {path}."),
+            );
+    }
+    Ok(())
+}
+
+async fn assert_invalid_context_windows(router: &Router, windows_path: &str) -> TestResult {
+    let too_many = (0..=200)
+        .map(|i| (format!("m-{i}"), json!(1024)))
+        .collect::<serde_json::Map<String, Value>>();
+    for (body, path) in [
+        (json!({}), "contextWindows"),
+        (json!({"contextWindows": []}), "contextWindows"),
+        (
+            json!({"contextWindows": {"bad model": 1024}}),
+            "contextWindows",
+        ),
+        (
+            json!({"contextWindows": {"qwen4@gpu0": 0}}),
+            "contextWindows",
+        ),
+        (
+            json!({"contextWindows": {"qwen4@gpu0": -1}}),
+            "contextWindows",
+        ),
+        (
+            json!({"contextWindows": {"qwen4@gpu0": 16_000_001}}),
+            "contextWindows",
+        ),
+        (
+            json!({"contextWindows": {"qwen4@gpu0": "1024"}}),
+            "contextWindows",
+        ),
+        (json!({"contextWindows": too_many}), "contextWindows"),
+        (json!({"contextWindows": {}, "extra": true}), "request"),
+    ] {
+        send(router, Method::PUT, windows_path, Some(body))
+            .await?
+            .assert_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                &format!("The request is not valid: {path}."),
+            );
+    }
+    Ok(())
+}
+
+async fn start_compatible_models_stub() -> TestResult<(std::net::SocketAddr, Stub)> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let app = Router::new().route(
+        "/compat/v1/models",
+        get(|headers: HeaderMap| async move {
+            let key = headers
+                .get(header::AUTHORIZATION)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.strip_prefix("Bearer "));
+            match key {
+                Some(FIRST) => Json(json!({"data": [
+                    {"id": "qwen4@gpu0", "meta": {"n_ctx": 65_536}},
+                    {"id": "ollama-plain"}
+                ]}))
+                .into_response(),
+                Some(SECOND) => Json(json!({"data": [
+                    {"id": "qwen4@gpu0"},
+                    {"id": "ollama-plain"}
+                ]}))
+                .into_response(),
+                Some(UNREADABLE) => Json(json!({"data": []})).into_response(),
+                _ => StatusCode::UNAUTHORIZED.into_response(),
+            }
+        }),
+    );
+    Ok((
+        addr,
+        Stub(tokio::spawn(
+            async move { axum::serve(listener, app).await },
+        )),
+    ))
+}
+
+#[tokio::test]
+async fn compatible_provider_key_lifecycle_and_context_windows_route() -> TestResult {
+    let fixture = Fixture::new().await?;
+    let (router, _stub) = admin(&fixture.pool).await?;
+    let (addr, _compat) = start_compatible_models_stub().await?;
+    let raw_base = format!("http://{addr}/compat/v1///");
+    let normalized = format!("http://{addr}/compat/v1");
+    let name = format!("compat-{}", fixture.profile);
+    let create_compat = |secret: &str| json!({"name": name, "provider": "openai_compatible", "baseUrl": raw_base, "secret": secret});
+
+    let unavailable = send(&router, Method::POST, PATH, Some(create_compat(UNREADABLE))).await?;
+    unavailable.assert_error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "unavailable",
+        "The server did not return a usable model list from <base URL>/models.",
+    );
+    assert!(!unavailable.json.to_string().contains(&addr.to_string()));
+
+    let created = send(&router, Method::POST, PATH, Some(create_compat(FIRST))).await?;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.json);
+    assert_eq!(created.json["provider"], "openai_compatible");
+    assert_eq!(created.json["baseUrl"], normalized);
+    assert_eq!(created.json["contextWindows"], json!({}));
+
+    send(
+        &router,
+        Method::POST,
+        &format!("/admin/v1/profiles/{name}/revisions"),
+        Some(json!({
+            "displayName": "Local", "adapterKind": "agent", "adapter": "patina",
+            "credentialRef": format!("apikey:{name}"), "settings": {"model": "ollama-plain"},
+            "capabilities": {"textStreaming": true, "tools": false, "approvals": false, "structuredOutput": false},
+            "limits": {"maxOutputTokens": 128},
+        })),
+    )
+    .await?
+    .assert_error(
+        StatusCode::BAD_REQUEST,
+        "invalid_request",
+        "The request is not valid: settings.model (context window for model ollama-plain must be set on the provider key).",
+    );
+
+    exercise_context_windows(&router, &name).await?;
+
+    let replaced = send(
+        &router,
+        Method::PUT,
+        &format!("{PATH}/{name}/secret"),
+        Some(json!({"secret": SECOND})),
+    )
+    .await?;
+    assert_eq!(replaced.status, StatusCode::OK, "{}", replaced.json);
+    assert_eq!(replaced.json["baseUrl"], normalized);
+    assert_eq!(
+        replaced.json["contextWindows"],
+        json!({"ollama-plain": 65_536})
+    );
+    let qwen = replaced.json["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == "qwen4@gpu0")
+        .unwrap();
+    assert_eq!(qwen["capabilities"]["contextWindow"], 65_536);
+
+    send(
+        &router,
+        Method::PUT,
+        &format!("{PATH}/{name}/secret"),
+        Some(json!({"secret": SECOND, "baseUrl": normalized})),
+    )
+    .await?
+    .assert_error(
+        StatusCode::BAD_REQUEST,
+        "invalid_request",
+        "The request is not valid: request.",
+    );
+    Ok(())
+}
+
+async fn exercise_context_windows(router: &Router, name: &str) -> TestResult {
+    let windows_path = format!("{PATH}/{name}/context-windows");
+    let updated = send(
+        router,
+        Method::PUT,
+        &windows_path,
+        Some(json!({"contextWindows": {"ollama-plain": 32_768, "qwen4@gpu0": 16_384}})),
+    )
+    .await?;
+    assert_eq!(updated.status, StatusCode::OK, "{}", updated.json);
+    assert_eq!(updated.headers[header::CACHE_CONTROL], "no-store");
+    assert_eq!(
+        updated.json["contextWindows"],
+        json!({"ollama-plain": 32_768, "qwen4@gpu0": 16_384})
+    );
+
+    let cleared = send(
+        router,
+        Method::PUT,
+        &windows_path,
+        Some(json!({"contextWindows": {"ollama-plain": 65_536}})),
+    )
+    .await?;
+    assert_eq!(cleared.status, StatusCode::OK);
+    assert_eq!(
+        cleared.json["contextWindows"],
+        json!({"ollama-plain": 65_536})
+    );
+
+    send(
+        router,
+        Method::PUT,
+        &format!("{PATH}/no-such-key/context-windows"),
+        Some(json!({"contextWindows": {"ollama-plain": 32_768}})),
+    )
+    .await?
+    .assert_error(
+        StatusCode::NOT_FOUND,
+        "not_found",
+        "The provider key was not found.",
+    );
+
+    let hosted = format!("{name}-hosted");
+    let created = send(
+        router,
+        Method::POST,
+        PATH,
+        Some(create_body(&hosted, FIRST)),
+    )
+    .await?;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.json);
+    send(
+        router,
+        Method::PUT,
+        &format!("{PATH}/{hosted}/context-windows"),
+        Some(json!({"contextWindows": {"text": 32_768}})),
+    )
+    .await?
+    .assert_error(
+        StatusCode::BAD_REQUEST,
+        "invalid_request",
+        "The request is not valid: contextWindows.",
+    );
     Ok(())
 }

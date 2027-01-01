@@ -105,6 +105,7 @@ pub(crate) fn lookup(
 ) -> Option<(&'static CanonicalModel, CatalogMatch)> {
     let provider = match provider {
         CostProvider::Gemini => "google",
+        CostProvider::OpenAiCompatible => return None,
         provider => provider.as_str(),
     };
     let (registry, report) = CATALOG.as_ref()?;

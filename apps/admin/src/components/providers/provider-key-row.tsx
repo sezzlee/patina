@@ -9,6 +9,7 @@ import {
 } from '@sezzlee/patina-contracts/admin';
 import { useServerFn } from '@tanstack/react-start';
 import { useState } from 'react';
+import { toast } from 'sonner';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -22,12 +23,16 @@ import {
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
+  DialogClose,
   DialogContent,
   DialogDescription,
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
+import {
+  DropdownMenuGroup,
+  DropdownMenuItem,
+} from '@/components/ui/dropdown-menu';
 import { Spinner } from '@/components/ui/spinner';
 import {
   checkProviderKey,
@@ -41,6 +46,7 @@ import {
   TimestampFact,
   type ConnectionTone,
 } from './connection-row';
+import { ContextWindowsForm } from './context-windows-form';
 import { ProviderKeyForm } from './provider-key-form';
 import {
   PROVIDER_IDENTITY,
@@ -85,7 +91,9 @@ export function ProviderKeyRow({
   capacity?: CredentialCapacity | null | undefined;
   nowMs: number;
 }) {
-  const [dialog, setDialog] = useState<'replace' | 'revoke' | null>(null);
+  const [dialog, setDialog] = useState<
+    'replace' | 'revoke' | 'context-windows' | null
+  >(null);
   const removed = providerKey.status === 'revoked';
   const providerName = PROVIDER_IDENTITY[providerKey.provider].name;
 
@@ -117,6 +125,19 @@ export function ProviderKeyRow({
         profiles={profiles}
         models={providerKey.models}
         facts={[
+          ...(providerKey.provider === 'openai_compatible' &&
+          providerKey.baseUrl !== null
+            ? [
+                {
+                  label: m.providers_base_url(),
+                  value: (
+                    <code className="font-mono-literal break-all">
+                      {providerKey.baseUrl}
+                    </code>
+                  ),
+                },
+              ]
+            : []),
           {
             label: m.providers_key_hint_label(),
             value: (
@@ -158,7 +179,12 @@ export function ProviderKeyRow({
         }
         menu={
           removed ? undefined : (
-            <>
+            <DropdownMenuGroup>
+              {providerKey.provider === 'openai_compatible' ? (
+                <DropdownMenuItem onSelect={() => setDialog('context-windows')}>
+                  {m.providers_context_windows()}
+                </DropdownMenuItem>
+              ) : null}
               {providerKey.status === 'rejected' ? (
                 <CheckKeyMenuItem name={providerKey.name} />
               ) : (
@@ -172,7 +198,7 @@ export function ProviderKeyRow({
               >
                 {m.common_remove()}
               </DropdownMenuItem>
-            </>
+            </DropdownMenuGroup>
           )
         }
       />
@@ -181,8 +207,16 @@ export function ProviderKeyRow({
         onOpenChange={(open) => setDialog(open ? 'replace' : null)}
         name={providerKey.name}
         provider={providerKey.provider}
+        baseUrl={providerKey.baseUrl}
         removed={removed}
       />
+      {providerKey.provider === 'openai_compatible' ? (
+        <ContextWindowsDialog
+          open={dialog === 'context-windows'}
+          onOpenChange={(open) => setDialog(open ? 'context-windows' : null)}
+          providerKey={providerKey}
+        />
+      ) : null}
       <RevokeKeyDialog
         open={dialog === 'revoke'}
         onOpenChange={(open) => setDialog(open ? 'revoke' : null)}
@@ -240,12 +274,14 @@ function ReplaceKeyDialog({
   onOpenChange,
   name,
   provider,
+  baseUrl,
   removed,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   name: string;
   provider: ProviderFamily;
+  baseUrl: string | null;
   removed: boolean;
 }) {
   const replace = useServerFn(replaceProviderKeySecret);
@@ -264,8 +300,50 @@ function ReplaceKeyDialog({
         {open ? (
           <ProviderKeyForm
             provider={provider}
+            baseUrl={baseUrl}
             submit={(secret) => replace({ data: { name, secret } })}
             onVerified={() => onOpenChange(false)}
+          />
+        ) : null}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function ContextWindowsDialog({
+  open,
+  onOpenChange,
+  providerKey,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  providerKey: ProviderKey;
+}) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>{m.providers_context_windows()}</DialogTitle>
+          <DialogDescription>
+            {m.providers_context_windows_hint({ name: providerKey.name })}
+          </DialogDescription>
+        </DialogHeader>
+        {open ? (
+          <ContextWindowsForm
+            providerKey={providerKey}
+            onSaved={() => {
+              toast.success(
+                m.providers_context_windows_saved({ name: providerKey.name }),
+              );
+              onOpenChange(false);
+            }}
+            secondaryAction={
+              <DialogClose asChild>
+                <Button type="button" variant="outline">
+                  {m.common_cancel()}
+                </Button>
+              </DialogClose>
+            }
           />
         ) : null}
       </DialogContent>

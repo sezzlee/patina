@@ -276,6 +276,22 @@ export function createPatinaAdminClient({
         wire.zProviderKey,
       );
     },
+    setProviderKeyContextWindows(
+      name: string,
+      contextWindows: wire.SetProviderKeyContextWindowsRequest['contextWindows'],
+      options?: RequestOptions,
+    ) {
+      return readResult(
+        sdk.setProviderKeyContextWindows({
+          ...opts(options),
+          path: providerPath(name),
+          body: wire.zSetProviderKeyContextWindowsRequest.parse({
+            contextWindows,
+          }),
+        }),
+        wire.zProviderKey,
+      );
+    },
     setProviderCredentialCapacity(
       credential: wire.CapacityCredentialRef,
       body: wire.SetCredentialCapacityRequest,

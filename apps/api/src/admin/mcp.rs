@@ -221,6 +221,7 @@ mod tests {
         ("POST", "/provider-keys"),
         ("DELETE", "/provider-keys/{name}"),
         ("PUT", "/provider-keys/{name}/secret"),
+        ("PUT", "/provider-keys/{name}/context-windows"),
         ("GET", "/runs/{run_id}"),
         ("GET", "/runs/{run_id}/inputs/{input_id}"),
         ("POST", "/runs/{run_id}/inputs/{input_id}"),

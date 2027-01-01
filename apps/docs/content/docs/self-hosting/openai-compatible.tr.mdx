@@ -1,0 +1,65 @@
+---
+title: Kendi model sunucunu kullan
+description: Kendi barındırdığın OpenAI uyumlu sunucuyu Patina'ya bağla, bağlam pencerelerini ve fiyatları ayarla, modellerini profillerde kullan.
+---
+
+Bu kılavuz, kendi model sunucunu Patina'ya **OpenAI uyumlu sunucu** bağlantısı olarak nasıl ekleyeceğini, bağlam pencerelerini ve fiyatları nasıl ayarlayacağını ve sürüm yükseltirken nelere dikkat etmen gerektiğini anlatır.
+
+## Sunucunun sağlaması gerekenler
+
+- **Akışlı OpenAI Responses API.** Worker'lar `POST <baseUrl>/responses` ucunu `stream: true` ile çağırır. Chat Completions ucu kullanılmaz.
+- **Model listesi.** API, anahtarı doğrulamak ve model kimliklerini almak için `GET <baseUrl>/models` ucunu çağırır.
+- **Hem API hem worker erişimi.** API bağlantıyı eklerken ve kontrol ederken, worker'lar ise run sırasında bu adrese bağlanır. Docker Compose içinde `localhost` sunucu makineyi değil konteynerin kendisini gösterir; bunun yerine erişilebilir bir özel IP adresi (örneğin `http://192.168.1.10:8080/v1`) ya da ortak Docker ağındaki servis adını kullan.
+- **Geçerli temel adres.** `http://` veya `https://` ile başlamalıdır (genellikle `/v1` ile biter); kullanıcı adı, parola, sorgu dizesi veya `#` parçası içeremez ve en fazla 2.048 bayt olabilir. Düz `http://` yalnızca yerel, özel ve Tailscale adresleri için kabul edilir, herkese açık sunucular için `https://` gerekir; bağlantı yerel, bulut meta veri ve diğer ayrılmış aralıklar her iki şemada da reddedilir. Patina çözümlenen tüm adresleri her bağlantıda kontrol eder, yönlendirmeleri izlemez ve `HTTP_PROXY` ile `HTTPS_PROXY` ayarlarını kullanmaz.
+- **API anahtarı değeri.** Patina görünür ASCII karakterlerden oluşan 20 ile 512 karakter arası bir değer ister. Sunucun anahtar kontrolü yapmıyorsa en az 20 karakterlik uydurma bir değer gir.
+
+## Bağlantıyı ekle
+
+1. Yönetim panelinde **Sağlayıcılar** sayfasını aç ve **Bağlantı ekle** → **API anahtarı** → **OpenAI uyumlu sunucu** yolunu seç.
+2. Bağlantıya bir ad ver.
+3. Sunucunun **Temel adres** bilgisini (örneğin `http://192.168.1.10:8080/v1`) ve **Anahtar** değerini girip **Doğrula, kaydet** de.
+
+Temel adres kaydedildikten sonra değiştirilemez. Başka bir adres için yeni bir bağlantı eklemen gerekir.
+
+Doğrulama sunucuya ulaşılamadığı için başarısız olursa, API makinesinden `<baseUrl>/models` adresinin kullanılabilir bir model listesi döndürdüğünü ve sunucun bekliyorsa `/v1` bölümünün adreste bulunduğunu kontrol et.
+
+## Bağlam pencerelerini ayarla
+
+Bir modelin profilde kullanılabilmesi için Patina'nın sunulan bağlam penceresini bilmesi gerekir:
+
+- Modelin `/models` kaydında `meta.n_ctx` varsa (llama.cpp bunu yüklü modeller için gönderir) Patina bu değeri kullanır ve salt okunur gösterir. Bu değer, elle girdiğinin önüne geçer.
+- Kayıtta yalnızca `context_length` varsa Patina bunu üst sınır sayar, çünkü bu değer sunulan pencere değil, modelin eğitildiği en büyük pencere olabilir. Panel bunu ipucu olarak gösterir, kendiliğinden uygulamaz.
+- Sunucu `meta.n_ctx` göndermiyorsa değeri kendin gir (`1` ile `16.000.000` arası tam sayı, bağlantı başına en fazla 200 kayıt). Doğrulama sonrasında penceresi bilinmeyen modeller varsa pencereyi hemen aynı iletişim kutusunda girebilir ya da daha sonra bağlantı menüsündeki **Bağlam pencereleri** seçeneğinden düzenleyebilirsin.
+
+Ne sunucu tarafından bildirilen ne de operatör tarafından ayarlanan bir bağlam penceresi yoksa, o modelle profil yayınlanması reddedilir ve run sunucuya istek gitmeden başarısız olur.
+
+Bağlam pencereleri oturum açılırken sabitlenir. Yapılan değişiklikler yalnızca yeni oturumlarda geçerli olur.
+
+## Fiyat tanımla
+
+Yerleşik katalog fiyatları `openai_compatible` modelleri için hiçbir zaman uygulanmaz.
+
+1. **Maliyet** → **Fiyat ve tarife** sekmesini aç.
+2. Sağlayıcı olarak **OpenAI uyumlu sunucu** seç, tam model kimliğini seç veya yaz, geçerlilik zamanını (UTC) ve milyon token başına ücretleri gir. `0` kabul edilir.
+
+Bir run için USD sınırı geçerliyse (uygulama varsayılanı, profil veya run isteğindeki `maxUsd` sınırı ya da uygulamanın aylık USD bütçesi) fiyat zorunludur; fiyat yoksa worker istek göndermeden run `unpriced_model` hatasıyla başarısız olur. USD sınırı veya aylık bütçe yoksa run'lar fiyatsız da çalışır ve maliyet raporlarında fiyatsız olarak görünür.
+
+Fiyatlar sağlayıcı ve model kimliğine göre saklanır; aynı model kimliğini sunan iki OpenAI uyumlu sunucu bağlantısı tek bir fiyatı paylaşır.
+
+## Profilde kullan
+
+1. **Profiller** altında yeni bir profil oluştur veya mevcut bir profili düzenle.
+2. OpenAI uyumlu sunucu bağlantısını ve sunucudan alınan modellerden birini seç.
+3. Profili yayınla ve ilgili uygulamanın sayfasından profile erişim ver.
+
+## Sınırlar
+
+- **Sağlayıcı web araması yok.** Patina bu sağlayıcı için modelin yerleşik web aramasını istemez.
+- **JSON şeması araçlarla birlikte kullanılamaz.** `outputSchema` ile birlikte uygulama aracı, skill ya da sandbox kullanan bir run, model çağrılmadan başarısız olur. Yeni profillerde sandbox varsayılan olarak açıktır; JSON döndüren profillerde **Çalışma alanı (sandbox)** ayarını **Yok** yap.
+- **Sabit adres.** Temel adres oluşturulduktan sonra değiştirilemez; farklı bir adres için yeni bağlantı eklenir.
+- **Oturuma sabitlenen bağlam pencereleri.** Bağlam penceresi değişiklikleri yalnızca sonrasında açılan oturumları etkiler.
+- **Ortak model fiyatları.** Fiyatlar tüm OpenAI uyumlu sunucu bağlantıları arasında `(sağlayıcı, model)` çiftine göre paylaşılır ve yerleşik katalog fiyatları kullanılmaz.
+
+## Sürüm yükseltme
+
+İlk OpenAI uyumlu sunucu bağlantısını eklemeden önce tüm API ve worker örneklerini bu özelliği destekleyen sürüme yükselt. Veritabanında böyle bir bağlantı oluştuğunda eski bir API sağlayıcı anahtarlarını listeleyemez.

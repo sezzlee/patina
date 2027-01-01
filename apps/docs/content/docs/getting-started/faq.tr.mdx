@@ -9,7 +9,7 @@ faq:
   - question: Patina hangi lisansı kullanır?
     answer: Patina, Apache-2.0 lisansı altında açık kaynaktır. Depoda yer alan sağlayıcı bağdaştırıcıları kendi lisanslarını korur ve bu bilgiler LICENSE ile NOTICE dosyalarında belgelenir.
   - question: Patina hangi AI model sağlayıcılarını destekler?
-    answer: Patina kendi OpenAI, Anthropic ve Gemini API anahtarlarınızla çalışır; anahtarlar sunucularınızdan çıkmaz ve kutulara girmez. Operatörler ChatGPT, Claude veya Antigravity aboneliğiyle de giriş yapabilir; bu bağdaştırıcılar resmî değildir, OpenAI, Anthropic veya Google ile bağlantılı değildir ve her an çalışmayı bırakabilir.
+    answer: Patina kendi OpenAI, Anthropic ve Gemini API anahtarlarınızla veya kendi OpenAI uyumlu sunucunuzla (https://patina.sezzlee.app/tr/docs/self-hosting/openai-compatible) çalışır; anahtarlar sunucularınızdan çıkmaz ve kutulara girmez. Operatörler ChatGPT, Claude veya Antigravity aboneliğiyle de giriş yapabilir; bu bağdaştırıcılar resmî değildir, OpenAI, Anthropic veya Google ile bağlantılı değildir ve her an çalışmayı bırakabilir.
   - question: Agent kabuk komutları çalıştırırken sağlayıcı anahtarları nasıl korunur?
     answer: Agent döngüsü hiçbir zaman kutunun içinde değil, worker'da çalışır. Yerleşik kabuk ve dosya araçları (Bash, Read, Write, Edit, Grep ve Glob) herhangi bir model sağlayıcısına ağ yolu olmayan bir Docker kutusunda çalışır; kutunun içindeki hiçbir kod anahtarlarınıza erişemez veya onları harcayamaz.
   - question: Patina için Redis veya ayrı bir kuyruk servisi gerekir mi?

@@ -4,9 +4,13 @@ use oi_kit_provider_types::{
     conversation::message::{Message, MessageContentBlock, ToolResponse},
     model::DEFAULT_CONTEXT_LIMIT,
 };
+use patina_contracts::v1::FailureCode;
+use patina_providers::OPENAI_COMPATIBLE_PROVIDER_NAME;
 use rmcp::model::{ContentBlock, ImageContent, Tool};
 use serde::Serialize;
 use serde_json::Value;
+
+use super::{RunError, failure};
 
 const OMITTED: &str = "Earlier conversation was omitted.";
 const MESSAGE_OVERHEAD: usize = 16;
@@ -27,17 +31,33 @@ impl Budget {
         run: &super::ClaimedRun,
         provider: &str,
         config: &super::ModelConfig,
-    ) -> Self {
+    ) -> Result<Self, RunError> {
         let output = config.max_output_tokens();
+        if provider == OPENAI_COMPATIBLE_PROVIDER_NAME {
+            let window = run
+                .pinned
+                .as_ref()
+                .and_then(|model| model.capabilities.context_window)
+                .ok_or_else(|| {
+                    RunError::Failed(failure(
+                        FailureCode::UnsupportedCapability,
+                        &format!(
+                            "Model {} has no context window; set it on the provider key, then start a new session.",
+                            config.model_name
+                        ),
+                    ))
+                })?;
+            return Ok(Self::from_limit(window, output));
+        }
         if let Some(model) = &run.pinned {
             if let Some(input) = model.capabilities.input_token_limit {
-                return Self::from_limit(input, 0);
+                return Ok(Self::from_limit(input, 0));
             }
             if let Some(window) = model.capabilities.context_window {
-                return Self::from_limit(window, output);
+                return Ok(Self::from_limit(window, output));
             }
         }
-        Self::new(provider, &config.model_name, output)
+        Ok(Self::new(provider, &config.model_name, output))
     }
 
     pub(super) fn new(provider: &str, model: &str, output: i32) -> Self {

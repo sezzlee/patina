@@ -395,3 +395,181 @@ async fn an_admin_refresh_request_needs_an_active_account() -> TestResult {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn compatible_base_url_survives_replace_and_revoke_and_db_rejects_mismatches() -> TestResult {
+    let pool = test_pool().await?;
+    let name = format!("compat-{}", Uuid::now_v7());
+    let base_url = "http://127.0.0.1:8080/v1";
+    let secret = |hint: &str, models: serde_json::Value| provider_keys::VerifiedSecret {
+        sealed: b"sealed".to_vec(),
+        key_id: "key-1",
+        hint: hint.to_owned(),
+        models,
+    };
+
+    let provider_keys::CreateProviderKey::Created(created) = provider_keys::create(
+        &pool,
+        &name,
+        "openai_compatible",
+        Some(base_url),
+        secret(
+            "1111",
+            json!([{"id":"qwen4@gpu0","displayName":null,"efforts":[]}]),
+        ),
+    )
+    .await?
+    else {
+        return Err("expected created key".into());
+    };
+    assert_eq!(created.base_url.as_deref(), Some(base_url));
+    let target = provider_keys::target(&pool, &name)
+        .await?
+        .ok_or("missing key target")?;
+    assert_eq!(
+        (target.provider.as_str(), target.base_url.as_deref()),
+        ("openai_compatible", Some(base_url))
+    );
+
+    let replaced = provider_keys::replace(
+        &pool,
+        &name,
+        secret(
+            "2222",
+            json!([{"id":"qwen4@gpu0","displayName":null,"efforts":[]}]),
+        ),
+    )
+    .await?
+    .ok_or("missing replaced key")?;
+    assert_eq!(replaced.base_url.as_deref(), Some(base_url));
+
+    provider_keys::revoke(&pool, &name).await?;
+    let after_revoke = provider_keys::target(&pool, &name)
+        .await?
+        .ok_or("missing revoked target")?;
+    assert_eq!(after_revoke.base_url.as_deref(), Some(base_url));
+
+    for (provider, url) in [("openai_compatible", None), ("openai", Some(base_url))] {
+        let bad = format!("mismatch-{}", Uuid::now_v7());
+        let err = query(
+            "INSERT INTO provider_key (name, provider, base_url, hint, key_id, sealed_secret, updated_at)
+             VALUES ($1, $2, $3, '1111', 'key-1', 'sealed', now())",
+        )
+        .bind(&bad)
+        .bind(provider)
+        .bind(url)
+        .execute(&pool)
+        .await;
+        assert!(
+            err.is_err(),
+            "database must reject provider={provider} with base_url={url:?}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn compatible_refresh_and_replace_keep_last_reported_window_only_for_compatible_keys()
+-> TestResult {
+    let pool = test_pool().await?;
+    let with_window = json!([{
+        "id": "qwen4@gpu0",
+        "displayName": null,
+        "efforts": [],
+        "capabilities": {"contextWindow": 131_072}
+    }]);
+    let without_window = json!([{
+        "id": "qwen4@gpu0",
+        "displayName": null,
+        "efforts": [],
+        "capabilities": {"maxContextWindow": 262_144}
+    }]);
+
+    for (provider, base_url, expect_kept) in [
+        (
+            "openai_compatible",
+            Some("http://127.0.0.1:8080/v1"),
+            Some(131_072),
+        ),
+        ("anthropic", None, None),
+    ] {
+        let keeper_name = format!("keep-{}", Uuid::now_v7());
+        let seal = format!("seal-{}", Uuid::now_v7());
+        let provider_keys::CreateProviderKey::Created(created) = provider_keys::create(
+            &pool,
+            &keeper_name,
+            provider,
+            base_url,
+            provider_keys::VerifiedSecret {
+                sealed: b"sealed".to_vec(),
+                key_id: &seal,
+                hint: "1111".into(),
+                models: with_window.clone(),
+            },
+        )
+        .await?
+        else {
+            return Err("expected created key".into());
+        };
+        provider_keys::request_check(&pool, &keeper_name).await?;
+        let claimed = claim_key_check(&pool, &seal).await?.ok_or("claimable")?;
+        assert_eq!(claimed.base_url.as_deref(), base_url);
+        assert_eq!(
+            record_key_check(
+                &pool,
+                &claimed,
+                KeyCheckOutcome::Valid {
+                    models: Some(&without_window)
+                }
+            )
+            .await?,
+            RecordedKeyCheck::Recorded
+        );
+        let stored: serde_json::Value =
+            query_scalar("SELECT models FROM provider_key WHERE id = $1")
+                .bind(created.id)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(
+            stored[0]["capabilities"]["contextWindow"].as_u64(),
+            expect_kept,
+            "keeper path for {provider}"
+        );
+
+        let replace_name = format!("repl-{}", Uuid::now_v7());
+        let provider_keys::CreateProviderKey::Created(_) = provider_keys::create(
+            &pool,
+            &replace_name,
+            provider,
+            base_url,
+            provider_keys::VerifiedSecret {
+                sealed: b"sealed".to_vec(),
+                key_id: &seal,
+                hint: "1111".into(),
+                models: with_window.clone(),
+            },
+        )
+        .await?
+        else {
+            return Err("expected created key".into());
+        };
+        let replaced = provider_keys::replace(
+            &pool,
+            &replace_name,
+            provider_keys::VerifiedSecret {
+                sealed: b"sealed-2".to_vec(),
+                key_id: &seal,
+                hint: "2222".into(),
+                models: without_window.clone(),
+            },
+        )
+        .await?
+        .ok_or("missing replaced key")?;
+        assert_eq!(
+            replaced.models[0]["capabilities"]["contextWindow"].as_u64(),
+            expect_kept,
+            "replace path for {provider}"
+        );
+    }
+    Ok(())
+}

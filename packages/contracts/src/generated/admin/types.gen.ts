@@ -657,7 +657,7 @@ export type CostGroup = {
 
 export type CostPeriod = 'day' | 'month';
 
-export type CostProvider = 'openai' | 'anthropic' | 'gemini';
+export type CostProvider = 'openai' | 'anthropic' | 'gemini' | 'openai_compatible';
 
 export type CostReport = {
     groups: Array<CostGroup>;
@@ -786,6 +786,7 @@ export type CreateModelPriceRevision = {
 };
 
 export type CreateProviderKeyRequest = {
+    baseUrl?: string | undefined;
     name: string;
     provider: ProviderKeyProvider;
 };
@@ -1486,7 +1487,7 @@ export type ModelCapabilities = {
     thinkingSupported?: boolean | undefined;
 };
 
-export type ModelContextSource = 'provider' | 'catalog' | 'estimate';
+export type ModelContextSource = 'provider' | 'operator' | 'catalog' | 'estimate';
 
 export type ModelCostStatus = 'priced' | 'subscription' | 'unknown_price' | 'unknown_usage' | 'awaiting_usage';
 
@@ -1948,8 +1949,12 @@ export type ProviderFailureDetail = {
 };
 
 export type ProviderKey = {
+    baseUrl: string | null;
     checkRequested: boolean;
     checkedAt: string | null;
+    contextWindows: {
+        [key: string]: number;
+    };
     createdAt: string;
     credentialRef: string;
     hint: string;
@@ -1962,7 +1967,7 @@ export type ProviderKey = {
     verifiedAt: string | null;
 };
 
-export type ProviderKeyProvider = 'openai' | 'anthropic' | 'gemini';
+export type ProviderKeyProvider = 'openai' | 'anthropic' | 'gemini' | 'openai_compatible';
 
 /**
  * 20 to 512 visible ASCII characters after trimming.
@@ -2387,6 +2392,12 @@ export type SetCredentialCapacityRequest = {
     clearCreditExhaustion?: boolean | undefined;
     maxConcurrent: number | null;
     sharedScopeId: string | null;
+};
+
+export type SetProviderKeyContextWindowsRequest = {
+    contextWindows: {
+        [key: string]: number;
+    };
 };
 
 export type SetSkillDefaultRequest = {
@@ -2981,6 +2992,7 @@ export type CreateApplicationResponseWritable = IssuedApiKeyWritable & {
 };
 
 export type CreateProviderKeyRequestWritable = {
+    baseUrl?: string | undefined;
     name: string;
     provider: ProviderKeyProvider;
     secret: ProviderKeySecret;
@@ -7350,6 +7362,57 @@ export type CheckProviderKeyResponses = {
 };
 
 export type CheckProviderKeyResponse = CheckProviderKeyResponses[keyof CheckProviderKeyResponses];
+
+export type SetProviderKeyContextWindowsData = {
+    body: SetProviderKeyContextWindowsRequest;
+    path: {
+        name: string;
+    };
+    query?: never | undefined;
+    url: '/admin/v1/provider-keys/{name}/context-windows';
+};
+
+export type SetProviderKeyContextWindowsErrors = {
+    /**
+     * Invalid parameters or request.
+     */
+    400: ErrorResponse;
+    /**
+     * The bearer credential is missing or invalid.
+     */
+    401: ErrorResponse;
+    /**
+     * The operator credential does not permit this action.
+     */
+    403: ErrorResponse;
+    /**
+     * The provider key was not found.
+     */
+    404: ErrorResponse;
+    /**
+     * Request body too large.
+     */
+    413: ErrorResponse;
+    /**
+     * Provider key sealing is unavailable on this instance.
+     */
+    422: ErrorResponse;
+    /**
+     * Internal error.
+     */
+    500: ErrorResponse;
+};
+
+export type SetProviderKeyContextWindowsError = SetProviderKeyContextWindowsErrors[keyof SetProviderKeyContextWindowsErrors];
+
+export type SetProviderKeyContextWindowsResponses = {
+    /**
+     * Metadata for the key with updated context windows.
+     */
+    200: ProviderKey;
+};
+
+export type SetProviderKeyContextWindowsResponse = SetProviderKeyContextWindowsResponses[keyof SetProviderKeyContextWindowsResponses];
 
 export type ReplaceProviderKeySecretData = {
     body: ReplaceProviderKeySecretRequestWritable;

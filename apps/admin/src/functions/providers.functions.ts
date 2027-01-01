@@ -6,6 +6,7 @@ import {
 import {
   createProviderKeyRequestSchema,
   replaceProviderKeySecretRequestSchema,
+  setProviderKeyContextWindowsRequestSchema,
 } from '@/lib/form-contracts';
 import { createServerFn } from '@tanstack/react-start';
 import { z } from 'zod';
@@ -55,6 +56,15 @@ export const replaceProviderKeySecret = createServerFn({ method: 'POST' })
     return changeAdmin(
       (admin) => admin.replaceProviderKeySecret(data.name, data.secret),
       'unavailable',
+    );
+  });
+
+export const setProviderKeyContextWindows = createServerFn({ method: 'POST' })
+  .validator(setProviderKeyContextWindowsRequestSchema.extend(keyRef.shape))
+  .handler(async ({ data }) => {
+    const { changeAdmin } = await import('../server/admin.server');
+    return changeAdmin((admin) =>
+      admin.setProviderKeyContextWindows(data.name, data.contextWindows),
     );
   });
 

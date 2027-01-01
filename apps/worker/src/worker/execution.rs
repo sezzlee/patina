@@ -5,7 +5,9 @@ use patina_contracts::{
     admin::{ProviderKeyProvider, SubscriptionProvider},
     v1::FailureCode,
 };
-use patina_providers::{ApiKey, ApiKeyProvider, build_worker_api_key_provider};
+use patina_providers::{
+    ApiKey, ApiKeyProvider, build_worker_api_key_provider, build_worker_openai_compatible_provider,
+};
 use patina_store::{
     box_capacity::BoxCandidate,
     execution::{ClaimedRun, EffectiveSearchMode, EffectiveWebSearch, Finished, find_provider_key},
@@ -189,20 +191,28 @@ impl Worker {
         let sealed = find_provider_key(&self.pool, run.fence, name)
             .await?
             .ok_or_else(auth_failure)?;
-        let provider = match ProviderKeyProvider::from_storage(&sealed.provider) {
-            Some(ProviderKeyProvider::OpenAi) => ApiKeyProvider::OpenAi,
-            Some(ProviderKeyProvider::Anthropic) => ApiKeyProvider::Anthropic,
-            Some(ProviderKeyProvider::Gemini) => ApiKeyProvider::Google,
-            None => {
-                return Err(RunError::Failed(failure(
-                    FailureCode::UnsupportedCapability,
-                    "The provider key uses an unsupported provider.",
-                )));
-            }
-        };
+        let provider = ProviderKeyProvider::from_storage(&sealed.provider).ok_or_else(|| {
+            RunError::Failed(failure(
+                FailureCode::UnsupportedCapability,
+                "The provider key uses an unsupported provider.",
+            ))
+        })?;
         let plaintext = private_key
             .open_provider_key(name, &sealed.key_id, &sealed.sealed_secret)
             .ok_or_else(auth_failure)?;
+        let provider = match provider {
+            ProviderKeyProvider::OpenAi => ApiKeyProvider::OpenAi,
+            ProviderKeyProvider::Anthropic => ApiKeyProvider::Anthropic,
+            ProviderKeyProvider::Gemini => ApiKeyProvider::Google,
+            ProviderKeyProvider::OpenAiCompatible => {
+                let base_url = sealed.base_url.as_deref().ok_or_else(auth_failure)?;
+                return build_worker_openai_compatible_provider(
+                    base_url,
+                    ApiKey::new(plaintext.as_str()),
+                )
+                .map_err(|_| auth_failure());
+            }
+        };
         #[cfg(any(test, feature = "eval-fixture"))]
         if let Some(host) = &self.api_key_host {
             return patina_providers::build_worker_api_key_provider_at(

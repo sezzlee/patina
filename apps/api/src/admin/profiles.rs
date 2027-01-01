@@ -112,6 +112,11 @@ async fn publish(
                 "limits.maxOutputTokens (model {model} supports at most {maximum})"
             )));
         }
+        PublishProfileRevision::ContextWindowRequired { field, model } => {
+            return Err(ApiError::validation(&format!(
+                "{field} (context window for model {model} must be set on the provider key)"
+            )));
+        }
         PublishProfileRevision::RevisionConflict { .. } => {
             return Err(ApiError::new(
                 StatusCode::CONFLICT,

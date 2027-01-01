@@ -2162,6 +2162,7 @@ dependencies = [
  "oi-kit-provider-types",
  "oi-kit-providers",
  "patina-contracts",
+ "patina-execution",
  "pkcs8",
  "rand",
  "regex",

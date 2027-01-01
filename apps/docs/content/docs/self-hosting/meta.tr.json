@@ -1,4 +1,4 @@
 {
   "title": "Kurulum",
-  "pages": ["install", "manage-with-an-agent"]
+  "pages": ["install", "openai-compatible", "manage-with-an-agent"]
 }

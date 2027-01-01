@@ -55,6 +55,9 @@ export const providerLabels = {
   openai: 'OpenAI',
   anthropic: 'Anthropic',
   gemini: 'Gemini',
+  get openai_compatible() {
+    return m.providers_compatible_name();
+  },
 } as const satisfies Record<CostProvider, string>;
 
 const decimalPlaces = 15;

@@ -14,7 +14,10 @@ use serde_json::Value;
 use url::Url;
 use zeroize::Zeroizing;
 
-use crate::anthropic_capabilities::anthropic;
+use crate::{
+    anthropic_capabilities::anthropic,
+    openai_compatible::{CompatibleBaseUrl, address},
+};
 
 pub(crate) const MAX_PAGES: usize = 8;
 
@@ -37,6 +40,15 @@ pub(crate) async fn read_metadata<T: serde::de::DeserializeOwned>(
     serde_json::from_slice(body.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&body)).ok()
 }
 
+fn auth_header(prefix: &str, secret: &str) -> Option<HeaderValue> {
+    let mut value = Zeroizing::new(Vec::with_capacity(prefix.len() + secret.len()));
+    value.extend_from_slice(prefix.as_bytes());
+    value.extend_from_slice(secret.as_bytes());
+    let mut header = HeaderValue::from_maybe_shared(bytes::Bytes::from_owner(value)).ok()?;
+    header.set_sensitive(true);
+    Some(header)
+}
+
 pub(crate) fn valid_id(id: &str) -> bool {
     !id.trim().is_empty() && !id.contains('\0') && id.encode_utf16().count() <= 200
 }
@@ -52,6 +64,7 @@ pub struct ProviderKeyVerifier {
 pub enum Verification {
     Valid(Vec<SubscriptionModel>),
     Rejected,
+    AddressNotAllowed,
     Unavailable,
 }
 
@@ -85,6 +98,7 @@ impl ProviderKeyVerifier {
     pub async fn verify(
         &self,
         provider: ProviderKeyProvider,
+        base_url: Option<&str>,
         secret: &ProviderKeySecret,
     ) -> Verification {
         if provider == ProviderKeyProvider::OpenAi
@@ -98,14 +112,16 @@ impl ProviderKeyVerifier {
             }
             ProviderKeyProvider::Anthropic => (self.anthropic_models_url.as_str(), "x-api-key", ""),
             ProviderKeyProvider::Gemini => (self.gemini_models_url.as_str(), "x-goog-api-key", ""),
+            ProviderKeyProvider::OpenAiCompatible => {
+                let Some(base_url) = base_url else {
+                    return Verification::Unavailable;
+                };
+                return Self::verify_openai_compatible(base_url, secret).await;
+            }
         };
-        let mut value = Zeroizing::new(Vec::with_capacity(prefix.len() + secret.expose().len()));
-        value.extend_from_slice(prefix.as_bytes());
-        value.extend_from_slice(secret.expose().as_bytes());
-        let Ok(mut header) = HeaderValue::from_maybe_shared(bytes::Bytes::from_owner(value)) else {
+        let Some(header) = auth_header(prefix, secret.expose()) else {
             return Verification::Unavailable;
         };
-        header.set_sensitive(true);
         let mut data = Vec::new();
         let mut cursor: Option<String> = None;
         let Ok(base) = Url::parse(url) else {
@@ -171,6 +187,42 @@ impl ProviderKeyVerifier {
             };
         }
         Verification::Unavailable
+    }
+
+    async fn verify_openai_compatible(base_url: &str, secret: &ProviderKeySecret) -> Verification {
+        let Ok(base) = CompatibleBaseUrl::parse(base_url) else {
+            return Verification::Unavailable;
+        };
+        let Some(header) = auth_header("Bearer ", secret.expose()) else {
+            return Verification::Unavailable;
+        };
+        let Ok(client) = address::client_builder(&base)
+            .timeout(Duration::from_secs(10))
+            .retry(retry::never())
+            .build()
+        else {
+            return Verification::Unavailable;
+        };
+        let response = match client
+            .get(base.endpoint("models"))
+            .header(AUTHORIZATION, header)
+            .send()
+            .await
+        {
+            Ok(response) => response,
+            Err(error) if address::is_address_not_allowed(&error) => {
+                return Verification::AddressNotAllowed;
+            }
+            Err(_) => return Verification::Unavailable,
+        };
+        match response.status() {
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Verification::Rejected,
+            StatusCode::OK => read_metadata::<Models>(response)
+                .await
+                .and_then(|page| compatible_models(page, secret))
+                .map_or(Verification::Unavailable, Verification::Valid),
+            _ => Verification::Unavailable,
+        }
     }
 }
 
@@ -258,6 +310,27 @@ fn gemini(fields: &Value) -> ModelCapabilities {
     }
 }
 
+fn compatible_capabilities(fields: &Value) -> ModelCapabilities {
+    // `meta.n_ctx` is the served window; `context_length` can be only the trained
+    // maximum (as on llama.cpp router b13171), so without `meta.n_ctx` it is an upper bound.
+    let context_window = token_limit(&fields["meta"]["n_ctx"], 16_000_000);
+    let max_context_window = context_window
+        .is_none()
+        .then(|| token_limit(&fields["context_length"], 16_000_000))
+        .flatten();
+    ModelCapabilities {
+        context_window,
+        max_context_window,
+        ..ModelCapabilities::default()
+    }
+}
+
+fn compatible_models(page: Models, secret: &ProviderKeySecret) -> Option<Vec<SubscriptionModel>> {
+    let (models, _) = page.page()?;
+    let models = normalized_models(models, secret, compatible_capabilities);
+    (!models.is_empty()).then_some(models)
+}
+
 #[derive(Deserialize)]
 struct GeminiError {
     error: GeminiErrorBody,
@@ -279,6 +352,19 @@ fn text_models(
     secret: &ProviderKeySecret,
     provider: ProviderKeyProvider,
 ) -> Vec<SubscriptionModel> {
+    normalized_models(models, secret, |fields| match provider {
+        ProviderKeyProvider::OpenAi => ModelCapabilities::default(),
+        ProviderKeyProvider::Gemini => gemini(fields),
+        ProviderKeyProvider::Anthropic => anthropic(fields),
+        ProviderKeyProvider::OpenAiCompatible => compatible_capabilities(fields),
+    })
+}
+
+fn normalized_models(
+    models: Vec<Model>,
+    secret: &ProviderKeySecret,
+    capabilities: impl Fn(&Value) -> ModelCapabilities,
+) -> Vec<SubscriptionModel> {
     let mut models: Vec<_> = models
         .into_iter()
         .filter(|model| is_text_model(&model.id) && !model.id.contains(secret.expose()))
@@ -288,11 +374,7 @@ fn text_models(
     models
         .into_iter()
         .map(|model| {
-            let capabilities = match provider {
-                ProviderKeyProvider::OpenAi => ModelCapabilities::default(),
-                ProviderKeyProvider::Gemini => gemini(&model.fields),
-                ProviderKeyProvider::Anthropic => anthropic(&model.fields),
-            };
+            let capabilities = capabilities(&model.fields);
             SubscriptionModel {
                 id: model.id,
                 display_name: None,
@@ -378,8 +460,25 @@ mod tests {
         let verify = |value: &str| {
             let secret = serde_json::from_value::<ProviderKeySecret>(json!(value)).unwrap();
             let verifier = &verifier;
-            async move { verifier.verify(ProviderKeyProvider::OpenAi, &secret).await }
+            async move {
+                verifier
+                    .verify(ProviderKeyProvider::OpenAi, None, &secret)
+                    .await
+            }
         };
+        let compatible_secret =
+            serde_json::from_value::<ProviderKeySecret>(json!("sk-fixture-valid-test-key"))
+                .unwrap();
+        assert!(matches!(
+            verifier
+                .verify(
+                    ProviderKeyProvider::OpenAiCompatible,
+                    None,
+                    &compatible_secret
+                )
+                .await,
+            Verification::Unavailable
+        ));
         assert!(matches!(
             verify("sk-fixture-valid-test-key").await,
             Verification::Valid(models) if models.len() == 1 && models[0].id == "text"
@@ -395,6 +494,55 @@ mod tests {
             assert!(matches!(verify(key).await, Verification::Unavailable));
         }
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn verify_openai_compatible_does_not_follow_redirects() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let requests = Arc::new(AtomicUsize::new(0));
+        let app = Router::new()
+            .route(
+                "/v1/models",
+                get({
+                    let requests = Arc::clone(&requests);
+                    move || async move {
+                        requests.fetch_add(1, Ordering::SeqCst);
+                        (StatusCode::FOUND, [(LOCATION, "/redirected")]).into_response()
+                    }
+                }),
+            )
+            .route(
+                "/redirected",
+                get({
+                    let requests = Arc::clone(&requests);
+                    move || async move {
+                        requests.fetch_add(1, Ordering::SeqCst);
+                        Json(json!({"data": [{"id": "redirected-model"}]})).into_response()
+                    }
+                }),
+            );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let verifier =
+            ProviderKeyVerifier::new(Url::parse("https://api.openai.com/v1").unwrap()).unwrap();
+        let secret =
+            serde_json::from_value::<ProviderKeySecret>(json!("sk-fixture-valid-test-key"))
+                .unwrap();
+        let outcome = verifier
+            .verify(
+                ProviderKeyProvider::OpenAiCompatible,
+                Some(&format!("http://{addr}/v1")),
+                &secret,
+            )
+            .await;
+        server.abort();
+        assert!(matches!(outcome, Verification::Unavailable));
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
     }
 
     #[test]
@@ -516,5 +664,58 @@ mod tests {
             serde_json::from_value(json!({"data": [{"id":"valid"}, {"id":"😀".repeat(101)}]}))
                 .unwrap();
         assert!(list.page().is_none());
+    }
+
+    #[test]
+    fn compatible_models_use_n_ctx_or_bound_context_length_and_ignore_n_ctx_train() {
+        let secret =
+            serde_json::from_str::<ProviderKeySecret>(r#""sk-fixture-local-secret-01""#).unwrap();
+        let page: Models = serde_json::from_value(json!({
+            "object": "list",
+            "data": [
+                {"id": "qwen4@slot0", "context_length": 1_048_576, "meta": {"n_ctx": 131_072, "n_ctx_train": 1_048_576}},
+                {"id": "gpt-oss-20b", "context_length": 131_072, "meta": {"n_ctx": 32_768, "n_ctx_train": 131_072}},
+                {"id": "qwen3.8", "context_length": 262_144},
+                {"id": "train-only", "meta": {"n_ctx_train": 1_048_576}},
+                {"id": "ollama-plain", "object": "model"},
+                {"id": format!("secret-echo-{}", secret.expose())}
+            ]
+        }))
+        .unwrap();
+
+        let models = compatible_models(page, &secret).unwrap();
+        let entries: Vec<(&str, Value)> = models
+            .iter()
+            .map(|model| {
+                (
+                    model.id.as_str(),
+                    serde_json::to_value(&model.capabilities).unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            entries,
+            vec![
+                ("gpt-oss-20b", json!({"contextWindow": 32_768})),
+                ("ollama-plain", Value::Null),
+                ("qwen3.8", json!({"maxContextWindow": 262_144})),
+                ("qwen4@slot0", json!({"contextWindow": 131_072})),
+                ("train-only", Value::Null),
+            ]
+        );
+    }
+
+    #[test]
+    fn compatible_models_reject_empty_and_secret_only_lists() {
+        let secret =
+            serde_json::from_str::<ProviderKeySecret>(r#""sk-fixture-local-secret-01""#).unwrap();
+        for body in [
+            json!({"data": []}),
+            json!({"data": [{"id": format!("echo-{}", secret.expose())}]}),
+            json!({"data": [{"id": "valid"}, {"id": ""}]}),
+        ] {
+            let page: Models = serde_json::from_value(body).unwrap();
+            assert!(compatible_models(page, &secret).is_none());
+        }
     }
 }

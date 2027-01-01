@@ -162,6 +162,22 @@ type CreateProfileOptions = {
 
 export type ProfileFormApi = ReturnType<typeof useProfileForm>['form'];
 
+const CONTEXT_WINDOW_REQUIRED_RE =
+  /context window for model (\S+) must be set on the provider key/i;
+
+function describePublishRejection(rejection: AdminRejection): AdminRejection {
+  if (rejection.code === 'invalid_request') {
+    const match = CONTEXT_WINDOW_REQUIRED_RE.exec(rejection.message);
+    if (match?.[1] !== undefined) {
+      return {
+        ...rejection,
+        message: m.profiles_context_window_required({ model: match[1] }),
+      };
+    }
+  }
+  return rejection;
+}
+
 function useProfileForm(options: EditProfileOptions | CreateProfileOptions) {
   const { credentials } = options;
   const current = 'current' in options ? options.current : undefined;
@@ -178,7 +194,7 @@ function useProfileForm(options: EditProfileOptions | CreateProfileOptions) {
   const publish = useAdminChange({
     change: useServerFn(publishProfileRevision),
     invalidates: [['profiles'], ['applications']],
-    quietOn: 'conflict',
+    quietOn: ['conflict', 'invalid_request'],
     success: isNew ? m.profiles_created() : m.profiles_published_toast(),
   });
 
@@ -276,7 +292,7 @@ function useProfileForm(options: EditProfileOptions | CreateProfileOptions) {
       });
       if (outcome.kind === 'rejected') {
         if (outcome.code !== 'conflict') {
-          setRejection(outcome);
+          setRejection(describePublishRejection(outcome));
         } else if ('current' in options) {
           await queryClient.invalidateQueries({ queryKey: ['profiles'] });
           setChangedByOther(true);

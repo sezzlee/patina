@@ -1,6 +1,6 @@
 use patina_contracts::admin::{
     CreateProviderKeyRequest, ListProviderKeysResponse, ProviderKey,
-    ReplaceProviderKeySecretRequest,
+    ReplaceProviderKeySecretRequest, SetProviderKeyContextWindowsRequest,
 };
 use utoipa::openapi::path::HttpMethod;
 
@@ -21,6 +21,7 @@ schema_roots!(
     ListProviderKeysResponse,
     CreateProviderKeyRequest,
     ReplaceProviderKeySecretRequest,
+    SetProviderKeyContextWindowsRequest,
     ProviderKey
 );
 
@@ -59,6 +60,21 @@ pub(super) fn operations() -> Vec<Route> {
                         no_store(json::<ProviderKey>("Metadata for the newly verified key.")),
                     ),
                 &[NOT_FOUND, SEALING, VERIFY],
+            ),
+        ),
+        route(
+            "/provider-keys/{name}/context-windows",
+            HttpMethod::Put,
+            errors(
+                write::<SetProviderKeyContextWindowsRequest>("setProviderKeyContextWindows", TAG)
+                    .parameter(name())
+                    .response(
+                        "200",
+                        no_store(json::<ProviderKey>(
+                            "Metadata for the key with updated context windows.",
+                        )),
+                    ),
+                &[NOT_FOUND, SEALING],
             ),
         ),
         route(

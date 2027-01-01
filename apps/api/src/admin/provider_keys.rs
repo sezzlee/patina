@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use axum::{
     Extension, Json,
     extract::{Path, Request, State, rejection::PathRejection},
@@ -6,13 +8,14 @@ use axum::{
 use patina_contracts::{
     admin::{
         CreateProviderKeyRequest, ListProviderKeysResponse, ProviderKey, ProviderKeyProvider,
-        ProviderKeySecret, ProviderKeyStatus, ReplaceProviderKeySecretRequest, SubscriptionModel,
-        valid_name,
+        ProviderKeySecret, ProviderKeyStatus, ReplaceProviderKeySecretRequest,
+        SetProviderKeyContextWindowsRequest, SubscriptionModel, valid_name,
     },
     v1::ErrorCode,
 };
 use patina_providers::{
     key_check::{ProviderKeyVerifier, Verification},
+    normalize_openai_compatible_base_url,
     provider_key::ProviderKeySealer,
 };
 use patina_store::admin::provider_keys::{
@@ -26,6 +29,8 @@ use crate::{NoStore, error::ApiError, no_store, resources::timestamp};
 
 #[cfg(test)]
 mod tests;
+
+const MAX_BASE_URL_BYTES: usize = 2048;
 
 #[derive(Clone)]
 pub struct ProviderKeysAdmin {
@@ -47,13 +52,19 @@ impl ProviderKeysAdmin {
         &self,
         name: &str,
         provider: ProviderKeyProvider,
+        base_url: Option<&str>,
         secret: ProviderKeySecret,
     ) -> Result<VerifiedSecret<'_>, ApiError> {
-        if name.contains(secret.expose()) {
+        if name.contains(secret.expose())
+            || base_url.is_some_and(|url| url.contains(secret.expose()))
+        {
             return Err(ApiError::validation("secret"));
         }
-        let models = match self.verifier.verify(provider, &secret).await {
+        let models = match self.verifier.verify(provider, base_url, &secret).await {
             Verification::Valid(models) => models,
+            Verification::AddressNotAllowed => {
+                return Err(ApiError::validation("baseUrl"));
+            }
             Verification::Rejected => {
                 return Err(ApiError::new(
                     StatusCode::BAD_REQUEST,
@@ -62,10 +73,15 @@ impl ProviderKeysAdmin {
                 ));
             }
             Verification::Unavailable => {
+                let message = if provider == ProviderKeyProvider::OpenAiCompatible {
+                    "The server did not return a usable model list from <base URL>/models."
+                } else {
+                    "The provider could not be reached to verify the key."
+                };
                 return Err(ApiError::new(
                     StatusCode::SERVICE_UNAVAILABLE,
                     ErrorCode::Unavailable,
-                    "The provider could not be reached to verify the key.",
+                    message,
                 ));
             }
         };
@@ -88,6 +104,7 @@ admin_routes! {
         get "/provider-keys" => list;
         post "/provider-keys" => create;
         put "/provider-keys/{name}/secret" => replace;
+        put "/provider-keys/{name}/context-windows" => set_context_windows;
         post "/provider-keys/{name}/check" => check;
         delete "/provider-keys/{name}" => revoke;
     }
@@ -122,10 +139,43 @@ async fn create(
     if !valid_name(&input.name) {
         return Err(ApiError::validation("name"));
     }
+    let base_url = match (input.provider, input.base_url) {
+        (ProviderKeyProvider::OpenAiCompatible, Some(raw)) => {
+            if raw.len() > MAX_BASE_URL_BYTES {
+                return Err(ApiError::validation("baseUrl"));
+            }
+            if raw.contains(input.secret.expose()) {
+                return Err(ApiError::validation("secret"));
+            }
+            let normalized = normalize_openai_compatible_base_url(&raw)
+                .map_err(|_| ApiError::validation("baseUrl"))?;
+            if normalized.len() > MAX_BASE_URL_BYTES {
+                return Err(ApiError::validation("baseUrl"));
+            }
+            Some(normalized)
+        }
+        (ProviderKeyProvider::OpenAiCompatible, None) | (_, Some(_)) => {
+            return Err(ApiError::validation("baseUrl"));
+        }
+        (_, None) => None,
+    };
     let secret = config
-        .verify_and_seal(&input.name, input.provider, input.secret)
+        .verify_and_seal(
+            &input.name,
+            input.provider,
+            base_url.as_deref(),
+            input.secret,
+        )
         .await?;
-    match provider_keys::create(&pool, &input.name, input.provider.as_str(), secret).await? {
+    match provider_keys::create(
+        &pool,
+        &input.name,
+        input.provider.as_str(),
+        base_url.as_deref(),
+        secret,
+    )
+    .await?
+    {
         CreateProviderKey::Created(record) => {
             Ok(no_store((StatusCode::CREATED, Json(project(*record)?))))
         }
@@ -146,14 +196,36 @@ async fn replace(
     let config = configured(config)?;
     let name = key_name(path)?;
     let input: ReplaceProviderKeySecretRequest = read_body(request).await?;
-    let provider = provider_keys::provider(&pool, &name)
+    let target = provider_keys::target(&pool, &name)
         .await?
         .ok_or_else(not_found)?;
-    let provider = ProviderKeyProvider::from_storage(&provider).ok_or_else(ApiError::internal)?;
+    let provider =
+        ProviderKeyProvider::from_storage(&target.provider).ok_or_else(ApiError::internal)?;
     let secret = config
-        .verify_and_seal(&name, provider, input.secret)
+        .verify_and_seal(&name, provider, target.base_url.as_deref(), input.secret)
         .await?;
     let record = provider_keys::replace(&pool, &name, secret)
+        .await?
+        .ok_or_else(not_found)?;
+    Ok(no_store(Json(project(record)?)))
+}
+
+async fn set_context_windows(
+    State(pool): State<PgPool>,
+    Extension(config): Extension<Option<ProviderKeysAdmin>>,
+    path: Result<Path<String>, PathRejection>,
+    request: Request,
+) -> Result<NoStore<Json<ProviderKey>>, ApiError> {
+    configured(config)?;
+    let name = key_name(path)?;
+    let input: SetProviderKeyContextWindowsRequest = read_body(request).await?;
+    let target = provider_keys::target(&pool, &name)
+        .await?
+        .ok_or_else(not_found)?;
+    if target.provider != ProviderKeyProvider::OpenAiCompatible.as_str() {
+        return Err(ApiError::validation("contextWindows"));
+    }
+    let record = provider_keys::set_context_windows(&pool, &name, &input.context_windows)
         .await?
         .ok_or_else(not_found)?;
     Ok(no_store(Json(project(record)?)))
@@ -209,10 +281,14 @@ fn project(record: ProviderKeyRecord) -> Result<ProviderKey, ApiError> {
         .ok()
         .filter(|models| models.iter().all(|model| !model.id.is_empty()))
         .unwrap_or_default();
+    let context_windows = serde_json::from_value::<BTreeMap<String, usize>>(record.context_windows)
+        .unwrap_or_default();
     Ok(ProviderKey {
         credential_ref: format!("apikey:{}", record.name),
         name: record.name,
         provider,
+        base_url: record.base_url,
+        context_windows,
         hint: record.hint,
         status: if record.revoked_at.is_some() {
             ProviderKeyStatus::Revoked

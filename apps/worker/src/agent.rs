@@ -215,11 +215,13 @@ impl AgentRun<'_> {
         let instructions = provider_instructions(self.run);
 
         let model = &config.model_name;
-        let mut budget = context::Budget::for_run(self.run, provider, &config);
         #[cfg(test)]
-        if let Some(limit) = self.test_context_limit {
-            budget = context::Budget::from_limit(limit, self.run.max_output_tokens);
-        }
+        let mut budget = match self.test_context_limit {
+            Some(limit) => context::Budget::from_limit(limit, self.run.max_output_tokens),
+            None => context::Budget::for_run(self.run, provider, &config)?,
+        };
+        #[cfg(not(test))]
+        let mut budget = context::Budget::for_run(self.run, provider, &config)?;
         let history = load_history(
             self.pool,
             self.run.fence.application_id,

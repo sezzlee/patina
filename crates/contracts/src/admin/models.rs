@@ -86,6 +86,7 @@ pub enum CatalogMatch {
 #[serde(rename_all = "snake_case")]
 pub enum ModelContextSource {
     Provider,
+    Operator,
     Catalog,
     Estimate,
 }

@@ -3,6 +3,7 @@ import type {
   CostProvider,
   SubscriptionProvider,
 } from '@sezzlee/patina-contracts/admin';
+import { ServerIcon } from 'lucide-react';
 import { useId } from 'react';
 import { cn } from '@/lib/utils';
 
@@ -82,6 +83,23 @@ export const PROVIDER_IDENTITY: Record<ProviderFamily, ProviderIdentity> = {
       'border-provider-gemini/30 bg-provider-gemini/10 text-provider-gemini',
     iconClass: 'text-provider-gemini',
     chartColor: 'var(--provider-gemini)',
+  },
+  openai_compatible: {
+    family: 'openai_compatible',
+    get name() {
+      return m.providers_compatible_name();
+    },
+    get apiKeyLabel() {
+      return m.providers_compatible_key();
+    },
+    get apiKeyDescription() {
+      return m.providers_compatible_description();
+    },
+    tileClass: 'border-border bg-muted/60 text-foreground',
+    edgeClass: 'border-l-2 border-l-border',
+    badgeClass: 'border-border bg-muted/60 text-foreground',
+    iconClass: 'text-foreground',
+    chartColor: 'var(--muted-foreground)',
   },
 };
 
@@ -240,6 +258,13 @@ export function ProviderLogo({
         >
           <GeminiPaths />
         </svg>
+      );
+    case 'openai_compatible':
+      return (
+        <ServerIcon
+          aria-hidden="true"
+          className={cn('size-5 shrink-0 text-foreground', className)}
+        />
       );
   }
 }

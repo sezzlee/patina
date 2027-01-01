@@ -19,7 +19,7 @@ Patina is built by [Sezzlee](https://sezzlee.app), which runs its own agents on 
 - **Survive a crash.** A run's progress is kept in PostgreSQL. If a worker dies, another one resumes from the last committed step; a tool call with an unknown outcome is held for you, never replayed.
 - **Run workflows and sub-agents.** Define a workflow once and run it from your app or hand it to an agent as a tool. Steps fan out, branch and call other workflows or sub-agents, within the parent's permissions and budget.
 
-Models come from OpenAI, Anthropic or Gemini with your own API keys.
+Models come from OpenAI, Anthropic, Gemini or [your own OpenAI-compatible server](https://patina.sezzlee.app/docs/self-hosting/openai-compatible) with your own API keys.
 
 ## Quickstart
 

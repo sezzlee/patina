@@ -87,7 +87,9 @@ impl ProviderKeyKeeper {
                 models: models.as_ref(),
             },
             Some(Verification::Rejected) => KeyCheckOutcome::Rejected,
-            Some(Verification::Unavailable) | None => KeyCheckOutcome::Unavailable,
+            Some(Verification::Unavailable | Verification::AddressNotAllowed) | None => {
+                KeyCheckOutcome::Unavailable
+            }
         };
         if record_key_check(&self.pool, &claimed, outcome).await? == RecordedKeyCheck::LeaseLost {
             warn!("provider key check lease was lost");
@@ -104,6 +106,10 @@ impl ProviderKeyKeeper {
             StrDeserializer::<serde::de::value::Error>::new(opened.as_str()),
         )
         .ok()?;
-        Some(self.verifier.verify(provider, &secret).await)
+        Some(
+            self.verifier
+                .verify(provider, claimed.base_url.as_deref(), &secret)
+                .await,
+        )
     }
 }

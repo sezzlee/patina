@@ -152,7 +152,10 @@ fn provider_request_uses_pinned_limits_and_thinking_without_a_catalog_entry() {
     let messages = [Message::user().with_text("Hi")];
     let (config, _) = model_config(&run, "claude", false, true).ok().unwrap();
     assert_eq!(
-        context::Budget::for_run(&run, "claude", &config).input,
+        context::Budget::for_run(&run, "claude", &config)
+            .ok()
+            .unwrap()
+            .input,
         506_952
     );
     let body = anthropic::create_request(
@@ -183,7 +186,10 @@ fn provider_request_uses_pinned_limits_and_thinking_without_a_catalog_entry() {
     });
     let (config, _) = model_config(&run, "google", false, true).ok().unwrap();
     assert_eq!(
-        context::Budget::for_run(&run, "google", &config).input,
+        context::Budget::for_run(&run, "google", &config)
+            .ok()
+            .unwrap()
+            .input,
         509_952
     );
     let body = google::create_request(&config, "", &messages, &[]).unwrap();
@@ -211,7 +217,10 @@ fn provider_request_uses_pinned_limits_and_thinking_without_a_catalog_entry() {
         .unwrap();
     assert_eq!(config.max_tokens, Some(4096));
     assert_eq!(
-        context::Budget::for_run(&run, "chatgpt_codex", &config).input,
+        context::Budget::for_run(&run, "chatgpt_codex", &config)
+            .ok()
+            .unwrap()
+            .input,
         265_856
     );
 }
@@ -328,37 +337,93 @@ fn provider_request_rejects_models_without_native_schema_support() {
 }
 
 #[test]
-fn provider_request_rejects_gemini_2_with_schema_and_function_tools() {
-    let mut run = schema_run("gemini-2.5-flash", "none");
+fn provider_request_rejects_schema_with_function_tools_where_unsupported() {
     let skills = crate::skills::SkillTools::catalog().unwrap();
-    let catalog = Catalog::new(
-        skills
-            .into_definitions()
-            .chain([patina_tools::problem::definition().unwrap()]),
-    )
+    let catalog = Catalog::new(skills.into_definitions().chain([
+        patina_tools::problem::definition().unwrap(),
+        crate::agent::resources::definition().unwrap(),
+    ]))
     .unwrap()
     .with_discovery(true)
     .unwrap();
-    for (skills, gateway, external) in [
-        (false, false, 0),
-        (true, false, 0),
-        (false, true, 0),
-        (false, false, 1),
+    for (provider, model) in [
+        ("google", "gemini-2.5-flash"),
+        (
+            patina_providers::OPENAI_COMPATIBLE_PROVIDER_NAME,
+            "local-model",
+        ),
     ] {
-        run.gateway_requested = gateway;
-        run.external_servers = external;
-        let tools = provider_tools(&run, "google", &catalog, skills);
-        let result = model_config(&run, "google", !tools.is_empty(), true);
-        if skills || gateway || external > 0 {
-            assert!(matches!(
-                result,
-                Err(RunError::Failed(RunFailure {
-                    code: FailureCode::UnsupportedCapability,
-                    ..
-                }))
-            ));
-        } else {
-            assert!(tools.is_empty() && result.is_ok());
+        let mut run = schema_run(model, "none");
+        for (skills, gateway, external) in [
+            (false, false, 0),
+            (true, false, 0),
+            (false, true, 0),
+            (false, false, 1),
+        ] {
+            run.gateway_requested = gateway;
+            run.external_servers = external;
+            let tools = provider_tools(&run, provider, &catalog, skills);
+            let result = model_config(&run, provider, !tools.is_empty(), true);
+            if skills || gateway || external > 0 {
+                assert!(
+                    matches!(
+                        result,
+                        Err(RunError::Failed(RunFailure {
+                            code: FailureCode::UnsupportedCapability,
+                            ..
+                        }))
+                    ),
+                    "{provider}: expected schema+tools rejection for ({skills}, {gateway}, {external})"
+                );
+            } else {
+                assert!(
+                    tools.is_empty() && result.is_ok(),
+                    "{provider}: expected automatic tools omitted and schema-only accepted"
+                );
+            }
         }
     }
+}
+
+#[test]
+fn provider_request_openai_compatible_keeps_opaque_model_name_and_sets_context_limit() {
+    use patina_contracts::admin::ModelCapabilities;
+    use patina_store::admin::models::PinnedModel;
+
+    let mut run = schema_run("o3-high", "none");
+    run.output_schema = None;
+    run.reasoning_effort = None;
+    run.settings = json!({"model": "o3-high"});
+    run.pinned = Some(PinnedModel {
+        capabilities: ModelCapabilities {
+            context_window: Some(32_768),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+
+    let (compatible, _) = model_config(
+        &run,
+        patina_providers::OPENAI_COMPATIBLE_PROVIDER_NAME,
+        false,
+        true,
+    )
+    .ok()
+    .unwrap();
+    assert_eq!(compatible.model_name, "o3-high");
+    assert_eq!(compatible.context_limit, Some(32_768));
+    let params = compatible.request_params.as_ref().unwrap();
+    assert!(!params.contains_key("thinking_effort"));
+    assert!(!params.contains_key("reasoning_effort"));
+
+    let (openai, _) = model_config(&run, "openai", false, true).ok().unwrap();
+    assert_eq!(openai.model_name, "o3");
+    assert_eq!(openai.context_limit, None);
+    assert_eq!(
+        openai
+            .request_params
+            .as_ref()
+            .and_then(|p| p.get("thinking_effort")),
+        Some(&json!("high"))
+    );
 }

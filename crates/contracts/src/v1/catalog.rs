@@ -58,7 +58,7 @@ pub struct AgentDefinition {
     )]
     #[cfg_attr(
         feature = "openapi",
-        schema(nullable = false, pattern = "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$")
+        schema(nullable = false, pattern = "^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,199}$")
     )]
     pub model: Option<String>,
     #[serde(
@@ -407,13 +407,11 @@ impl AgentDefinition {
         {
             fields.push("role");
         }
-        if self.model.as_deref().is_some_and(|s| {
-            s.len() > 200
-                || !s.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
-                || !s
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"._:/-".contains(&b))
-        }) {
+        if self
+            .model
+            .as_deref()
+            .is_some_and(|s| !super::valid_model_id(s))
+        {
             fields.push("model");
         }
         if let Some(children) = self.tools.as_ref().and_then(|t| t.children.as_ref()) {
@@ -566,7 +564,7 @@ mod tests {
 
     #[test]
     fn child_agents_are_unique_bounded_exact_catalog_versions() {
-        let agent = |children: Value| json!({"formatVersion":1,"profile":{"id":"demo","revision":1},"tools":{"children":children}});
+        let agent = |children: Value| json!({"formatVersion":1,"profile":{"id":"demo","revision":1},"model":"qwen4@gpu0","tools":{"children":children}});
         let child =
             json!({"name":"A_-1","purpose":"é".repeat(200),"id":Uuid::now_v7(),"version":1});
         let value = agent(json!([child]));
