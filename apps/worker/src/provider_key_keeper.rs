@@ -87,7 +87,9 @@ impl ProviderKeyKeeper {
                 models: models.as_ref(),
             },
             Some(Verification::Rejected) => KeyCheckOutcome::Rejected,
-            Some(Verification::Unavailable) | None => KeyCheckOutcome::Unavailable,
+            Some(Verification::Unavailable | Verification::AddressNotAllowed) | None => {
+                KeyCheckOutcome::Unavailable
+            }
         };
         if record_key_check(&self.pool, &claimed, outcome).await? == RecordedKeyCheck::LeaseLost {
             warn!("provider key check lease was lost");

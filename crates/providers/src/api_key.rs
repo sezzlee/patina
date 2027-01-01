@@ -36,11 +36,12 @@ use tokio_util::{
     io::StreamReader,
 };
 
-use crate::openai_compatible::{CompatibleBaseUrl, OPENAI_COMPATIBLE_PROVIDER_NAME};
+use crate::openai_compatible::{CompatibleBaseUrl, OPENAI_COMPATIBLE_PROVIDER_NAME, address};
 use crate::rejection::Rejection;
 
 const OPENAI_HOST: &str = "https://api.openai.com";
 const ANTHROPIC_HOST: &str = "https://api.anthropic.com";
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(600);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -302,38 +303,49 @@ fn openai_client(host: &str, ApiKey(key): ApiKey) -> Result<ApiClient, BuildErro
     .map_err(|source| client_error(ApiKeyProvider::OpenAi, source))
 }
 
-#[derive(Debug)]
 enum ResponsesTarget {
-    OpenAi,
-    OpenAiCompatible(ApiKey),
+    OpenAi(ApiClient),
+    OpenAiCompatible {
+        client: reqwest::Client,
+        responses_url: reqwest::Url,
+        authorization: reqwest::header::HeaderValue,
+        key: ApiKey,
+    },
+}
+
+impl fmt::Debug for ResponsesTarget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::OpenAi(client) => f.debug_tuple("OpenAi").field(client).finish(),
+            Self::OpenAiCompatible { responses_url, .. } => f
+                .debug_struct("OpenAiCompatible")
+                .field("responses_url", responses_url)
+                .finish_non_exhaustive(),
+        }
+    }
 }
 
 impl ResponsesTarget {
     const fn provider_name(&self) -> &'static str {
         match self {
-            Self::OpenAi => "openai",
-            Self::OpenAiCompatible(_) => OPENAI_COMPATIBLE_PROVIDER_NAME,
-        }
-    }
-
-    const fn responses_path(&self) -> &'static str {
-        match self {
-            Self::OpenAi => "v1/responses",
-            Self::OpenAiCompatible(_) => "responses",
+            Self::OpenAi(_) => "openai",
+            Self::OpenAiCompatible { .. } => OPENAI_COMPATIBLE_PROVIDER_NAME,
         }
     }
 
     fn redacted_secret(&self) -> Option<&str> {
         match self {
-            Self::OpenAi => None,
-            Self::OpenAiCompatible(ApiKey(key)) => Some(key.as_str()),
+            Self::OpenAi(_) => None,
+            Self::OpenAiCompatible {
+                key: ApiKey(key), ..
+            } => Some(key.as_str()),
         }
     }
 }
 
 /// A Responses API client that exposes the first rate limit to the worker.
+#[derive(Debug)]
 pub struct OpenAiRunProvider {
-    client: ApiClient,
     target: ResponsesTarget,
 }
 
@@ -341,8 +353,7 @@ impl OpenAiRunProvider {
     #[must_use]
     pub fn new(client: ApiClient) -> Self {
         Self {
-            client,
-            target: ResponsesTarget::OpenAi,
+            target: ResponsesTarget::OpenAi(client),
         }
     }
 
@@ -353,20 +364,29 @@ impl OpenAiRunProvider {
             return Err(BuildError::EmptyKey);
         }
         let base = CompatibleBaseUrl::parse(base_url)?;
-        let stored_key = ApiKey(key.clone());
-        let client = ApiClient::with_timeout_and_tls(
-            base.as_str().to_owned(),
-            AuthMethod::BearerToken(key),
-            REQUEST_TIMEOUT,
-            None,
-        )
-        .and_then(ApiClient::with_same_origin_redirects)
-        .map_err(|source| BuildError::OpenAiCompatibleClient {
-            source: source.into(),
-        })?;
+        let mut bearer = zeroize::Zeroizing::new(Vec::with_capacity("Bearer ".len() + key.len()));
+        bearer.extend_from_slice(b"Bearer ");
+        bearer.extend_from_slice(key.as_bytes());
+        let mut authorization =
+            reqwest::header::HeaderValue::from_maybe_shared(bytes::Bytes::from_owner(bearer))
+                .map_err(|source| BuildError::OpenAiCompatibleClient {
+                    source: source.into(),
+                })?;
+        authorization.set_sensitive(true);
+        let client = address::client_builder(&base)
+            .connect_timeout(CONNECT_TIMEOUT)
+            .read_timeout(REQUEST_TIMEOUT)
+            .build()
+            .map_err(|source| BuildError::OpenAiCompatibleClient {
+                source: source.into(),
+            })?;
         Ok(Self {
-            client,
-            target: ResponsesTarget::OpenAiCompatible(stored_key),
+            target: ResponsesTarget::OpenAiCompatible {
+                client,
+                responses_url: base.endpoint("responses"),
+                authorization,
+                key: ApiKey(key),
+            },
         })
     }
 
@@ -376,16 +396,60 @@ impl OpenAiRunProvider {
         payload: &Value,
     ) -> Result<reqwest::Response, ProviderError> {
         crate::prefix::record(payload);
-        let path = self.target.responses_path();
         let secret = self.target.redacted_secret();
+        let is_compatible = matches!(self.target, ResponsesTarget::OpenAiCompatible { .. });
         let request = || async {
-            let response = self
-                .client
-                .request(path)
-                .model_headers(config)?
-                .streaming(true)
-                .response_post(payload)
-                .await?;
+            let response = match &self.target {
+                ResponsesTarget::OpenAi(client) => {
+                    client
+                        .request("v1/responses")
+                        .model_headers(config)?
+                        .streaming(true)
+                        .response_post(payload)
+                        .await?
+                }
+                ResponsesTarget::OpenAiCompatible {
+                    client,
+                    responses_url,
+                    authorization,
+                    ..
+                } => {
+                    let mut headers = reqwest::header::HeaderMap::new();
+                    if let Some(request_headers) = &config.request_headers {
+                        for (name, value) in request_headers {
+                            let name = reqwest::header::HeaderName::from_bytes(name.as_bytes())
+                                .map_err(|_| {
+                                    ProviderError::InvalidValue(
+                                        "Invalid model request header".into(),
+                                    )
+                                })?;
+                            let value =
+                                reqwest::header::HeaderValue::from_str(value).map_err(|_| {
+                                    ProviderError::InvalidValue(
+                                        "Invalid model request header".into(),
+                                    )
+                                })?;
+                            headers.insert(name, value);
+                        }
+                    }
+                    headers.insert(reqwest::header::AUTHORIZATION, authorization.clone());
+                    client
+                        .post(responses_url.clone())
+                        .headers(headers)
+                        .json(payload)
+                        .send()
+                        .await
+                        .map_err(|error| {
+                            if address::is_address_not_allowed(&error) {
+                                ProviderError::InvalidValue(
+                                    "The server address is not allowed.".into(),
+                                )
+                            } else {
+                                ProviderError::from(error)
+                            }
+                        })?
+                }
+            };
             checked_status(response, payload, ApiKeyProvider::OpenAi, secret).await
         };
         if config
@@ -399,12 +463,12 @@ impl OpenAiRunProvider {
         }
         retry_operation(&RetryConfig::default(), || async {
             match request().await {
-                Err(
-                    error @ ProviderError::Http {
-                        status: reqwest::StatusCode::TOO_MANY_REQUESTS,
-                        ..
-                    },
-                ) => Ok(Err(error)),
+                Err(error @ ProviderError::Http { status, .. })
+                    if status == reqwest::StatusCode::TOO_MANY_REQUESTS
+                        || (is_compatible && status.is_redirection()) =>
+                {
+                    Ok(Err(error))
+                }
                 result => result.map(Ok),
             }
         })
@@ -457,17 +521,18 @@ impl Provider for OpenAiRunProvider {
     ) -> Result<MessageStream, ProviderError> {
         // Oi-kit's OpenAiProvider retries 429s internally before exposing them.
         let mut payload = match &self.target {
-            ResponsesTarget::OpenAi => build_openai_request(config, system, messages, tools)?,
-            ResponsesTarget::OpenAiCompatible(_) => {
+            ResponsesTarget::OpenAi(_) => build_openai_request(config, system, messages, tools)?,
+            ResponsesTarget::OpenAiCompatible { .. } => {
                 crate::openai_compatible::build_request(config, system, messages, tools)?
             }
         };
-        let cut_limits = matches!(self.target, ResponsesTarget::OpenAiCompatible(_)).then(|| {
-            (
-                payload.get("max_output_tokens").and_then(Value::as_i64),
-                config.context_limit,
-            )
-        });
+        let cut_limits =
+            matches!(self.target, ResponsesTarget::OpenAiCompatible { .. }).then(|| {
+                (
+                    payload.get("max_output_tokens").and_then(Value::as_i64),
+                    config.context_limit,
+                )
+            });
         let response = match self.post(config, &payload).await {
             Err(ProviderError::Http { source, .. }) if matches!(source.as_ref(), ProviderError::RequestFailed(message) if message == REJECTED_REASONING) =>
             {

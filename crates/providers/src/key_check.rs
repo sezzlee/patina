@@ -14,7 +14,10 @@ use serde_json::Value;
 use url::Url;
 use zeroize::Zeroizing;
 
-use crate::{anthropic_capabilities::anthropic, openai_compatible::CompatibleBaseUrl};
+use crate::{
+    anthropic_capabilities::anthropic,
+    openai_compatible::{CompatibleBaseUrl, address},
+};
 
 pub(crate) const MAX_PAGES: usize = 8;
 
@@ -61,6 +64,7 @@ pub struct ProviderKeyVerifier {
 pub enum Verification {
     Valid(Vec<SubscriptionModel>),
     Rejected,
+    AddressNotAllowed,
     Unavailable,
 }
 
@@ -112,7 +116,7 @@ impl ProviderKeyVerifier {
                 let Some(base_url) = base_url else {
                     return Verification::Unavailable;
                 };
-                return self.verify_openai_compatible(base_url, secret).await;
+                return Self::verify_openai_compatible(base_url, secret).await;
             }
         };
         let Some(header) = auth_header(prefix, secret.expose()) else {
@@ -185,25 +189,31 @@ impl ProviderKeyVerifier {
         Verification::Unavailable
     }
 
-    async fn verify_openai_compatible(
-        &self,
-        base_url: &str,
-        secret: &ProviderKeySecret,
-    ) -> Verification {
+    async fn verify_openai_compatible(base_url: &str, secret: &ProviderKeySecret) -> Verification {
         let Ok(base) = CompatibleBaseUrl::parse(base_url) else {
             return Verification::Unavailable;
         };
         let Some(header) = auth_header("Bearer ", secret.expose()) else {
             return Verification::Unavailable;
         };
-        let Ok(response) = self
-            .client
+        let Ok(client) = address::client_builder(&base)
+            .timeout(Duration::from_secs(10))
+            .retry(retry::never())
+            .build()
+        else {
+            return Verification::Unavailable;
+        };
+        let response = match client
             .get(base.endpoint("models"))
             .header(AUTHORIZATION, header)
             .send()
             .await
-        else {
-            return Verification::Unavailable;
+        {
+            Ok(response) => response,
+            Err(error) if address::is_address_not_allowed(&error) => {
+                return Verification::AddressNotAllowed;
+            }
+            Err(_) => return Verification::Unavailable,
         };
         match response.status() {
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Verification::Rejected,
@@ -484,6 +494,55 @@ mod tests {
             assert!(matches!(verify(key).await, Verification::Unavailable));
         }
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn verify_openai_compatible_does_not_follow_redirects() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let requests = Arc::new(AtomicUsize::new(0));
+        let app = Router::new()
+            .route(
+                "/v1/models",
+                get({
+                    let requests = Arc::clone(&requests);
+                    move || async move {
+                        requests.fetch_add(1, Ordering::SeqCst);
+                        (StatusCode::FOUND, [(LOCATION, "/redirected")]).into_response()
+                    }
+                }),
+            )
+            .route(
+                "/redirected",
+                get({
+                    let requests = Arc::clone(&requests);
+                    move || async move {
+                        requests.fetch_add(1, Ordering::SeqCst);
+                        Json(json!({"data": [{"id": "redirected-model"}]})).into_response()
+                    }
+                }),
+            );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let verifier =
+            ProviderKeyVerifier::new(Url::parse("https://api.openai.com/v1").unwrap()).unwrap();
+        let secret =
+            serde_json::from_value::<ProviderKeySecret>(json!("sk-fixture-valid-test-key"))
+                .unwrap();
+        let outcome = verifier
+            .verify(
+                ProviderKeyProvider::OpenAiCompatible,
+                Some(&format!("http://{addr}/v1")),
+                &secret,
+            )
+            .await;
+        server.abort();
+        assert!(matches!(outcome, Verification::Unavailable));
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
     }
 
     #[test]

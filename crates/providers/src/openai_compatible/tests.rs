@@ -31,6 +31,20 @@ fn compatible_base_url_normalizes_trailing_slashes_for_models() {
         ),
         ("http://127.0.0.1:8080", "http://127.0.0.1:8080/models"),
         ("http://127.0.0.1:8080/", "http://127.0.0.1:8080/models"),
+        (
+            "http://192.168.1.10:8080/v1",
+            "http://192.168.1.10:8080/v1/models",
+        ),
+        (
+            "http://100.64.0.1:8080/v1/",
+            "http://100.64.0.1:8080/v1/models",
+        ),
+        ("http://[::1]:8080/v1", "http://[::1]:8080/v1/models"),
+        ("https://8.8.8.8/v1", "https://8.8.8.8/v1/models"),
+        (
+            "https://[2606:4700:4700::1111]/v1/",
+            "https://[2606:4700:4700::1111]/v1/models",
+        ),
     ] {
         let base = CompatibleBaseUrl::parse(raw).unwrap();
         assert_eq!(base.endpoint("models").as_str(), expected_models);
@@ -53,6 +67,16 @@ fn compatible_base_url_rejects_bad_scheme_userinfo_query_and_fragment() {
         "http://host:11434/v1#section",
         "http://host:11434/v1#",
         "http://host:11434/v1\n",
+        "http://169.254.169.254/v1",
+        "https://169.254.169.254/v1",
+        "http://100.100.100.200/v1",
+        "https://100.100.100.200/v1",
+        "http://192.0.2.10:8080/v1",
+        "http://8.8.8.8/v1",
+        "http://[2606:4700:4700::1111]/v1",
+        "http://[fd00:ec2::254]/v1",
+        "http://[::ffff:169.254.169.254]/v1",
+        "http://2852039166/v1",
     ] {
         assert!(
             matches!(
@@ -79,6 +103,7 @@ fn compatible_provider_constructor_validates_inputs_and_reports_provider_name() 
         OpenAiRunProvider::openai_compatible("http://host:11434/v1/", ApiKey::new("local-key"))
             .unwrap();
     assert_eq!(compatible.get_name(), "openai_compatible");
+    assert!(!format!("{compatible:?}").contains("local-key"));
 }
 
 #[test]
@@ -521,4 +546,99 @@ async fn compatible_provider_redacts_echoed_key_from_rejection_fields() {
     assert!(error_type.is_none());
     assert!(error_code.is_none());
     assert_eq!(message.as_deref(), Some("Unknown token [redacted]"));
+}
+
+#[tokio::test]
+async fn compatible_provider_does_not_follow_redirects() {
+    use std::sync::Arc;
+
+    use axum::{
+        Router,
+        http::header::{CONTENT_TYPE, LOCATION},
+        response::IntoResponse as _,
+        routing::post,
+    };
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let requests = Arc::new(AtomicUsize::new(0));
+    let redirected = Arc::new(AtomicUsize::new(0));
+    let sse_body = format!(
+        "data: {}\n\n",
+        json!({
+            "type": "response.completed",
+            "response": {
+                "id": "resp_redirect",
+                "object": "response",
+                "status": "completed",
+                "model": "gpt-oss-20b",
+                "output": [{
+                    "id": "msg_1",
+                    "type": "message",
+                    "status": "completed",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": "redirected"}]
+                }],
+                "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}
+            }
+        })
+    );
+    let app = Router::new()
+        .route(
+            "/v1/responses",
+            post({
+                let requests = Arc::clone(&requests);
+                move || async move {
+                    requests.fetch_add(1, Ordering::SeqCst);
+                    (StatusCode::TEMPORARY_REDIRECT, [(LOCATION, "/redirected")]).into_response()
+                }
+            }),
+        )
+        .route(
+            "/redirected",
+            post({
+                let requests = Arc::clone(&requests);
+                let redirected = Arc::clone(&redirected);
+                move || async move {
+                    requests.fetch_add(1, Ordering::SeqCst);
+                    redirected.fetch_add(1, Ordering::SeqCst);
+                    ([(CONTENT_TYPE, "text/event-stream")], sse_body).into_response()
+                }
+            }),
+        );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let provider = OpenAiRunProvider::openai_compatible(
+        &format!("http://{addr}/v1"),
+        ApiKey::new("local-test-bearer"),
+    )
+    .unwrap();
+    let result = provider
+        .stream(
+            &ModelConfig::new("gpt-oss-20b"),
+            "",
+            &[Message::user().with_text("hi")],
+            &[],
+        )
+        .await;
+    server.abort();
+    let Err(error) = result else {
+        panic!(
+            "expected HTTP 307 failure, got Ok stream (requests={}, redirected={})",
+            requests.load(Ordering::SeqCst),
+            redirected.load(Ordering::SeqCst),
+        );
+    };
+    assert!(
+        matches!(
+            error,
+            ProviderError::Http {
+                status: StatusCode::TEMPORARY_REDIRECT,
+                ..
+            }
+        ),
+        "expected HTTP 307 failure, got {error:?}"
+    );
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+    assert_eq!(redirected.load(Ordering::SeqCst), 0);
 }

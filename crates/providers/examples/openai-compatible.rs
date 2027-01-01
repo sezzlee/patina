@@ -75,6 +75,7 @@ async fn list_models(base_url: &str, raw_key: String) -> Result<(), AnyError> {
             Ok(())
         }
         Verification::Rejected => Err("server rejected the API key".into()),
+        Verification::AddressNotAllowed => Err("server address is not allowed".into()),
         Verification::Unavailable => Err("model list unavailable".into()),
     }
 }

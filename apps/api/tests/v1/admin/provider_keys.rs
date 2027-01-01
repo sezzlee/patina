@@ -533,6 +533,14 @@ async fn assert_invalid_create_requests(router: &Router, name: &str) -> TestResu
             "baseUrl",
         ),
         (
+            json!({"name": name, "provider": "openai_compatible", "secret": FIRST, "baseUrl": "http://169.254.169.254/v1"}),
+            "baseUrl",
+        ),
+        (
+            json!({"name": name, "provider": "openai_compatible", "secret": FIRST, "baseUrl": "http://8.8.8.8/v1"}),
+            "baseUrl",
+        ),
+        (
             json!({"name": name, "provider": "openai_compatible", "secret": FIRST, "baseUrl": format!("http://127.0.0.1:8080/{FIRST}")}),
             "secret",
         ),

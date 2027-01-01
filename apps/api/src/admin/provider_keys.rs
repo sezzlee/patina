@@ -62,6 +62,9 @@ impl ProviderKeysAdmin {
         }
         let models = match self.verifier.verify(provider, base_url, &secret).await {
             Verification::Valid(models) => models,
+            Verification::AddressNotAllowed => {
+                return Err(ApiError::validation("baseUrl"));
+            }
             Verification::Rejected => {
                 return Err(ApiError::new(
                     StatusCode::BAD_REQUEST,

@@ -1,4 +1,4 @@
-use std::borrow::Cow;
+use std::{borrow::Cow, net::IpAddr};
 
 use oi_kit_provider_types::{
     conversation::{
@@ -12,10 +12,11 @@ use oi_kit_provider_types::{
 };
 use rmcp::model::{Role, Tool};
 use serde_json::Value;
-use url::Url;
+use url::{Host, Url};
 
 use crate::api_key::BuildError;
 
+pub(crate) mod address;
 #[cfg(test)]
 mod tests;
 
@@ -26,7 +27,10 @@ pub fn normalize_openai_compatible_base_url(raw: &str) -> Result<String, BuildEr
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct CompatibleBaseUrl(Url);
+pub(crate) struct CompatibleBaseUrl {
+    url: Url,
+    scheme: address::Scheme,
+}
 
 impl CompatibleBaseUrl {
     pub(crate) fn parse(raw: &str) -> Result<Self, BuildError> {
@@ -34,9 +38,15 @@ impl CompatibleBaseUrl {
             return Err(BuildError::InvalidBaseUrl);
         }
         let mut url = Url::parse(raw).map_err(|_| BuildError::InvalidBaseUrl)?;
-        if !matches!(url.scheme(), "http" | "https")
-            || url.host().is_none()
-            || url.cannot_be_a_base()
+        let scheme = match url.scheme() {
+            "http" => address::Scheme::Http,
+            "https" => address::Scheme::Https,
+            _ => return Err(BuildError::InvalidBaseUrl),
+        };
+        let Some(host) = url.host() else {
+            return Err(BuildError::InvalidBaseUrl);
+        };
+        if url.cannot_be_a_base()
             || !url.username().is_empty()
             || url.password().is_some()
             || url.query().is_some()
@@ -44,17 +54,30 @@ impl CompatibleBaseUrl {
         {
             return Err(BuildError::InvalidBaseUrl);
         }
+        match host {
+            Host::Ipv4(ip) if !address::is_allowed(scheme, IpAddr::V4(ip)) => {
+                return Err(BuildError::InvalidBaseUrl);
+            }
+            Host::Ipv6(ip) if !address::is_allowed(scheme, IpAddr::V6(ip)) => {
+                return Err(BuildError::InvalidBaseUrl);
+            }
+            Host::Ipv4(_) | Host::Ipv6(_) | Host::Domain(_) => {}
+        }
         let trimmed = url.path().trim_end_matches('/').to_owned();
         url.set_path(&trimmed);
-        Ok(Self(url))
+        Ok(Self { url, scheme })
     }
 
     pub(crate) fn as_str(&self) -> &str {
-        self.0.as_str()
+        self.url.as_str()
+    }
+
+    pub(crate) const fn scheme(&self) -> address::Scheme {
+        self.scheme
     }
 
     pub(crate) fn endpoint(&self, segment: &str) -> Url {
-        let mut url = self.0.clone();
+        let mut url = self.url.clone();
         let trimmed = url.path().trim_end_matches('/');
         url.set_path(&format!("{trimmed}/{segment}"));
         url

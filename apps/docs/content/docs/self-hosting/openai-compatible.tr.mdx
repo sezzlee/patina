@@ -9,15 +9,15 @@ Bu kılavuz, kendi model sunucunu Patina'ya **OpenAI uyumlu sunucu** bağlantıs
 
 - **Akışlı OpenAI Responses API.** Worker'lar `POST <baseUrl>/responses` ucunu `stream: true` ile çağırır. Chat Completions ucu kullanılmaz.
 - **Model listesi.** API, anahtarı doğrulamak ve model kimliklerini almak için `GET <baseUrl>/models` ucunu çağırır.
-- **Hem API hem worker erişimi.** API bağlantıyı eklerken ve kontrol ederken, worker'lar ise run sırasında bu adrese bağlanır. Docker Compose içinde `localhost` sunucu makineyi değil konteynerin kendisini gösterir; bunun yerine erişilebilir bir özel IP adresi (örneğin `http://192.0.2.10:8080/v1`) ya da ortak Docker ağındaki servis adını kullan.
-- **Geçerli temel adres.** `http://` veya `https://` ile başlamalıdır (özel ağda düz HTTP kabul edilir), genellikle `/v1` ile biter; kullanıcı adı, parola, sorgu dizesi veya `#` parçası içeremez ve en fazla 2.048 bayt olabilir.
+- **Hem API hem worker erişimi.** API bağlantıyı eklerken ve kontrol ederken, worker'lar ise run sırasında bu adrese bağlanır. Docker Compose içinde `localhost` sunucu makineyi değil konteynerin kendisini gösterir; bunun yerine erişilebilir bir özel IP adresi (örneğin `http://192.168.1.10:8080/v1`) ya da ortak Docker ağındaki servis adını kullan.
+- **Geçerli temel adres.** `http://` veya `https://` ile başlamalıdır (genellikle `/v1` ile biter); kullanıcı adı, parola, sorgu dizesi veya `#` parçası içeremez ve en fazla 2.048 bayt olabilir. Düz `http://` yalnızca yerel, özel ve Tailscale adresleri için kabul edilir, herkese açık sunucular için `https://` gerekir; bağlantı yerel, bulut meta veri ve diğer ayrılmış aralıklar her iki şemada da reddedilir. Patina çözümlenen tüm adresleri her bağlantıda kontrol eder, yönlendirmeleri izlemez ve `HTTP_PROXY` ile `HTTPS_PROXY` ayarlarını kullanmaz.
 - **API anahtarı değeri.** Patina görünür ASCII karakterlerden oluşan 20 ile 512 karakter arası bir değer ister. Sunucun anahtar kontrolü yapmıyorsa en az 20 karakterlik uydurma bir değer gir.
 
 ## Bağlantıyı ekle
 
 1. Yönetim panelinde **Sağlayıcılar** sayfasını aç ve **Bağlantı ekle** → **API anahtarı** → **OpenAI uyumlu sunucu** yolunu seç.
 2. Bağlantıya bir ad ver.
-3. Sunucunun **Temel adres** bilgisini (örneğin `http://192.0.2.10:8080/v1`) ve **Anahtar** değerini girip **Doğrula, kaydet** de.
+3. Sunucunun **Temel adres** bilgisini (örneğin `http://192.168.1.10:8080/v1`) ve **Anahtar** değerini girip **Doğrula, kaydet** de.
 
 Temel adres kaydedildikten sonra değiştirilemez. Başka bir adres için yeni bir bağlantı eklemen gerekir.
 

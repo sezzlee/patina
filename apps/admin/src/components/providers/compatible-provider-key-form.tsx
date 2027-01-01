@@ -108,7 +108,7 @@ export function CompatibleProviderKeyForm({
             id={baseUrlId}
             type="text"
             inputMode="url"
-            placeholder="http://192.0.2.10:8080/v1"
+            placeholder="http://192.168.1.10:8080/v1"
             value={baseUrl}
             autoComplete="off"
             autoCorrect="off"
