@@ -108,7 +108,7 @@ async fn ready_native(fixture: &Fixture) -> TestResult<ClaimedRun> {
         LEASE,
         QUEUE,
         Some(BoxHosting {
-            max_lifetime_ms: 86_400_000,
+            max_lifetime_ms: 600_000,
             named_network: false,
         }),
     )
@@ -252,10 +252,14 @@ async fn on_demand_handover_resumes_one_mutation_and_loss_requires_attention() -
 
 #[tokio::test]
 async fn on_demand_run_without_a_deadline_claims_its_prepared_box() -> TestResult {
+    use patina_store::{
+        box_capacity::{BoxHosting, Dispatch},
+        test_support::dispatch_run,
+    };
     let fixture = sandbox_fixture("on_demand").await?;
     let id = fixture.enqueue(None).await?;
     let (first, provider) = park_native(&fixture).await?;
-    let outlasts_slice: bool = query_scalar(
+    let outlasts_minimum: bool = query_scalar(
         "SELECT execution_deadline_at > now() + $3 * interval '1 ms'
          FROM run WHERE (application_id,id)=($1,$2)",
     )
@@ -264,7 +268,37 @@ async fn on_demand_run_without_a_deadline_claims_its_prepared_box() -> TestResul
     .bind(patina_store::box_capacity::LEASE_SLICE_MS)
     .fetch_one(&fixture.pool)
     .await?;
-    assert!(outlasts_slice);
+    assert!(outlasts_minimum);
+    let worker = fixture.registration(true).await?;
+    let too_short = dispatch_run(
+        &fixture.pool,
+        &worker,
+        Some(fixture.app),
+        LEASE,
+        QUEUE,
+        Some(BoxHosting {
+            max_lifetime_ms: 599_999,
+            named_network: false,
+        }),
+    )
+    .await?;
+    assert!(matches!(too_short, Dispatch::Idle));
+    worker
+        .publish_box_capacity(
+            &fixture.pool,
+            WorkerBoxCapacity {
+                sample: None,
+                max_run_ms: Some(600_000),
+                named_network: false,
+                available: Some(true),
+            },
+            60_000,
+        )
+        .await?;
+    assert_eq!(
+        fail_unhostable_box_runs(&fixture.pool, Some(fixture.app)).await?,
+        0
+    );
     resume_native(&fixture, &first, &provider, false).await
 }
 

@@ -219,9 +219,8 @@ pub async fn expire_queued_runs(
     retire_maintenance(tx, written).await
 }
 
-/// Fails queued box runs whose deadline exceeds what every live worker's launcher
-/// can host. Without any published box capacity nothing is failed, and such runs
-/// wait for the queue timeout as before.
+/// Fails box runs when no live launcher meets the minimum lifetime or
+/// network requirement. Without published capacity the runs keep waiting.
 pub async fn fail_unhostable_box_runs(
     pool: &PgPool,
     application: Option<ApplicationId>,

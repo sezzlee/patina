@@ -34,15 +34,17 @@ impl Worker {
         candidate: &BoxCandidate,
     ) {
         let session = candidate.session_box.as_deref();
-        if candidate.deadline_ms.is_some() || candidate.execution_deadline_at.is_some() {
+        if !ready.capped {
             return self.process(run, interrupt, Some(ready), session).await;
         }
-        // Heartbeats cannot extend the runner's hard lease. Renew work
-        // through the same checkpoint as a restart before the slice ends.
+        // Heartbeats cannot extend the hard lease. Leave time to checkpoint
+        // and release the box before the launcher revokes it.
         let handover = interrupt.child_token();
         let process = self.process(run, &handover, Some(ready), session);
         tokio::pin!(process);
-        let renew_by = ready.deadline - self.timing.abort_grace - Duration::from_secs(5);
+        let renew_by = ready.deadline
+            - self.timing.abort_grace
+            - Duration::from_millis(patina_execution::launcher::LEASE_CLEANUP_MARGIN_MS);
         if timeout_at(renew_by, &mut process).await.is_err() {
             handover.cancel();
             process.await;

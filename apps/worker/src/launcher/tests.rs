@@ -5,7 +5,10 @@ use patina_execution::{
     ClientMessage, DIAGNOSTIC_STDERR, DIAGNOSTIC_STDOUT, FrameCodec, LeaseIdentity, LeaseToken,
     Operation, OperationOutcome, OutputChunk, ServerMessage, receive, send,
 };
-use patina_store::{box_capacity::BoxCandidate, execution::RunFence};
+use patina_store::{
+    box_capacity::{BoxBudget, BoxCandidate},
+    execution::RunFence,
+};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::UnixListener,
@@ -194,8 +197,8 @@ async fn preclaim_box_reservations_request_release_on_every_exit() {
                 run_id: RunId(Uuid::now_v7()),
                 fence: 7,
             },
-            deadline_ms: Some(1_000),
-            execution_deadline_at: None,
+            budget: BoxBudget::BeforeClaim(1_000),
+            max_run_ms: 30_000,
             network_hosts: vec!["example.com".to_owned()],
             session_box: None,
         };

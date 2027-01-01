@@ -19,24 +19,17 @@ async fn heartbeat_scenario(
     let listener = UnixListener::bind(&socket.0).unwrap();
     let capacity = LauncherCapacity::fixture(LauncherClient::new(socket.0.clone(), TOKEN).unwrap());
     let incarnation = Uuid::now_v7();
-    let candidate = BoxCandidate {
-        preparation_id: Uuid::now_v7(),
-        identity: RunFence {
-            application_id: ApplicationId(Uuid::now_v7()),
-            run_id: RunId(Uuid::now_v7()),
-            fence: 7,
-        },
-        deadline_ms,
-        execution_deadline_at: None,
-        network_hosts: Vec::new(),
-        session_box: None,
+    let fence = RunFence {
+        application_id: ApplicationId(Uuid::now_v7()),
+        run_id: RunId(Uuid::now_v7()),
+        fence: 7,
     };
     let deadline = Instant::now() + Duration::from_secs(5);
     let (renewals_done, renewed) = oneshot::channel();
     let server = async {
         let (created, sent) = serve_heartbeat_setup(
             &listener,
-            candidate.identity,
+            fence,
             incarnation,
             renewable.then_some(HEARTBEAT_MS),
             create_delay,
@@ -86,6 +79,18 @@ async fn heartbeat_scenario(
     };
     let worker = async {
         let available = capacity.available().await.unwrap();
+        let candidate = BoxCandidate {
+            preparation_id: Uuid::now_v7(),
+            identity: fence,
+            budget: match deadline_ms {
+                Some(ms) => BoxBudget::BeforeClaim(i64::from(ms)),
+                None => BoxBudget::Until(chrono::Utc::now() + chrono::TimeDelta::hours(1)),
+            },
+            max_run_ms: available.hosting.max_lifetime_ms,
+            network_hosts: Vec::new(),
+            session_box: None,
+        };
+        let started = Instant::now();
         let ready = capacity
             .prepare(
                 &candidate,
@@ -97,8 +102,9 @@ async fn heartbeat_scenario(
             .await
             .unwrap();
         if deadline_ms.is_none() {
-            let remaining = ready.deadline.saturating_duration_since(Instant::now());
-            assert!((Duration::from_mins(10)..=Duration::from_mins(13)).contains(&remaining));
+            let maximum = Duration::from_secs(750);
+            assert!(ready.deadline >= started + maximum);
+            assert!(ready.deadline <= Instant::now() + maximum);
         }
         renewed.await.unwrap();
         if statuses.last().is_some_and(|status| *status != "200 OK") {

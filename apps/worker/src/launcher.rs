@@ -156,9 +156,12 @@ impl LauncherClient {
         lease_deadline: Instant,
         request_deadline: Instant,
     ) -> Result<(CreatedLease, Option<SessionBoxInfo>), LauncherError> {
+        // Rounding down could put the launcher's hard stop just before the
+        // worker's deadline. The requested lifetime still caps the lease.
         let remaining = lease_deadline
             .saturating_duration_since(Instant::now())
-            .as_millis();
+            .as_nanos()
+            .div_ceil(1_000_000);
         if remaining == 0 {
             return Err(LauncherError::Timeout);
         }

@@ -24,7 +24,11 @@ Each worker can use one launcher on the same host. Give the worker access to the
 
 For the Python analysis template, qualify spreadsheet workloads at the configured per-box memory limit and deploy the rebuilt digest to both sides. See the [offline check](../../deploy/executor-rust/README.md#build-and-stage).
 
-Set `LAUNCHER_MAX_LIFETIME_MS` to cover the run deadline plus 5000 ms for cleanup. The launcher allows up to 150 seconds separately for initial box creation and attachment. The worker renews the lease by heartbeat without extending the run deadline. If `GET /v1/health` does not report `deadline_limited: true`, the worker reserves 150 seconds inside the lifetime cap instead of the 5000 ms margin.
+The example sets `LAUNCHER_MAX_LIFETIME_MS` to `86405000` for 24 hours of execution and 5000 ms of cleanup. The launcher allows up to 150 seconds separately for initial box creation and attachment. If `GET /v1/health` does not report `deadline_limited: true`, the worker reserves 150 seconds inside the lifetime cap instead of the 5000 ms margin.
+
+Without a caller deadline, the worker leases a box for the remaining execution or wall time, whichever is shorter. The launcher must offer at least ten minutes of execution, or all the remaining time of a run that has already started, if that is less. If the run outlasts the launcher maximum, the worker leases the maximum and checkpoints the run before expiry so it can continue in another box. With a caller deadline, the remaining time must fit in one lease. If no registered launcher can cover it, the run fails with `unsupported_capability`.
+
+The worker releases the box when the run ends. A missed heartbeat can end the lease early. Heartbeats cannot extend the hard deadline.
 
 ## How dispatch reserves a box
 

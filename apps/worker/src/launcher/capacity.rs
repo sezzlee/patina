@@ -14,7 +14,9 @@ use patina_execution::{
     WireError,
     launcher::{LEASE_CLEANUP_MARGIN_MS, RenewLease, SessionBoxInfo},
 };
-use patina_store::box_capacity::{BOX_PREPARE_TIMEOUT_MS as PREPARE_MS, BoxCandidate, BoxHosting};
+use patina_store::box_capacity::{
+    BOX_PREPARE_TIMEOUT_MS as PREPARE_MS, BoxBudget, BoxCandidate, BoxHosting,
+};
 use patina_store::execution::WorkerBoxCapacity;
 use patina_store::session_boxes::{Reservation, SessionBoxHost};
 use serde::Deserialize;
@@ -265,7 +267,9 @@ impl LauncherCapacity {
     ) -> Result<ReadyBox, LauncherError> {
         let now = Instant::now();
         let prepare_ms = u64::from(PREPARE_MS);
-        let lifetime_ms = preparation_lifetime(candidate, prepare_ms, deadline_limited)?;
+        let max_run_ms = u64::try_from(candidate.max_run_ms).map_err(|_| LauncherError::Request)?;
+        let (lifetime_ms, capped) =
+            preparation_lifetime(candidate.budget, max_run_ms, deadline_limited)?;
         let prepare_deadline = now + Duration::from_millis(prepare_ms.min(lifetime_ms));
         let lease_deadline = now + Duration::from_millis(lifetime_ms);
         let cleanup = BoxLease {
@@ -383,6 +387,8 @@ impl LauncherCapacity {
                 client: Mutex::new(client),
                 lease: cleanup,
                 deadline: lease_deadline,
+                max_run_ms,
+                capped,
             }),
             Err(error) => {
                 cleanup.release().await;
@@ -398,33 +404,24 @@ impl LauncherCapacity {
 }
 
 fn preparation_lifetime(
-    candidate: &BoxCandidate,
-    prepare_ms: u64,
+    budget: BoxBudget,
+    max_run_ms: u64,
     deadline_limited: bool,
-) -> Result<u64, LauncherError> {
-    if let Some(deadline) = candidate.execution_deadline_at {
-        let remaining = u64::try_from((deadline - chrono::Utc::now()).num_milliseconds())
-            .map_err(|_| LauncherError::Revoked)?;
-        Ok(remaining.saturating_add(if deadline_limited {
-            LEASE_CLEANUP_MARGIN_MS
-        } else {
-            0
-        }))
+) -> Result<(u64, bool), LauncherError> {
+    let (remaining, preparation) = match budget {
+        BoxBudget::BeforeClaim(ms) => (ms, u64::from(PREPARE_MS)),
+        BoxBudget::Until(at) => ((at - chrono::Utc::now()).num_milliseconds(), 0),
+    };
+    let remaining = u64::try_from(remaining).map_err(|_| LauncherError::Revoked)?;
+    let cleanup = if deadline_limited {
+        LEASE_CLEANUP_MARGIN_MS
     } else {
-        // The first claim starts the execution clock after box preparation.
-        let execution = u64::try_from(
-            candidate
-                .deadline_ms
-                .unwrap_or(patina_store::box_capacity::LEASE_SLICE_MS),
-        )
-        .map_err(|_| LauncherError::Request)?;
-        let cleanup = if deadline_limited {
-            LEASE_CLEANUP_MARGIN_MS
-        } else {
-            0
-        };
-        Ok(execution + prepare_ms + cleanup)
-    }
+        0
+    };
+    Ok((
+        remaining.min(max_run_ms) + preparation + cleanup,
+        remaining > max_run_ms,
+    ))
 }
 
 fn positive(key: &'static str) -> Result<u32, &'static str> {
@@ -508,6 +505,8 @@ pub struct ReadyBox {
     client: Mutex<Client>,
     lease: BoxLease,
     pub deadline: Instant,
+    max_run_ms: u64,
+    pub capped: bool,
 }
 
 impl ReadyBox {
@@ -549,14 +548,21 @@ impl ReadyBox {
         self.retained.get().is_some()
     }
 
-    pub async fn bind_deadline(&self, heartbeat_ms: u64, run_ms: u64) -> Result<(), LauncherError> {
+    pub async fn bind_deadline(
+        &mut self,
+        heartbeat_ms: u64,
+        run_ms: u64,
+    ) -> Result<(), LauncherError> {
+        // Binding applies the launcher limit again, without the preparation allowance.
+        let bound_ms = run_ms.min(self.max_run_ms) + LEASE_CLEANUP_MARGIN_MS;
+        let bound = Instant::now() + Duration::from_millis(bound_ms);
         let request = RenewLease {
             application_id: self.identity.application_id,
             run_id: self.identity.run_id,
             fence: self.identity.fence,
             launcher_incarnation: self.identity.launcher_incarnation,
             extend_ms: heartbeat_ms,
-            remaining_run_ms: Some(run_ms.saturating_add(LEASE_CLEANUP_MARGIN_MS)),
+            remaining_run_ms: Some(bound_ms),
         };
         self.lease
             .launcher
@@ -567,6 +573,8 @@ impl ReadyBox {
                     .min(Instant::now() + Duration::from_millis(heartbeat_ms) / 3),
             )
             .await?;
+        self.deadline = self.deadline.min(bound);
+        self.capped = run_ms > self.max_run_ms;
         Ok(())
     }
 
