@@ -450,6 +450,29 @@ async fn compatible_provider_classifies_http_400_context_overflow() {
 }
 
 #[tokio::test]
+async fn compatible_provider_redacts_a_key_the_generic_filter_only_partly_matches() {
+    let key = "sk-a/9f8e7d6c5b4a39281706";
+    let body = json!({"error": {"message": format!("Unknown token {key}")}});
+    let server = Server::start(move |_| Reply::json(StatusCode::UNAUTHORIZED, &body)).await;
+    let provider =
+        OpenAiRunProvider::openai_compatible(&format!("{}/v1", server.base), ApiKey::new(key))
+            .unwrap();
+    let Err(error) = provider
+        .stream(
+            &ModelConfig::new("gpt-oss-20b"),
+            "",
+            &[Message::user().with_text("hi")],
+            &[],
+        )
+        .await
+    else {
+        panic!("expected unauthorized rejection");
+    };
+    let debug = format!("{error:?}");
+    assert!(!debug.contains("9f8e7d6c5b4a39281706"), "{debug}");
+}
+
+#[tokio::test]
 async fn compatible_provider_redacts_echoed_key_from_rejection_fields() {
     // 24-character key with no vendor prefix so the generic credential regex does not catch it.
     let key = "local9a8b7c6d5e4f3a2b1c0";

@@ -85,13 +85,12 @@ impl Rejection {
         let message = field("message")
             .and_then(Value::as_str)
             .filter(|message| !payload_parameter && !echoes_request(message, request))
-            .and_then(redact)
+            // The generic filter can remove part of the key and hide the rest from an exact match.
             .map(|message| match secret {
-                Some(secret) if message.contains(secret) => {
-                    std::borrow::Cow::Owned(message.replace(secret, "[redacted]"))
-                }
-                _ => message,
+                Some(secret) => message.replace(secret, "[redacted]"),
+                None => message.to_owned(),
             })
+            .and_then(|message| redact(&message).map(std::borrow::Cow::into_owned))
             .map(|message| {
                 message
                     .chars()
