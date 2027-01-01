@@ -19,6 +19,7 @@ use tokio_util::{
     sync::CancellationToken,
 };
 
+use crate::box_tools::jobs::Jobs;
 use crate::{box_tools, child, results::Results, workspace::Agent};
 
 pub(crate) const OUTPUT_BACKLOG: usize = 4;
@@ -67,6 +68,8 @@ pub(crate) async fn serve(
     send(&mut writer, lease, ServerMessage::Ready, attach_deadline).await?;
     let (outgoing, frames) = mpsc::channel(OUTPUT_BACKLOG);
     let revoked = CancellationToken::new();
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
     let mut session = Session {
         reader,
         lease,
@@ -79,27 +82,36 @@ pub(crate) async fn serve(
         remaining_result_bytes: MAX_RUN_RESULT_BYTES,
         remaining_skill_bytes: skill::MAX_PACKAGE_BYTES,
     };
-    let protocol = session.run(&revoked);
-    tokio::pin!(protocol);
-    tokio::select! {
-        biased;
-        result = &mut protocol => result,
-        result = async {
-            tokio::select! {
-                biased;
-                () = revoked.cancelled() => Ok(()),
-                result = write_frames(&mut writer, lease, lease_deadline, limits, frames) => result,
+    let mut jobs = Jobs::new(
+        session.results.clone().map(|results| (results, lease)),
+        revoked.clone(),
+    );
+    let result = {
+        let protocol = session.run(&revoked, &mut jobs);
+        tokio::pin!(protocol);
+        tokio::select! {
+            biased;
+            result = &mut protocol => result,
+            result = async {
+                tokio::select! {
+                    biased;
+                    () = revoked.cancelled() => Ok(()),
+                    _ = terminate.recv() => Ok(()),
+                    _ = interrupt.recv() => Ok(()),
+                    result = write_frames(&mut writer, lease, lease_deadline, limits, frames) => result,
+                }
+            } => {
+                drop(writer);
+                revoked.cancel();
+                let protocol_result = protocol.await;
+                if matches!(protocol_result, Err(RunnerError::Cleanup)) || result.is_ok() {
+                    protocol_result
+                } else { result }
             }
-        } => {
-            drop(writer);
-            revoked.cancel();
-            let protocol_result = protocol.await;
-            if matches!(protocol_result, Err(RunnerError::Cleanup)) || result.is_ok() {
-                return protocol_result;
-            }
-            result
         }
-    }
+    };
+    jobs.shutdown().await?;
+    result
 }
 
 struct Session<R> {
@@ -121,7 +133,11 @@ enum Delivery<'a> {
 }
 
 impl<R: AsyncRead + Unpin> Session<R> {
-    async fn run(&mut self, revoked: &CancellationToken) -> Result<(), RunnerError> {
+    async fn run(
+        &mut self,
+        revoked: &CancellationToken,
+        jobs: &mut Jobs,
+    ) -> Result<(), RunnerError> {
         let mut last_id = 0;
         loop {
             let message = tokio::select! {
@@ -201,7 +217,7 @@ impl<R: AsyncRead + Unpin> Session<R> {
                             )
                             .await?;
                         }
-                        operation => self.execute(call, operation, revoked).await?,
+                        operation => self.execute(call, operation, revoked, jobs).await?,
                     }
                     last_id = operation_id;
                 }
@@ -332,6 +348,7 @@ impl<R: AsyncRead + Unpin> Session<R> {
         call: child::Call,
         operation: Operation,
         revoked: &CancellationToken,
+        jobs: &mut Jobs,
     ) -> Result<(), RunnerError> {
         let operation_id = call.operation_id;
         let outgoing = self.outgoing.clone();
@@ -342,6 +359,16 @@ impl<R: AsyncRead + Unpin> Session<R> {
         let mut stop = Some(stop);
         let operation = async {
             match operation {
+                Operation::Job(request) => {
+                    enqueue(
+                        &outgoing,
+                        ServerMessage::Accepted { operation_id },
+                        deadline_within(call.lease_deadline, call.limits.stall),
+                    )
+                    .await?;
+                    let outcome = Box::pin(jobs.execute(&options, request, call, stopped)).await?;
+                    box_tools::send_result(outcome, &outgoing, call, revoked).await
+                }
                 Operation::Diagnostic => {
                     child::run(command(), &outgoing, call, stopped, revoked).await
                 }

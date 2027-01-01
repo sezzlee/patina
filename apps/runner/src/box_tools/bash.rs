@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::{os::unix::process::ExitStatusExt, path::Path};
 
 use patina_execution::{
     CancelReason, LeaseIdentity, OperationId, OperationOutcome, RESULTS_DIRECTORY,
@@ -10,7 +10,7 @@ use rustix::{
     process::{Pid, WaitId, WaitIdOptions, waitid},
 };
 use tokio::{
-    io::{AsyncRead, AsyncReadExt},
+    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
     process::{Child, Command},
     sync::oneshot,
     time::{Instant, sleep, sleep_until, timeout_at},
@@ -35,7 +35,126 @@ const ENVIRONMENT: &[(&str, &str)] = &[
 // Allow for status and coverage metadata even when both byte counters are large.
 const RESULT_OVERHEAD: usize = 384;
 const SAVED_PATH_FIELD: &str = r#","saved_path":"""#;
-const SAVED_STREAM_BYTES: usize = 1024 * 1024;
+const SAVED_STREAM_BYTES: usize = patina_execution::MAX_CAPTURE_BYTES;
+
+pub(super) struct Process {
+    child: Child,
+    control: Option<tokio::net::UnixStream>,
+}
+
+pub(super) struct Prepared {
+    command: Command,
+    directory: rustix::fd::OwnedFd,
+    supervised: bool,
+}
+
+pub(super) async fn spawn(prepared: Prepared, call: Call) -> Result<Option<Process>, RunnerError> {
+    use rustix::fd::OwnedFd;
+    use std::{os::unix::net::UnixStream, process::Stdio};
+    let Prepared {
+        mut command,
+        directory,
+        supervised,
+    } = prepared;
+    if !supervised {
+        return Ok(child::spawn(command, ENVIRONMENT)
+            .ok()
+            .map(|child| Process {
+                child,
+                control: None,
+            }));
+    }
+    let (parent, supervisor) = UnixStream::pair()?;
+    parent.set_nonblocking(true)?;
+    let mut control = tokio::net::UnixStream::from_std(parent)?;
+    let Ok(mut child) = command
+        .env_clear()
+        .envs(ENVIRONMENT.iter().copied())
+        .stdin(OwnedFd::from(supervisor))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+    else {
+        return Ok(None);
+    };
+    drop(command);
+    drop(directory);
+    match timeout_at(
+        deadline_within(call.lease_deadline, call.limits.stall),
+        control.read_u8(),
+    )
+    .await
+    {
+        Ok(Ok(1)) => Ok(Some(Process {
+            child,
+            control: Some(control),
+        })),
+        Ok(Ok(0)) if child.wait().await.is_ok_and(|status| status.success()) => Ok(None),
+        _ => Err(RunnerError::Cleanup),
+    }
+}
+
+pub(super) fn prepare(
+    root: &Path,
+    agent: Option<Agent>,
+    input: &Bash,
+) -> Result<Prepared, ErrorCode> {
+    input.validate()?;
+    let path = input.cwd.as_path();
+    if path.starts_with(RESULTS_DIRECTORY) {
+        return Err(ErrorCode::InvalidPath);
+    }
+    let directory = Root::open(root)?
+        .directory(path)
+        .map_err(|error| match error {
+            ErrorCode::UnsupportedFile => ErrorCode::NotDirectory,
+            other => other,
+        })?;
+    // Linux chdir follows the already validated directory descriptor before exec closes it.
+    #[cfg(target_os = "linux")]
+    let cwd = {
+        use rustix::fd::AsRawFd;
+        std::path::PathBuf::from(format!("/proc/self/fd/{}", directory.as_raw_fd()))
+    };
+    #[cfg(not(target_os = "linux"))]
+    let cwd = root.join(path);
+    #[cfg(target_os = "linux")]
+    let supervised = agent.is_some()
+        && rustix::process::child_subreaper()
+            .map_err(|_| ErrorCode::Io)?
+            .is_some();
+    #[cfg(not(target_os = "linux"))]
+    let supervised = false;
+    let mut command = if let Some(agent) = agent {
+        let mut command = if supervised {
+            let mut command = Command::new("/proc/self/exe");
+            command.arg("--supervise");
+            command
+        } else {
+            Command::new("/usr/bin/setpriv")
+        };
+        command.args([
+            "--no-new-privs",
+            "--clear-groups",
+            "--reuid",
+            &agent.uid.to_string(),
+            "--regid",
+            &agent.gid.to_string(),
+            "--",
+            "/bin/bash",
+        ]);
+        command
+    } else {
+        Command::new("/bin/bash")
+    };
+    command.args(["-c", &input.command]).current_dir(cwd);
+    Ok(Prepared {
+        command,
+        directory,
+        supervised,
+    })
+}
 
 pub(super) async fn run(
     root: &Path,
@@ -48,45 +167,7 @@ pub(super) async fn run(
 ) -> Result<OperationOutcome, RunnerError> {
     let start = Instant::now();
     let deadline = deadline_within(call.deadline, input.timeout());
-    let prepared = input.validate().and_then(|()| {
-        let path = input.cwd.as_path();
-        if path.starts_with(RESULTS_DIRECTORY) {
-            return Err(ErrorCode::InvalidPath);
-        }
-        let directory = Root::open(root)?
-            .directory(path)
-            .map_err(|error| match error {
-                ErrorCode::UnsupportedFile => ErrorCode::NotDirectory,
-                other => other,
-            })?;
-        // Linux chdir follows the already validated directory descriptor before exec closes it.
-        #[cfg(target_os = "linux")]
-        let cwd = {
-            use rustix::fd::AsRawFd;
-            std::path::PathBuf::from(format!("/proc/self/fd/{}", directory.as_raw_fd()))
-        };
-        #[cfg(not(target_os = "linux"))]
-        let cwd = root.join(path);
-        let mut command = if let Some(agent) = agent {
-            let mut command = Command::new("/usr/bin/setpriv");
-            command.args([
-                "--no-new-privs",
-                "--clear-groups",
-                "--reuid",
-                &agent.uid.to_string(),
-                "--regid",
-                &agent.gid.to_string(),
-                "--",
-                "/bin/bash",
-            ]);
-            command
-        } else {
-            Command::new("/bin/bash")
-        };
-        command.args(["-c", &input.command]).current_dir(cwd);
-        Ok((command, directory))
-    });
-    let (command, directory) = match prepared {
+    let prepared = match prepare(root, agent, input) {
         Ok(prepared) => prepared,
         Err(code) => return Ok(outcome(ToolResult::Error { code }, call.max_output_bytes)),
     };
@@ -102,10 +183,8 @@ pub(super) async fn run(
     } else if Instant::now() >= deadline {
         OperationOutcome::TimedOut
     } else {
-        let spawned = child::spawn(command, ENVIRONMENT);
-        drop(directory);
-        match spawned {
-            Ok(mut child) => {
+        match spawn(prepared, call).await? {
+            Some(mut child) => {
                 supervise(
                     &mut child,
                     call,
@@ -116,7 +195,7 @@ pub(super) async fn run(
                 )
                 .await?
             }
-            Err(_) => OperationOutcome::StartFailed,
+            None => OperationOutcome::StartFailed,
         }
     };
     let (status, exit_code, signal) = match completion {
@@ -148,14 +227,15 @@ fn outcome(result: ToolResult, budget: usize) -> OperationOutcome {
     }
 }
 
-async fn supervise(
-    child: &mut Child,
+pub(super) async fn supervise(
+    process: &mut Process,
     call: Call,
     deadline: Instant,
     mut stopped: oneshot::Receiver<CancelReason>,
     abandoned: &CancellationToken,
-    (stdout, stderr): (&mut Capture, &mut Capture),
+    (stdout, stderr): (&mut impl Sink, &mut impl Sink),
 ) -> Result<OperationOutcome, RunnerError> {
+    let child = &mut process.child;
     let group = child::group(child)?;
     let stdout_pipe = child.stdout.take().ok_or(RunnerError::Cleanup)?;
     let stderr_pipe = child.stderr.take().ok_or(RunnerError::Cleanup)?;
@@ -171,7 +251,7 @@ async fn supervise(
             () = abandoned.cancelled() => break Ok(Some(CancelReason::Cancelled)),
             reason = &mut stopped => break Ok(Some(reason.unwrap_or(CancelReason::Cancelled))),
             () = sleep_until(deadline) => break Ok(Some(CancelReason::Deadline)),
-            exited = leader_exited(group) => break exited.map(|()| None),
+            exited = leader_exited(group, &mut process.control) => break exited.map(|()| None),
             result = &mut drain, if !drained => {
                 drained = true;
                 if let Err(error) = result {
@@ -180,17 +260,51 @@ async fn supervise(
             }
         }
     };
-    let cleanup_deadline = deadline_within(
-        call.lease_deadline,
-        call.limits.kill_grace.saturating_add(call.limits.stall),
-    );
-    let grace_end = if matches!(completion, Ok(None)) {
-        Instant::now()
-    } else {
+    let cleanup_deadline = Instant::now()
+        .checked_add(call.limits.kill_grace.saturating_add(call.limits.stall))
+        .ok_or(RunnerError::Cleanup)?;
+    let stopping = !matches!(completion, Ok(None));
+    let grace_end = if stopping {
         call.deadline
+    } else {
+        Instant::now()
     };
-    let status = child::terminate(child, group, call, grace_end).await?;
-    confirm_stopped(group, cleanup_deadline).await?;
+    let cleanup = async {
+        let Some(control) = &mut process.control else {
+            let status = child::terminate(child, group, call, grace_end).await?;
+            confirm_stopped(group, cleanup_deadline).await?;
+            return Ok(status);
+        };
+        if stopping {
+            if control.write_u8(1).await.is_ok() {
+                sleep_until(deadline_within(grace_end, call.limits.kill_grace)).await;
+            }
+            let _ = control.shutdown().await;
+        }
+        let Ok(Ok(status)) = timeout_at(cleanup_deadline, child.wait()).await else {
+            return Err(RunnerError::Cleanup);
+        };
+        if !status.success() {
+            return Err(RunnerError::Cleanup);
+        }
+        if stopping {
+            control.read_u8().await.map_err(|_| RunnerError::Cleanup)?;
+        }
+        Ok(std::process::ExitStatus::from_raw(
+            control.read_i32().await.map_err(|_| RunnerError::Cleanup)?,
+        ))
+    };
+    // A TERM handler may write more than a pipe buffer before it can exit.
+    tokio::pin!(cleanup);
+    let status = tokio::select! {
+        result = &mut cleanup => result?,
+        result = &mut drain, if !drained => {
+            drained = true;
+            let status = cleanup.await?;
+            result?;
+            status
+        }
+    };
     if !drained {
         timeout_at(cleanup_deadline, drain)
             .await
@@ -202,7 +316,18 @@ async fn supervise(
     }
 }
 
-async fn leader_exited(group: Pid) -> Result<(), RunnerError> {
+async fn leader_exited(
+    group: Pid,
+    control: &mut Option<tokio::net::UnixStream>,
+) -> Result<(), RunnerError> {
+    if let Some(control) = control {
+        // Start the cleanup deadline at Bash exit, even if an orphan still owns a pipe.
+        return control
+            .read_u8()
+            .await
+            .map(|_| ())
+            .map_err(|_| RunnerError::Cleanup);
+    }
     // Observe the leader's exit even when descendants still hold the pipes.
     let options = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT | WaitIdOptions::NOHANG;
     loop {
@@ -215,25 +340,15 @@ async fn leader_exited(group: Pid) -> Result<(), RunnerError> {
 }
 
 async fn confirm_stopped(group: Pid, deadline: Instant) -> Result<(), RunnerError> {
-    #[cfg(target_os = "linux")]
-    let adopted = rustix::process::child_subreaper()
-        .map_err(|_| RunnerError::Cleanup)?
-        .is_some();
     timeout_at(deadline, async {
         #[cfg(target_os = "linux")]
-        if adopted {
-            use rustix::process::{WaitOptions, wait};
-            // The runner owns one child tree at a time. An escaped orphan becomes its child.
-            loop {
-                match wait(WaitOptions::NOHANG) {
-                    Err(Errno::CHILD) => break,
-                    Ok(Some(_)) | Err(Errno::INTR) => tokio::task::yield_now().await,
-                    Ok(None) => {
-                        kill_children().map_err(|_| RunnerError::Cleanup)?;
-                        sleep(child::PROCESS_POLL_INTERVAL).await;
-                    }
-                    Err(_) => return Err(RunnerError::Cleanup),
-                }
+        loop {
+            use rustix::process::{WaitOptions, waitpgid};
+            match waitpgid(group, WaitOptions::NOHANG) {
+                Err(Errno::CHILD) => break,
+                Ok(Some(_)) | Err(Errno::INTR) => tokio::task::yield_now().await,
+                Ok(None) => sleep(child::PROCESS_POLL_INTERVAL).await,
+                Err(_) => return Err(RunnerError::Cleanup),
             }
         }
         child::wait_group_absent(group).await
@@ -242,55 +357,13 @@ async fn confirm_stopped(group: Pid, deadline: Instant) -> Result<(), RunnerErro
     .map_err(|_| RunnerError::Cleanup)?
 }
 
-/// Kills only direct children: each death hands its own children to the runner for the next pass.
-#[cfg(target_os = "linux")]
-fn kill_children() -> std::io::Result<()> {
-    let runner = std::process::id().to_string();
-    for entry in std::fs::read_dir("/proc")? {
-        let entry = entry?;
-        let Some(pid) = entry
-            .file_name()
-            .to_str()
-            .and_then(|name| name.parse().ok())
-            .and_then(Pid::from_raw)
-        else {
-            continue;
-        };
-        let Ok(stat) = std::fs::read(entry.path().join("stat")) else {
-            continue;
-        };
-        if parent(&stat) == Some(runner.as_bytes()) {
-            // The runner has not reaped this child, so its ID cannot be recycled.
-            let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
-        }
-    }
-    Ok(())
+pub(super) trait Sink: Send {
+    fn drain(
+        &mut self,
+        pipe: impl AsyncRead + Unpin + Send,
+    ) -> impl Future<Output = std::io::Result<()>> + Send;
 }
-
-#[cfg(target_os = "linux")]
-fn parent(stat: &[u8]) -> Option<&[u8]> {
-    // The command name may itself contain spaces and parentheses.
-    let name_end = stat.iter().rposition(|byte| *byte == b')')?;
-    stat[name_end + 1..].split(|byte| *byte == b' ').nth(2)
-}
-
-struct Capture {
-    head: Vec<u8>,
-    tail: Vec<u8>,
-    observed: u64,
-    eof: bool,
-}
-
-impl Capture {
-    fn empty() -> Self {
-        Self {
-            head: Vec::new(),
-            tail: Vec::new(),
-            observed: 0,
-            eof: true,
-        }
-    }
-
+impl Sink for Capture {
     async fn drain(&mut self, mut pipe: impl AsyncRead + Unpin) -> std::io::Result<()> {
         self.eof = false;
         let mut buffer = [0; 4096];
@@ -307,6 +380,23 @@ impl Capture {
             if self.tail.len() > 2 * BASH_PREVIEW_BYTES {
                 self.tail.drain(..self.tail.len() - BASH_PREVIEW_BYTES);
             }
+        }
+    }
+}
+struct Capture {
+    head: Vec<u8>,
+    tail: Vec<u8>,
+    observed: u64,
+    eof: bool,
+}
+
+impl Capture {
+    fn empty() -> Self {
+        Self {
+            head: Vec::new(),
+            tail: Vec::new(),
+            observed: 0,
+            eof: true,
         }
     }
 

@@ -1,5 +1,6 @@
 use std::{path::Path, time::Duration};
 
+use crate::jobs::{JobCursor, JobError, JobStatus, JobStream};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -160,7 +161,7 @@ pub struct Glob {
     pub cursor: Option<String>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Bash {
     pub command: String,
@@ -223,6 +224,21 @@ pub struct BashStream {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "tool", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ToolResult {
+    Job {
+        status: JobStatus,
+    },
+    Jobs {
+        jobs: Vec<JobStatus>,
+    },
+    JobOutput {
+        status: JobStatus,
+        cursor: JobCursor,
+        stdout: JobStream,
+        stderr: JobStream,
+    },
+    JobError {
+        error: JobError,
+    },
     Read {
         revision: String,
         lines: Vec<ReadLine>,

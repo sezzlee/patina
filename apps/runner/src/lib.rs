@@ -2,6 +2,8 @@ mod box_tools;
 mod child;
 mod results;
 mod session;
+#[cfg(target_os = "linux")]
+pub mod supervisor;
 #[cfg(test)]
 mod tests;
 pub mod workspace;
@@ -77,7 +79,7 @@ async fn run_session(
     rustix::process::set_child_subreaper(Some(rustix::process::Pid::INIT))
         .map_err(io::Error::from)?;
     let (workspace, agent, results_parent) = workspace::prepare()?;
-    match session::serve(
+    let result = session::serve(
         io,
         bootstrap.lease,
         &bootstrap.token,
@@ -91,8 +93,13 @@ async fn run_session(
             results_parent,
         },
     )
-    .await
-    {
+    .await;
+    #[cfg(target_os = "linux")]
+    if matches!(result, Err(RunnerError::Cleanup)) {
+        // All operations have joined. Only abandoned descendants can remain.
+        let _ = supervisor::reap(std::time::Instant::now().checked_add(bootstrap.limits.stall));
+    }
+    match result {
         Ok(()) | Err(RunnerError::Wire(WireError::Disconnected)) => Ok(()),
         Err(error) => Err(error.into()),
     }

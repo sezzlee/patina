@@ -664,6 +664,7 @@ fn scripted_box_tool_result(
         | Operation::DeliverResult { .. }
         | Operation::CacheResult { .. }
         | Operation::FetchResult { .. }
+        | Operation::Job(_)
         | Operation::InstallSkillFile(_) => panic!("unexpected operation"),
     }
 }

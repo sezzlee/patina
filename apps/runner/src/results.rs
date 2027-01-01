@@ -72,6 +72,39 @@ impl Results {
                 remaining.checked_sub(bytes.len())
             })
             .ok()?;
+        let path = self.publish_output(lease, operation_id, stream, bytes);
+        if path.is_none() {
+            self.remaining_saved_bytes
+                .fetch_add(bytes.len(), Ordering::Relaxed);
+        }
+        path
+    }
+
+    pub(crate) fn reserve_output(&self, count: usize) -> usize {
+        self.remaining_saved_bytes
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |remaining| {
+                Some(remaining.saturating_sub(count))
+            })
+            .unwrap_or_default()
+            .min(count)
+    }
+
+    pub(crate) fn saved_file(
+        &self,
+        lease: LeaseIdentity,
+        operation: OperationId,
+        stream: &str,
+    ) -> io::Result<File> {
+        File::open(self.published.join(output_name(lease, operation, stream)))
+    }
+
+    pub(crate) fn publish_output(
+        &self,
+        lease: LeaseIdentity,
+        operation_id: OperationId,
+        stream: &str,
+        bytes: &[u8],
+    ) -> Option<String> {
         let name = output_name(lease, operation_id, stream);
         let path = self.staging.join(&name);
         let written = OpenOptions::new()
@@ -83,8 +116,6 @@ impl Results {
             .and_then(|()| fs::rename(&path, self.published.join(&name)));
         if written.is_err() {
             let _ = fs::remove_file(&path);
-            self.remaining_saved_bytes
-                .fetch_add(bytes.len(), Ordering::Relaxed);
             return None;
         }
         Some(output_path(lease, operation_id, stream))

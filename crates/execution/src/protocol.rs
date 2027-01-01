@@ -11,7 +11,7 @@ use uuid::Uuid;
 pub const MAX_FRAME_BYTES: usize = 256 * 1024;
 pub const MAX_CHUNK_BYTES: usize = 16 * 1024;
 pub const MAX_CAPTURE_BYTES: usize = 1024 * 1024;
-const VERSION: u16 = 4;
+const VERSION: u16 = 5;
 pub const MAX_RESULT_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_RUN_RESULT_BYTES: usize = 32 * 1024 * 1024;
 pub const RESULTS_DIRECTORY: &str = "@results";
@@ -143,6 +143,7 @@ impl<'de> Deserialize<'de> for LeaseToken {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OutputChunk(Vec<u8>);
 
 impl OutputChunk {
@@ -220,6 +221,7 @@ pub enum Operation {
     Write(Write),
     Edit(Edit),
     Bash(Bash),
+    Job(crate::jobs::JobRequest),
     DeliverResult {
         size_bytes: usize,
         sha256: [u8; 32],
