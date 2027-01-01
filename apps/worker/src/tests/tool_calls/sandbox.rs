@@ -643,7 +643,7 @@ fn scripted_box_tool_result(
             size_bytes: 2,
             replacements: 1,
         },
-        Operation::Bash(_) => {
+        Operation::Bash(_) | Operation::BashOrJob { .. } => {
             let stream = |preview: &str| BashStream {
                 preview: preview.to_owned(),
                 capture_complete: true,
@@ -653,6 +653,7 @@ fn scripted_box_tool_result(
                 saved_path: None,
             };
             ToolResult::Bash {
+                promotion_error: None,
                 status: BashStatus::Exited,
                 exit_code: Some(0),
                 signal: None,

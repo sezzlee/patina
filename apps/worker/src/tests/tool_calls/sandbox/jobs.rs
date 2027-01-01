@@ -50,6 +50,7 @@ async fn runner(
             let ClientMessage::Execute {
                 operation_id,
                 operation,
+                timeout_ms,
                 ..
             } = msg
             else {
@@ -191,7 +192,70 @@ async fn runner(
                     .unwrap();
                     continue;
                 }
-                Operation::Bash(_) => OperationOutcome::Mutation {
+                Operation::BashOrJob { id, bash, wait_ms }
+                    if matches!(bash.command.as_str(), "long" | "cross" | "lost") =>
+                {
+                    if bash.command != "long" {
+                        waiting.notify_one();
+                        loop {
+                            match receive(&mut reader, identity, deadline).await {
+                                Ok(ClientMessage::Cancel {
+                                    operation_id: id, ..
+                                }) if id == operation_id => break,
+                                Ok(ClientMessage::Heartbeat) => {}
+                                _ => return,
+                            }
+                        }
+                        if bash.command == "lost" {
+                            return;
+                        }
+                    }
+                    assert_eq!(wait_ms, 30_000);
+                    assert!(
+                        bash.timeout_ms.is_none() && timeout_ms > wait_ms && timeout_ms <= 60_000
+                    );
+                    assert!(entries.iter().all(|s| s.id != id));
+                    let status = JobStatus {
+                        id,
+                        state: JobState::Running,
+                        elapsed_ms: wait_ms,
+                        remaining_ms: timeout_ms - wait_ms,
+                    };
+                    entries.push(status);
+                    outputs.insert(
+                        id,
+                        format!(
+                            "@results/{}",
+                            patina_execution::run_result_filename(
+                                identity.run_id,
+                                operation_id,
+                                "stdout"
+                            )
+                        ),
+                    );
+                    OperationOutcome::Mutation {
+                        result: ToolResult::JobOutput {
+                            status,
+                            cursor: JobCursor {
+                                stdout: 11,
+                                stderr: 0,
+                            },
+                            stdout: JobStream {
+                                data: Some(OutputChunk::new(b"prefix-once".to_vec()).unwrap()),
+                                skipped_bytes: 0,
+                                observed_bytes: 11,
+                                saved_path: None,
+                            },
+                            stderr: JobStream {
+                                data: None,
+                                skipped_bytes: 0,
+                                observed_bytes: 0,
+                                saved_path: None,
+                            },
+                        },
+                    }
+                }
+                Operation::BashOrJob { .. } | Operation::Bash(_) => OperationOutcome::Mutation {
                     result: scripted_box_tool_result(&operation),
                 },
                 _ => panic!("unexpected operation"),
@@ -235,8 +299,10 @@ fn start(id: &str) -> (&str, &str, Value) {
 
 #[tokio::test]
 async fn jobs_share_the_box_report_unread_bytes_once_and_stop_before_success() -> TestResult {
-    let (f, claim) = claim_box_tool_run("full").await?;
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let (f, mut claim) = claim_box_tool_run("full").await?;
+    claim.effective_deadline = None;
+    claim.deadline_ms = Some(60_000);
+    let deadline = Instant::now() + Duration::from_secs(90);
     let (client, task) = runner(claim.fence, deadline, Arc::default(), false).await?;
     let client = tokio::sync::Mutex::new(client);
     let provider = ProviderScript::new(
@@ -260,6 +326,9 @@ async fn jobs_share_the_box_report_unread_bytes_once_and_stop_before_success() -
                     json!({"command":"exit 4","run_in_background":true}),
                 ),
                 ("list", "job_status", json!({})),
+                ("promote", "bash", json!({"command":"long"})),
+                ("next", "job_wait", json!({"id":"job_4","wait_ms":0})),
+                ("hard", "bash", json!({"command":"long","timeout_ms":500})),
             ])),
             Ok(Message::assistant().with_text("done")),
         ],
@@ -294,7 +363,8 @@ async fn jobs_share_the_box_report_unread_bytes_once_and_stop_before_success() -
         [
             (1, "stopped".into(), None),
             (2, "stopped".into(), Some("run ended".into())),
-            (3, "exited".into(), None)
+            (3, "exited".into(), None),
+            (4, "stopped".into(), Some("run ended".into()))
         ]
     );
     let responses = provider.responses.lock().unwrap();
@@ -309,6 +379,10 @@ async fn jobs_share_the_box_report_unread_bytes_once_and_stop_before_success() -
     assert_eq!(data(1, 0)["stdout"]["text"], "");
     assert_eq!(data(1, 1)["id"], "job_2");
     assert_eq!(data(1, 3)["jobs"][2]["code"], 4);
+    assert_eq!(data(1, 4)["id"], "job_4");
+    assert_eq!(data(1, 4)["stdout"]["text"], "prefix-once");
+    assert_eq!(data(1, 5)["stdout"]["text"], "");
+    assert_eq!(data(1, 6)["status"], "exited");
     let prompts = provider.prompts.lock().unwrap();
     assert!(
         prompts
@@ -320,6 +394,58 @@ async fn jobs_share_the_box_report_unread_bytes_once_and_stop_before_success() -
     assert!(notes[1].contains("1 of 4 running"), "{notes:?}");
     assert!(notes[2].contains("job_1") && notes[2].contains("stopped"));
     assert!(notes[2].contains("job_3") && notes[2].contains("exited"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn promotion_crossing_cancel_is_stopped_or_left_uncertain_without_a_reply() -> TestResult {
+    for (command, expected) in [("cross", "cancelled"), ("lost", "needs_attention")] {
+        let (f, mut claim) = claim_box_tool_run("full").await?;
+        claim.effective_deadline = None;
+        claim.deadline_ms = Some(60_000);
+        let deadline = Instant::now() + Duration::from_secs(90);
+        let waiting = Arc::new(Notify::new());
+        let (client, task) = runner(claim.fence, deadline, waiting.clone(), false).await?;
+        let client = tokio::sync::Mutex::new(client);
+        let tools = BoxTools::new(&client, deadline);
+        let provider = ProviderScript::new(
+            &with_agent_tools(patina_tools::box_tools::catalog()?)?,
+            [Ok(turn(&[("one", "bash", json!({"command":command}))]))],
+        );
+        let worker = f.worker_with_grace(None, Duration::from_secs(6));
+        let interrupt = CancellationToken::new();
+        let run = worker.supervise(&claim, &interrupt, |agent| async move {
+            agent
+                .execute_for_box(
+                    ModelSource::ApiKey(&provider),
+                    Some(&tools),
+                    RemoteTools::default(),
+                )
+                .await
+        });
+        let id = claim.fence.run_id;
+        let cancel = async {
+            waiting.notified().await;
+            request_run_cancel(&f.pool, f.scope(), id).await.unwrap();
+        };
+        timeout(Duration::from_secs(12), async { tokio::join!(run, cancel) }).await?;
+        drop(client);
+        task.await?;
+        assert_eq!(f.snapshot(id).await?.status, expected);
+        let rows: Vec<(Option<String>, Option<String>)> = query_as(
+            "SELECT final_status->>'state',stop_reason FROM box_job
+             WHERE (application_id,run_id)=($1,$2)",
+        )
+        .bind(f.app.0)
+        .bind(id.0)
+        .fetch_all(&f.pool)
+        .await?;
+        if command == "cross" {
+            assert_eq!(rows, [(Some("stopped".into()), Some("run ended".into()))]);
+        } else {
+            assert!(rows.is_empty());
+        }
+    }
     Ok(())
 }
 
@@ -473,7 +599,7 @@ async fn on_demand_job_stops_for_input_and_resume_explains_it_without_reusing_it
         &with_agent_tools(Catalog::new(defs)?)?,
         [
             Ok(turn(&[
-                start("one"),
+                ("one", "bash", json!({"command":"long"})),
                 (
                     "ask",
                     "ask_user",
@@ -487,7 +613,7 @@ async fn on_demand_job_stops_for_input_and_resume_explains_it_without_reusing_it
     run_native(&f, &first, &provider, None).await;
     for resumed in [false, true] {
         let claim = ready_native(&f).await?;
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + Duration::from_secs(90);
         let (client, task) = runner(claim.fence, deadline, Arc::default(), false).await?;
         let client = tokio::sync::Mutex::new(client);
         let tools = BoxTools::new(&client, deadline);

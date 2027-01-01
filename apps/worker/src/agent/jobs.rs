@@ -11,7 +11,7 @@ use patina_tools::{
     DispatchOutcome, ToolOutput,
     box_tools::{BASH, JOB_STOP, JOB_WAIT},
 };
-use patina_worker::box_tools::BoxTools;
+use patina_worker::box_tools::{BoxReply, BoxTools};
 use serde_json::{Value, json};
 use std::{
     sync::{PoisonError, atomic::Ordering},
@@ -361,6 +361,59 @@ impl AgentRun<'_> {
         ))
     }
 
+    fn render_page(&self, page: &Page, view: &mut Value, limit: usize) -> DispatchOutcome {
+        let next = page.render(view, limit);
+        let result = success(view, limit);
+        if matches!(result, DispatchOutcome::Succeeded(_)) {
+            self.box_mutation
+                .cursors
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(page.status.id.0, next);
+        }
+        result
+    }
+
+    async fn next_job_number(&self) -> Result<i32, RunError> {
+        let rows = jobs::list(self.pool, self.run.fence).await?;
+        Ok(rows.last().map_or(1, |r| r.number + 1))
+    }
+
+    pub(super) async fn foreground(
+        &self,
+        input: &Value,
+        context: &patina_tools::DispatchContext<'_>,
+    ) -> (DispatchOutcome, Option<i32>) {
+        let Ok(lease) = self.job_lease() else {
+            return (DispatchOutcome::Rejected, None);
+        };
+        match lease.tools.foreground(input, context, lease.until).await {
+            BoxReply::Complete(outcome) => (outcome, None),
+            BoxReply::Promoted {
+                status,
+                cursor,
+                stdout,
+                stderr,
+            } => {
+                let Ok(number) = self.next_job_number().await else {
+                    return (DispatchOutcome::Uncertain, None);
+                };
+                self.box_mutation.open_jobs.store(true, Ordering::Release);
+                let page = Page {
+                    status,
+                    next: cursor,
+                    stdout,
+                    stderr,
+                };
+                let mut view = status_view(number, status);
+                (
+                    self.render_page(&page, &mut view, context.output_limit()),
+                    Some(number),
+                )
+            }
+        }
+    }
+
     async fn start_job(
         &self,
         lease: &Lease<'_>,
@@ -368,12 +421,11 @@ impl AgentRun<'_> {
         input: &Value,
         limit: usize,
     ) -> Result<(DispatchOutcome, Option<i32>), RunError> {
-        let mut bash = match BoxTools::background(input) {
+        let mut bash = match BoxTools::bash(input) {
             Ok(bash) => bash,
             Err(code) => return Ok((failed(&json!({"code":code})), None)),
         };
-        let rows = jobs::list(self.pool, self.run.fence).await?;
-        let number = rows.last().map_or(1, |r| r.number + 1);
+        let number = self.next_job_number().await?;
         let left = u64::try_from(
             lease
                 .until
@@ -476,15 +528,7 @@ impl AgentRun<'_> {
             cleanup.deadline = Some(Instant::now() + self.tool_cancel_grace);
             cleanup.record_ends(&[end]).await?;
         }
-        let next = page.render(&mut view, limit);
-        let result = success(&view, limit);
-        if matches!(result, DispatchOutcome::Succeeded(_)) {
-            self.box_mutation
-                .cursors
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(job.0, next);
-        }
+        let result = self.render_page(&page, &mut view, limit);
         Ok((result, None))
     }
 

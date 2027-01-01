@@ -49,6 +49,8 @@ Profilin `sandboxMode` ayarı kutunun ne zaman açılacağını belirler. Varsay
 
 `run_in_background: true` ile çağrılan `bash`, `job_1` gibi yalnızca o run için geçerli bir kimlik döndürür. Ön plandaki komutlarla birlikte en fazla dört iş arka planda çalışabilir. Her kutu kiralamasında en fazla 32 iş başlatılabilir. `timeout_ms` ile daha kısa bir süre belirtilmezse iş, run için kalan süre boyunca çalışabilir. Kutu kiralama süresi de bu süreyi sınırlar.
 
+`timeout_ms` belirtilmezse 30 saniye sonra hâlâ çalışan bir ön plan `bash` komutu arka planda iş olarak devam eder. Aynı süreç çalışmayı sürdürür. Sonuç, işin kimliğini ve o ana kadarki çıktıyı içerir. `job_status` ve `job_wait` çıktıyı kaldığı yerden döndürür. İş sınırlarından birine ulaşılmışsa Patina komutu durdurur ve `timed_out` döndürür. `promotion_error` hangi sınıra ulaşıldığını gösterir. Açıkça belirtilen `timeout_ms` ön planda en fazla 120 saniyelik kesin bir süre sınırı koyar.
+
 `job_status` işleri listeler. Kimlik verildiğinde henüz okunmamış çıktıyı da döndürür. `job_wait` en fazla 120 saniye bekler, `job_stop` işi durdurur. İkisi de işin durumunu ve okunmamış çıktıyı döndürür. Kaydedilen çıktılara kutu kapandıktan sonra da `@results` altından erişilebilir.
 
 Run bittiğinde, beklemek için kutuyu bıraktığında veya başka bir worker ya da kutuya taşındığında Patina işleri durdurur. Run devam ettiğinde model hangi işlerin neden durduğunu görür. Patina sonucu doğrulayamazsa run `needs_attention` durumuna geçer ve komut otomatik olarak tekrarlanmaz.

@@ -4,6 +4,7 @@ use patina_execution::{
     CancelReason, LeaseIdentity, OperationId, OperationOutcome, RESULTS_DIRECTORY,
     box_tools::{BASH_PREVIEW_BYTES, Bash, BashStatus, BashStream, ErrorCode, ToolResult},
     deadline_within,
+    jobs::{JobError, JobId},
 };
 use rustix::{
     io::Errno,
@@ -17,12 +18,12 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use super::{encoded_bytes, files::Root};
+use super::{encoded_bytes, files::Root, jobs::Jobs};
 use crate::{
     child,
     child::Call,
     results::{Results, output_path},
-    session::RunnerError,
+    session::{Options, RunnerError},
     workspace::Agent,
 };
 
@@ -157,17 +158,27 @@ pub(super) fn prepare(
 }
 
 pub(super) async fn run(
-    root: &Path,
-    agent: Option<Agent>,
-    saved: Option<(&Results, LeaseIdentity)>,
+    options: &Options,
+    jobs: &mut Jobs,
     input: &Bash,
+    promotion: Option<(JobId, u64)>,
     call: Call,
     mut stopped: oneshot::Receiver<CancelReason>,
     abandoned: &CancellationToken,
 ) -> Result<OperationOutcome, RunnerError> {
     let start = Instant::now();
-    let deadline = deadline_within(call.deadline, input.timeout());
-    let prepared = match prepare(root, agent, input) {
+    let promotion = promotion.filter(|_| input.timeout_ms.is_none());
+    if let Some((id, _)) = promotion
+        && jobs.contains(id)
+    {
+        return Err(patina_execution::WireError::Sequence.into());
+    }
+    let wait = promotion.map_or_else(
+        || input.timeout(),
+        |(_, ms)| std::time::Duration::from_millis(ms).min(input.timeout()),
+    );
+    let deadline = deadline_within(call.deadline, wait);
+    let prepared = match prepare(&options.workspace, options.agent, input) {
         Ok(prepared) => prepared,
         Err(code) => return Ok(outcome(ToolResult::Error { code }, call.max_output_bytes)),
     };
@@ -176,6 +187,7 @@ pub(super) async fn run(
     }
     let mut stdout = Capture::empty();
     let mut stderr = Capture::empty();
+    let mut promotion_error = None;
     let completion = if abandoned.is_cancelled() {
         OperationOutcome::Cancelled
     } else if let Ok(reason) = stopped.try_recv() {
@@ -185,15 +197,35 @@ pub(super) async fn run(
     } else {
         match spawn(prepared, call).await? {
             Some(mut child) => {
-                supervise(
+                match supervise(
                     &mut child,
                     call,
-                    deadline,
+                    Wait {
+                        deadline,
+                        promote: promotion.map(|(id, _)| (id, &*jobs)),
+                    },
                     stopped,
                     abandoned,
                     (&mut stdout, &mut stderr),
                 )
                 .await?
+                {
+                    End::Complete(outcome) => outcome,
+                    End::Limited(error) => {
+                        promotion_error = Some(error);
+                        OperationOutcome::TimedOut
+                    }
+                    End::Promote(id) => {
+                        return jobs.promote(
+                            id,
+                            input.clone(),
+                            start,
+                            child,
+                            [stdout, stderr],
+                            call,
+                        );
+                    }
+                }
             }
             None => OperationOutcome::StartFailed,
         }
@@ -206,10 +238,13 @@ pub(super) async fn run(
         OperationOutcome::StartFailed => (BashStatus::StartFailed, None, None),
         _ => return Err(RunnerError::Cleanup),
     };
-    let budget = (call.max_output_bytes - RESULT_OVERHEAD).min(BASH_PREVIEW_BYTES);
-    let (stdout, stderr) = streams((&stdout, &stderr), budget, saved, call.operation_id);
+    let budget = (call.max_output_bytes - RESULT_OVERHEAD)
+        .saturating_sub(if promotion_error.is_some() { 64 } else { 0 })
+        .min(BASH_PREVIEW_BYTES);
+    let (stdout, stderr) = streams((&stdout, &stderr), budget, jobs.saved(), call.operation_id);
     let result = ToolResult::Bash {
         status,
+        promotion_error,
         exit_code,
         signal,
         duration_ms: u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
@@ -227,31 +262,59 @@ fn outcome(result: ToolResult, budget: usize) -> OperationOutcome {
     }
 }
 
+pub(super) struct Wait<'a> {
+    pub deadline: Instant,
+    pub promote: Option<(JobId, &'a Jobs)>,
+}
+
+pub(super) enum End {
+    Complete(OperationOutcome),
+    Limited(JobError),
+    Promote(JobId),
+}
+
 pub(super) async fn supervise(
     process: &mut Process,
     call: Call,
-    deadline: Instant,
+    wait: Wait<'_>,
     mut stopped: oneshot::Receiver<CancelReason>,
     abandoned: &CancellationToken,
     (stdout, stderr): (&mut impl Sink, &mut impl Sink),
-) -> Result<OperationOutcome, RunnerError> {
+) -> Result<End, RunnerError> {
     let child = &mut process.child;
     let group = child::group(child)?;
-    let stdout_pipe = child.stdout.take().ok_or(RunnerError::Cleanup)?;
-    let stderr_pipe = child.stderr.take().ok_or(RunnerError::Cleanup)?;
+    let mut stdout_pipe = child.stdout.take().ok_or(RunnerError::Cleanup)?;
+    let mut stderr_pipe = child.stderr.take().ok_or(RunnerError::Cleanup)?;
     let drain = async {
-        tokio::try_join!(stdout.drain(stdout_pipe), stderr.drain(stderr_pipe))?;
+        tokio::try_join!(
+            stdout.drain(&mut stdout_pipe),
+            stderr.drain(&mut stderr_pipe)
+        )?;
         Ok::<_, RunnerError>(())
     };
-    tokio::pin!(drain);
+    let mut drain = Box::pin(drain);
+    let mut limited = None;
     let mut drained = false;
     let completion = loop {
         tokio::select! {
             biased;
             () = abandoned.cancelled() => break Ok(Some(CancelReason::Cancelled)),
             reason = &mut stopped => break Ok(Some(reason.unwrap_or(CancelReason::Cancelled))),
-            () = sleep_until(deadline) => break Ok(Some(CancelReason::Deadline)),
+            () = sleep_until(wait.deadline), if wait.promote.is_none() => break Ok(Some(CancelReason::Deadline)),
             exited = leader_exited(group, &mut process.control) => break exited.map(|()| None),
+            () = sleep_until(wait.deadline), if wait.promote.is_some() => {
+                if let Some((id,jobs)) = wait.promote && Instant::now() < call.deadline {
+                    limited = jobs.limit();
+                    if limited.is_none() {
+                        // Reads append before yielding. Return both pipes even if one already reached EOF.
+                        drop(drain);
+                        child.stdout = Some(stdout_pipe);
+                        child.stderr = Some(stderr_pipe);
+                        return Ok(End::Promote(id));
+                    }
+                }
+                break Ok(Some(CancelReason::Deadline));
+            }
             result = &mut drain, if !drained => {
                 drained = true;
                 if let Err(error) = result {
@@ -310,10 +373,13 @@ pub(super) async fn supervise(
             .await
             .map_err(|_| RunnerError::Cleanup)??;
     }
-    match completion? {
-        Some(reason) => Ok(child::stopped_outcome(reason)),
-        None => child::exit_outcome(status),
-    }
+    Ok(match completion? {
+        Some(reason) => limited.map_or_else(
+            || End::Complete(child::stopped_outcome(reason)),
+            End::Limited,
+        ),
+        None => End::Complete(child::exit_outcome(status)?),
+    })
 }
 
 async fn leader_exited(
@@ -383,10 +449,10 @@ impl Sink for Capture {
         }
     }
 }
-struct Capture {
-    head: Vec<u8>,
-    tail: Vec<u8>,
-    observed: u64,
+pub(super) struct Capture {
+    pub head: Vec<u8>,
+    pub tail: Vec<u8>,
+    pub observed: u64,
     eof: bool,
 }
 

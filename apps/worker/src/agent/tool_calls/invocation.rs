@@ -239,9 +239,15 @@ impl AgentRun<'_> {
                     .await,
                 ),
                 Ok(invocation) if dispatcher.permits(name, &invocation.input) => {
-                    let (outcome, sample) = self
+                    let (outcome, sample, started) = self
                         .dispatch_tool(event_id, invocation, dispatcher, None)
                         .await;
+                    if let Some(number) = started {
+                        job = Some(patina_store::execution::jobs::JobCall {
+                            id: event_id,
+                            started: Some(number),
+                        });
+                    }
                     native_sample = sample;
                     match outcome {
                         None => {
@@ -415,7 +421,7 @@ impl AgentRun<'_> {
         invocation: Invocation<'_>,
         dispatcher: &impl Dispatcher,
         parent_call: Option<&str>,
-    ) -> (Option<DispatchOutcome>, Option<bool>) {
+    ) -> (Option<DispatchOutcome>, Option<bool>, Option<i32>) {
         let path = json!([parent_call, invocation.call_id]).to_string();
         let context = DispatchContext::new(&self.cancellation)
             .with_model_call_path(&path)
@@ -429,14 +435,28 @@ impl AgentRun<'_> {
                 invocation.input["command"].as_str(),
                 Some("pwd" | "true" | "whoami" | "python3 --version")
             );
-        let dispatch = dispatcher.dispatch(invocation.name, &invocation.input, &context);
+        let dispatch = async {
+            if invocation.name == BASH
+                && parent_call.is_none()
+                && invocation.input.get("timeout_ms").is_none()
+                && self.box_mutation.tools.is_some()
+            {
+                return Box::pin(self.foreground(&invocation.input, &context)).await;
+            }
+            (
+                dispatcher
+                    .dispatch(invocation.name, &invocation.input, &context)
+                    .await,
+                None,
+            )
+        };
         tokio::pin!(dispatch);
-        let outcome = tokio::select! {
+        let (outcome, started) = tokio::select! {
             biased;
             () = self.cancellation.cancelled() => match timeout(self.tool_cancel_grace, dispatch).await {
                 Ok(outcome) => outcome,
-                Err(_) if context.was_sent() => DispatchOutcome::Uncertain,
-                Err(_) => return (None,None),
+                Err(_) if context.was_sent() => (DispatchOutcome::Uncertain,None),
+                Err(_) => return (None,None,None),
             },
             outcome = &mut dispatch => outcome,
         };
@@ -444,6 +464,7 @@ impl AgentRun<'_> {
         (
             Some(outcome),
             (native && context.was_sent()).then_some(trivial),
+            started,
         )
     }
 }

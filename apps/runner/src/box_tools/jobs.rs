@@ -31,6 +31,11 @@ pub(crate) struct Jobs {
     revoked: CancellationToken,
 }
 
+enum Launch {
+    Background(Option<bash::Process>),
+    Promoted(bash::Process, [bash::Capture; 2]),
+}
+
 struct Job {
     id: JobId,
     input: Bash,
@@ -141,21 +146,8 @@ impl Jobs {
                 error(JobError::JobIdConflict)
             });
         }
-        if self.entries.len() >= MAX_LEASE_JOBS {
-            return Ok(error(JobError::LeaseLimit {
-                limit: MAX_LEASE_JOBS,
-            }));
-        }
-        if self
-            .entries
-            .iter()
-            .filter(|job| job.updates.borrow().finished.is_none())
-            .count()
-            >= MAX_RUNNING_JOBS
-        {
-            return Ok(error(JobError::RunningLimit {
-                limit: MAX_RUNNING_JOBS,
-            }));
+        if let Some(reason) = self.limit() {
+            return Ok(error(reason));
         }
         // A rejected request is not a job, so its id stays free.
         let Some(timeout_ms) = input.timeout_ms else {
@@ -170,11 +162,109 @@ impl Jobs {
         let started = Instant::now();
         let deadline = deadline_within(call.lease_deadline, Duration::from_millis(timeout_ms));
         let process = bash::spawn(prepared, call).await?;
-        let (tx, updates) = watch::channel(Snapshot {
-            finished: None,
-            streams: Default::default(),
-        });
+        self.register(
+            id,
+            input,
+            started,
+            deadline,
+            Launch::Background(process),
+            call,
+        )
+    }
+
+    pub(super) fn contains(&self, id: JobId) -> bool {
+        self.entries.iter().any(|job| job.id == id)
+    }
+
+    pub(super) fn saved(&self) -> Option<(&Results, LeaseIdentity)> {
+        self.saved
+            .as_ref()
+            .map(|(results, lease)| (results.as_ref(), *lease))
+    }
+
+    pub(super) fn limit(&self) -> Option<JobError> {
+        if self.entries.len() >= MAX_LEASE_JOBS {
+            return Some(JobError::LeaseLimit {
+                limit: MAX_LEASE_JOBS,
+            });
+        }
+        if self
+            .entries
+            .iter()
+            .filter(|job| job.updates.borrow().finished.is_none())
+            .count()
+            >= MAX_RUNNING_JOBS
+        {
+            return Some(JobError::RunningLimit {
+                limit: MAX_RUNNING_JOBS,
+            });
+        }
+        None
+    }
+
+    pub(super) fn promote(
+        &mut self,
+        id: JobId,
+        input: Bash,
+        started: Instant,
+        process: bash::Process,
+        captures: [bash::Capture; 2],
+        call: Call,
+    ) -> Result<OperationOutcome, RunnerError> {
+        let result = self.register(
+            id,
+            input,
+            started,
+            call.deadline,
+            Launch::Promoted(process, captures),
+            call,
+        )?;
+        // Never hide a live job behind an output-limit reply.
+        if encoded_bytes(&result) > call.max_output_bytes.min(PAGE_BYTES) {
+            return Err(patina_execution::WireError::OutputBudget.into());
+        }
+        Ok(OperationOutcome::Mutation { result })
+    }
+
+    fn register(
+        &mut self,
+        id: JobId,
+        input: Bash,
+        started: Instant,
+        deadline: Instant,
+        launch: Launch,
+        call: Call,
+    ) -> Result<ToolResult, RunnerError> {
+        let promoted = matches!(launch, Launch::Promoted(..));
+        let (process, streams) = match launch {
+            Launch::Background(process) => (process, Default::default()),
+            Launch::Promoted(process, captures) => (
+                Some(process),
+                captures.map(|capture| {
+                    Stream::adopt(capture, self.saved().map(|(results, _)| results))
+                }),
+            ),
+        };
+        let finished = process
+            .is_none()
+            .then(|| (JobState::StartFailed, Instant::now()));
+        let (tx, updates) = watch::channel(Snapshot { finished, streams });
         let (stop, stopped) = oneshot::channel();
+        let job = Job {
+            id,
+            input,
+            started,
+            deadline,
+            stop: Some(stop),
+            updates,
+        };
+        let result = if promoted {
+            job.page(JobCursor::default(), call.max_output_bytes.min(PAGE_BYTES))
+        } else {
+            Ok(ToolResult::Job {
+                status: job.status(),
+            })
+        };
         if let Some(mut process) = process {
             let saved = self.saved.clone();
             let revoked = self.revoked.clone();
@@ -192,12 +282,18 @@ impl Jobs {
                         deadline: call.lease_deadline,
                         ..call
                     },
-                    deadline,
+                    bash::Wait {
+                        deadline,
+                        promote: None,
+                    },
                     stopped,
                     &revoked,
                     (&mut pipe(0), &mut pipe(1)),
                 )
                 .await?;
+                let bash::End::Complete(outcome) = outcome else {
+                    return Err(RunnerError::Cleanup);
+                };
                 let state = final_state(&outcome)?;
                 tx.send_modify(|snapshot| {
                     if let Some((results, lease)) = saved {
@@ -211,22 +307,9 @@ impl Jobs {
                 guard.disarm();
                 Ok(())
             });
-        } else {
-            tx.send_modify(|snapshot| {
-                snapshot.finished = Some((JobState::StartFailed, Instant::now()));
-            });
         }
-        let job = Job {
-            id,
-            input,
-            started,
-            deadline,
-            stop: Some(stop),
-            updates,
-        };
-        let status = job.status();
         self.entries.push(job);
-        Ok(ToolResult::Job { status })
+        result
     }
 }
 
@@ -254,6 +337,25 @@ impl Job {
                 ms(self.deadline.saturating_duration_since(end))
             },
         }
+    }
+
+    fn page(&self, cursor: JobCursor, budget: usize) -> Result<ToolResult, RunnerError> {
+        let snapshot = self.updates.borrow();
+        let [out, err] = &snapshot.streams;
+        // Reserve metadata and base64 padding before advancing either byte cursor.
+        let room = budget.saturating_sub(640) / 8 * 3;
+
+        let (stdout, next_out) = out.page(cursor.stdout, room)?;
+        let (stderr, next_err) = err.page(cursor.stderr, room)?;
+        Ok(ToolResult::JobOutput {
+            status: self.at(&snapshot),
+            cursor: JobCursor {
+                stdout: next_out,
+                stderr: next_err,
+            },
+            stdout,
+            stderr,
+        })
     }
 
     async fn respond(
@@ -286,24 +388,19 @@ impl Job {
             {
                 changed.map_err(|_| RunnerError::Cleanup)?;
             }
-            let snapshot = self.updates.borrow();
-            let [out, err] = &snapshot.streams;
-            // Reserve metadata and base64 padding before advancing either byte cursor.
-            let room = budget.saturating_sub(640) / 8 * 3;
-            if room == 0 && (cursor.stdout < out.observed || cursor.stderr < err.observed) {
-                return Ok(None);
-            }
-            let (stdout, next_out) = out.page(cursor.stdout, room)?;
-            let (stderr, next_err) = err.page(cursor.stderr, room)?;
-            return Ok(Some(ToolResult::JobOutput {
-                status: self.at(&snapshot),
-                cursor: JobCursor {
-                    stdout: next_out,
-                    stderr: next_err,
-                },
+            let result = self.page(cursor, budget)?;
+            if let ToolResult::JobOutput {
+                cursor: next,
                 stdout,
                 stderr,
-            }));
+                ..
+            } = &result
+                && *next == cursor
+                && (cursor.stdout < stdout.observed_bytes || cursor.stderr < stderr.observed_bytes)
+            {
+                return Ok(None);
+            }
+            return Ok(Some(result));
         }
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(CancelReason::Cancelled);
@@ -328,6 +425,28 @@ struct Stream {
 }
 
 impl Stream {
+    fn adopt(capture: bash::Capture, results: Option<&Results>) -> Self {
+        // Foreground previews haven't consumed any saved-output allowance yet.
+        let mut bytes = capture.head;
+        if let Some(results) = results {
+            bytes.truncate(results.reserve_output(bytes.len()));
+        }
+        // Job tails start after the retained prefix, even when the two previews overlap.
+        let mut tail = capture.tail;
+        let beyond = capture.observed - bytes.len() as u64;
+        tail.drain(
+            ..tail
+                .len()
+                .saturating_sub(usize::try_from(beyond).unwrap_or(usize::MAX)),
+        );
+        Self {
+            observed: capture.observed,
+            bytes,
+            tail,
+            saved: None,
+        }
+    }
+
     fn save(&mut self, results: &Results, lease: LeaseIdentity, operation: u64, name: &str) {
         if self.bytes.is_empty() {
             return;
@@ -347,7 +466,9 @@ impl Stream {
             .map_or(self.bytes.len(), |(_, _, size)| *size);
         let limit = limit.min(MAX_CHUNK_BYTES);
         let start = usize::try_from(offset).unwrap_or(usize::MAX);
-        let (skipped_bytes, bytes) = if start < retained {
+        let (skipped_bytes, bytes) = if limit == 0 {
+            (0, Vec::new())
+        } else if start < retained {
             let count = (retained - start).min(limit);
             let bytes = if let Some((_, file, _)) = &self.saved {
                 let mut data = vec![0; count];

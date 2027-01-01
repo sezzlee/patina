@@ -176,7 +176,7 @@ impl AgentRun<'_> {
                 ),
                 Ok(invocation) if dispatcher.permits(invocation.name, &invocation.input) => {
                     let limit = invocation.definition.budget();
-                    let (outcome, sample) = self
+                    let (outcome, sample, _) = self
                         .dispatch_tool(id, invocation, dispatcher, Some(child.call))
                         .await;
                     self.record_native_sample(sample).await;

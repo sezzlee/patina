@@ -16,7 +16,7 @@ use tokio_util::{
 };
 
 use crate::box_tools::{BASH_PREVIEW_BYTES, PAGE_BYTES, ToolResult};
-use crate::jobs::JobRequest;
+use crate::jobs::{JobCursor, JobError, JobId, JobRequest, JobState};
 use crate::{
     CancelReason, ClientMessage, FrameCodec, LeaseIdentity, LeaseToken, Limits, MAX_CAPTURE_BYTES,
     MAX_CHUNK_BYTES, MAX_RESULT_BYTES, MAX_RUN_RESULT_BYTES, Operation, OperationId,
@@ -718,13 +718,14 @@ fn structured_bytes(operation: &Operation, outcome: &OperationOutcome) -> Result
             OperationOutcome::Mutation {
                 result: result @ (ToolResult::Edit { .. } | ToolResult::Error { .. }),
             },
-        )
-        | (
-            Operation::Bash(_),
-            OperationOutcome::Mutation {
-                result: result @ (ToolResult::Bash { .. } | ToolResult::Error { .. }),
-            },
         ) => result,
+        (
+            Operation::Bash(_) | Operation::BashOrJob { .. },
+            OperationOutcome::Mutation { result },
+        ) => {
+            check_bash(operation, result)?;
+            result
+        }
         (Operation::Job(request), outcome) => return job_bytes(request, outcome),
         (_, OperationOutcome::ReadOnly { .. } | OperationOutcome::Mutation { .. })
         | (Operation::Diagnostic, OperationOutcome::OutputLimit)
@@ -734,7 +735,8 @@ fn structured_bytes(operation: &Operation, outcome: &OperationOutcome) -> Result
             | Operation::Glob(_)
             | Operation::Write(_)
             | Operation::Edit(_)
-            | Operation::Bash(_),
+            | Operation::Bash(_)
+            | Operation::BashOrJob { .. },
             OperationOutcome::Exited { .. } | OperationOutcome::Signalled { .. },
         ) => return Err(WireError::State),
         _ => return Ok(0),
@@ -779,32 +781,10 @@ fn job_bytes(request: &JobRequest, outcome: &OperationOutcome) -> Result<usize, 
                 id, cursor: before, ..
             },
             ReadOnly {
-                result:
-                    result @ JobOutput {
-                        status,
-                        cursor,
-                        stdout,
-                        stderr,
-                    },
+                result: result @ JobOutput { .. },
             },
-        ) if *id == status.id => {
-            for (from, to, stream) in [
-                (before.stdout, cursor.stdout, stdout),
-                (before.stderr, cursor.stderr, stderr),
-            ] {
-                let bytes = stream
-                    .data
-                    .as_ref()
-                    .map_or(0, |chunk| chunk.as_bytes().len() as u64);
-                if from
-                    .checked_add(bytes)
-                    .and_then(|n| n.checked_add(stream.skipped_bytes))
-                    != Some(to)
-                    || to > stream.observed_bytes
-                {
-                    return Err(WireError::Sequence);
-                }
-            }
+        ) => {
+            check_page(*id, *before, result)?;
             result
         }
         (
@@ -836,4 +816,70 @@ fn job_bytes(request: &JobRequest, outcome: &OperationOutcome) -> Result<usize, 
     serde_json::to_vec(result)
         .map(|bytes| bytes.len())
         .map_err(|_| WireError::Json)
+}
+
+fn check_bash(operation: &Operation, result: &ToolResult) -> Result<(), WireError> {
+    let promotion = match operation {
+        Operation::BashOrJob { id, bash, .. } if bash.timeout_ms.is_none() => Some(*id),
+        _ => None,
+    };
+    match result {
+        ToolResult::Bash {
+            promotion_error: None,
+            ..
+        }
+        | ToolResult::Error { .. } => Ok(()),
+        ToolResult::Bash {
+            status: crate::box_tools::BashStatus::TimedOut,
+            promotion_error:
+                Some(
+                    JobError::RunningLimit {
+                        limit: crate::jobs::MAX_RUNNING_JOBS,
+                    }
+                    | JobError::LeaseLimit {
+                        limit: crate::jobs::MAX_LEASE_JOBS,
+                    },
+                ),
+            ..
+        } if promotion.is_some() => Ok(()),
+        ToolResult::JobOutput { status, .. } if status.state == JobState::Running => check_page(
+            promotion.ok_or(WireError::State)?,
+            JobCursor::default(),
+            result,
+        ),
+        _ => Err(WireError::State),
+    }
+}
+
+fn check_page(id: JobId, before: JobCursor, result: &ToolResult) -> Result<(), WireError> {
+    let ToolResult::JobOutput {
+        status,
+        cursor,
+        stdout,
+        stderr,
+    } = result
+    else {
+        return Err(WireError::State);
+    };
+    if status.id != id {
+        return Err(WireError::State);
+    }
+    for (from, to, stream) in [
+        (before.stdout, cursor.stdout, stdout),
+        (before.stderr, cursor.stderr, stderr),
+    ] {
+        let bytes = stream
+            .data
+            .as_ref()
+            .map_or(0, |chunk| chunk.as_bytes().len() as u64);
+        if from
+            .checked_add(bytes)
+            .and_then(|n| n.checked_add(stream.skipped_bytes))
+            != Some(to)
+            || to > stream.observed_bytes
+        {
+            return Err(WireError::Sequence);
+        }
+    }
+    Ok(())
 }

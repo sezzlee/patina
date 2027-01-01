@@ -157,7 +157,38 @@ async fn escaped_children_belong_to_their_job_through_exit_stop_and_disconnect()
     let result = execute(&mut worker, Operation::Job(JobRequest::Stop { id })).await;
     assert!(matches!(result,ToolResult::Job{status} if status.state==JobState::Stopped));
     assert_eq!(test_kill_process(live), Err(Errno::SRCH));
-    let last = start(&mut worker, JobId(Uuid::new_v4()), ESCAPE).await;
+    let promoted = JobId(Uuid::new_v4());
+    let result = execute(
+        &mut worker,
+        Operation::BashOrJob {
+            id: promoted,
+            bash: Bash {
+                timeout_ms: None,
+                ..bash(ESCAPE)
+            },
+            wait_ms: 500,
+        },
+    )
+    .await;
+    let ToolResult::JobOutput { status, stdout, .. } = result else {
+        panic!("missing promotion")
+    };
+    assert_eq!(status.id, promoted);
+    let data = stdout.data.unwrap();
+    let last = Pid::from_raw(
+        std::str::from_utf8(data.as_bytes())
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(test_kill_process(last).is_ok());
+    let listed = execute(&mut worker, Operation::Job(JobRequest::List)).await;
+    assert!(
+        matches!(listed,ToolResult::Jobs{jobs} if jobs.iter().any(|j| j.id==promoted && j.state==JobState::Running))
+    );
+    assert!(test_kill_process(last).is_ok());
     drop(worker);
     let output = timeout(Duration::from_secs(5), runner.wait_with_output())
         .await
