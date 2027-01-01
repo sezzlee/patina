@@ -40,6 +40,7 @@ BUDGETS = {
     "orchestration": ((4, 5000, 2000), (7, 8000, 4000), (10, 10000, 6000)),
     "repository": ((5, 6000, 3000), (9, 10000, 5000), (12, 14000, 8000)),
     "recovery": ((5, 6000, 2500), (9, 10000, 5000), (12, 15000, 8000)),
+    "commands": ((5, 6000, 1500), (10, 8000, 3000), (12, 9000, 4000)),
 }
 
 
@@ -165,6 +166,7 @@ def comparison_plan(m, retries=Decimal(0)):
         lines.append(
             "Proxy from 10 recorded Sol quotation trials with 2–5 tool calls. Measure actual usage with an Opus canary first."
         )
+    if m.suite in ("discovery", "commands"):
         lines.append(m.stop_rule)
         for a in m.arms:
             lines.append(
@@ -354,7 +356,8 @@ def preflight(m, arm, key_env):
         and p["models"]["default"] == arm.model
         and p["capabilities"]["tools"]
         and (
-            m.suite in ("decomposition", "discovery") or p["capabilities"]["imageInput"]
+            m.suite in ("decomposition", "discovery", "commands")
+            or p["capabilities"]["imageInput"]
         )
     ]
     if len(matching) != 1:
@@ -377,7 +380,7 @@ def live_app(m):
 
 
 def comparison_apps(m, folder):
-    if m.suite == "discovery":
+    if m.suite in ("discovery", "commands"):
         f = m.fingerprint
         right = m.arms[1]
         worker = right.worker
@@ -393,9 +396,7 @@ def comparison_apps(m, folder):
                 )
             )
         ):
-            raise ValueError(
-                "pin separate discovery API endpoints, worker commits and images"
-            )
+            raise ValueError("pin separate API endpoints, worker commits and images")
         if sha256(CATALOG.read_bytes()).hexdigest() != f.price_table:
             raise ValueError("price table mismatch")
     if m.child and (

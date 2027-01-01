@@ -37,7 +37,7 @@ from .outcomes import (
 )
 from .quotes import grade, reference
 from .seed import API, seed
-from .suites import cases, decomposition, discovery
+from .suites import cases, commands, decomposition, discovery
 from .suites.audit import audit as audit_suites
 from .suites.driver import graded, rescore_turns
 from .suites.interaction import exposed
@@ -390,6 +390,8 @@ def run(manifest, folder, *, approved=False):
         decomposition.audit()
     elif manifest.suite == "discovery":
         discovery.audit()
+    elif manifest.suite == "commands":
+        commands.audit()
     else:
         audit_suites(cases())
     options = calibration.fixture_options(manifest)

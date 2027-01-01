@@ -27,3 +27,5 @@ The suite assigns each process to one order. The extra ten Prozorro projections 
 The `suites-b-1` exercises use authored scenarios. The invoice flags and refund redeliveries are projections of the synthetic [operations feed](../patina_eval/suites/mcp.py). The two orders belong to the repository's [test gateway](../../../deploy/test-gateway/server.mjs). The human replies, amendments, agent and team briefs, and [miniature Python repositories](repository/) were written for this pilot. They contain no customer records.
 
 The [independent checks](../tests/test_suites_b.py) recompute the invoice and journal aggregates, exercise alternate repairs and check receipts, workflow results and team findings against the public contract. The review packs describe the intended outcomes. Owner verification is pending.
+
+The `commands-1` exercises and their [programs](commands/programs) were written for this repository. Ledgers, batches and entries are generated from fixed seeds. They describe no real records.

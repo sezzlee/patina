@@ -12,6 +12,8 @@ from .mcp import Discovery
 
 DATASET = revision("discovery")
 SEED = 135
+MECHANISMS = ("empty_searches",)
+DIAGNOSTICS = ("search_calls", "empty_searches")
 FORMAT = (
     " Use the connected snapshot. Reply as a JSON object with status and value. "
     "For a supported request use available and an integer. If no tool provides "

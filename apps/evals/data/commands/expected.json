@@ -1,0 +1,103 @@
+{
+  "harbour": {
+    "inputs": "ac034056bfb5a0c845a0924de0cdc52a697c2986f312b4742cc8c6954bfba567",
+    "answer": {
+      "status": "sealed",
+      "code": "306ff12eec"
+    }
+  },
+  "orchards": {
+    "inputs": "dd2fafb7fface08524d507e6db39afc29d176d53fc497b6cd9696727dc08c2aa",
+    "answer": {
+      "status": "sealed",
+      "code": "2c0da61c95"
+    }
+  },
+  "depots": {
+    "inputs": "0e2837be76b57d66fb3efe8ca064517d25d4eacc0f7a8caa19dbc567d1164c0d",
+    "answer": {
+      "east": "d78a0117d6",
+      "west": "af4a99488d",
+      "river": "3c05c4a1bf"
+    }
+  },
+  "ferries": {
+    "inputs": "1f42f4ebb17cb53172cf55e42b34cdc287cafd431e3cc69919959555b0ed39f8",
+    "answer": {
+      "winter": "64a80a86c6",
+      "summer": "eb1ace6982"
+    }
+  },
+  "tolls": {
+    "inputs": "03d79177cc50590010992f010c617f878f906687bf0b1ce8656ba6011548c9e5",
+    "answer": {
+      "status": "rejected",
+      "code": "96efae7727"
+    }
+  },
+  "vines": {
+    "inputs": "cf5b544fa0d679d3cae8541e5ce93b9580963a17dfe7ad83351370bde36a52ea",
+    "answer": {
+      "status": "rejected",
+      "code": "08e01c535e"
+    }
+  },
+  "cargo": {
+    "inputs": "bb1676c3c124ed870261f420ac936bde4d4d79e7f0a3357d80dee0081458e103",
+    "answer": {
+      "status": "blocked",
+      "batch": "B417",
+      "units": 1278
+    }
+  },
+  "parcels": {
+    "inputs": "ebaa8061fc255a7a3274dc463b73a096678f7151f7e6aec5ed10c5dd26c91555",
+    "answer": {
+      "status": "complete",
+      "batch": null,
+      "units": 1564
+    }
+  },
+  "registry": {
+    "inputs": "54c2262c6e61123f36c02bd73e4c5627339d115bf81d82c1bd7aeb5ee8fc1ffa",
+    "answer": {
+      "visits": 6,
+      "receipt": "2bfb0cd40c"
+    }
+  },
+  "customs": {
+    "inputs": "6c3f660b5f623504ea1c6aefaf70abee92d488511504a74ede5793a3c167e317",
+    "answer": {
+      "visits": 7,
+      "receipt": "0d96e154c8"
+    }
+  },
+  "stamps": {
+    "inputs": "890571b15688cf4d4748e31a6ef2ff6ef62ef746dfa73bde8ac6c5d08b09bf05",
+    "answer": {
+      "status": "sealed",
+      "code": "04bfc9a97f"
+    }
+  },
+  "badges": {
+    "inputs": "bfc2ce32cb82bbe8fd6f5d0a2a083e4efcc870b3dd66b5b98589668852066a56",
+    "answer": {
+      "status": "sealed",
+      "code": "fcad19a027"
+    }
+  },
+  "relay": {
+    "inputs": "ca03c35418dbfca54a9acb4c75c2eec4dbb42411d5e9651db6fb4dd5e686c661",
+    "answer": {
+      "fifth": "dd09cb8fb0",
+      "tenth": "b8affd90f2"
+    }
+  },
+  "beacons": {
+    "inputs": "0e604d5d5d335fd3e09c63dd4b65fa7c1ef36a5126b9a5f0dc9d4e5305d96c3e",
+    "answer": {
+      "fourth": "da750730a5",
+      "ninth": "ee95fa276a"
+    }
+  }
+}
