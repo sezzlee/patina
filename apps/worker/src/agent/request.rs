@@ -10,6 +10,7 @@ use oi_kit_provider_types::{
     thinking::ThinkingEffort,
 };
 use patina_contracts::v1::FailureCode;
+use patina_providers::OPENAI_COMPATIBLE_PROVIDER_NAME;
 use patina_store::{
     execution::{ClaimedRun, EffectiveSearchMode, EffectiveWebSearch, MIN_OUTPUT_TOKENS},
     run_messages,
@@ -19,7 +20,7 @@ use rmcp::model::{ImageContent, MetaObject, Tool};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{RunError, discovery, failure};
+use super::{RunError, discovery, failure, resources};
 
 #[derive(Deserialize)]
 pub(super) struct Input<'a> {
@@ -106,16 +107,19 @@ pub(super) fn provider_tools(
 
     let mut provider_tools = catalog.provider_tools();
     if run.output_schema.is_some()
-        && is_gemini_provider(provider)
-        && patina_store::profiles::effective_model(&run.settings, run.model.as_deref())
-            .is_some_and(is_gemini_25_or_older)
+        && cannot_combine_schema_and_tools(
+            provider,
+            patina_store::profiles::effective_model(&run.settings, run.model.as_deref()),
+        )
     {
-        // Gemini 2.x cannot combine a schema and function tools. Omit
-        // automatic declarations, retaining the rejection for requested tools.
+        // Omit automatic declarations where schema and function tools cannot be combined,
+        // retaining the rejection for requested tools.
         let explicit_discovery =
             run.gateway_requested || run.external_servers > 0 || discovery::has_workflows(catalog);
         provider_tools.retain(|tool| match tool.name.as_ref() {
-            crate::gateway::platform::MODEL_TOOL_NAME | patina_tools::problem::NAME => false,
+            crate::gateway::platform::MODEL_TOOL_NAME
+            | patina_tools::problem::NAME
+            | resources::NAME => false,
             crate::skills::TOOL_NAME => has_skills,
             SEARCH | CALL => explicit_discovery,
             _ => true,
@@ -162,11 +166,22 @@ pub(super) fn base_model(
     use oi_kit_provider_types::{canonical::ThinkingMode, model::ThinkingOverride};
     use patina_contracts::admin::ModelThinkingMode;
 
-    let mut config = ModelConfig::new(model).with_default_max_tokens(Some(run.max_output_tokens));
+    let mut config = if provider == OPENAI_COMPATIBLE_PROVIDER_NAME {
+        // ModelConfig::new strips OpenAI-style effort suffixes and injects thinking_effort.
+        let mut config = ModelConfig::new("");
+        model.clone_into(&mut config.model_name);
+        config
+    } else {
+        ModelConfig::new(model)
+    }
+    .with_default_max_tokens(Some(run.max_output_tokens));
     let Some(pinned) = &run.pinned else {
         return Ok(config);
     };
     let caps = &pinned.capabilities;
+    if provider == OPENAI_COMPATIBLE_PROVIDER_NAME {
+        config.context_limit = caps.context_window;
+    }
     if provider != "chatgpt_codex" {
         config.max_tokens = Some(pinned.output_limit(run.max_output_tokens));
     }
@@ -261,7 +276,7 @@ pub(super) fn model_config(
                 "The model does not support outputSchema.",
             )));
         }
-        if has_function_tools && is_gemini_provider(provider) && is_gemini_25_or_older(model) {
+        if has_function_tools && cannot_combine_schema_and_tools(provider, Some(model)) {
             return Err(RunError::Failed(failure(
                 FailureCode::UnsupportedCapability,
                 "The model cannot combine outputSchema with tools.",
@@ -319,6 +334,9 @@ pub(super) fn native_web_search_param(
     model: &str,
     has_function_tools: bool,
 ) -> Option<WebSearchParam> {
+    if provider == OPENAI_COMPATIBLE_PROVIDER_NAME {
+        return None;
+    }
     let EffectiveWebSearch::Enabled { mode, domains } = web_search else {
         return None;
     };
@@ -342,6 +360,11 @@ pub(super) fn native_web_search_param(
         // One paid search per response, even when metering changes mid-session.
         max_uses: (provider == "anthropic").then_some(1),
     })
+}
+
+fn cannot_combine_schema_and_tools(provider: &str, model: Option<&str>) -> bool {
+    provider == OPENAI_COMPATIBLE_PROVIDER_NAME
+        || (is_gemini_provider(provider) && model.is_some_and(is_gemini_25_or_older))
 }
 
 pub(super) fn is_gemini_provider(provider: &str) -> bool {

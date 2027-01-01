@@ -19,7 +19,7 @@ use crate::api_key::BuildError;
 #[cfg(test)]
 mod tests;
 
-pub(crate) const OPENAI_COMPATIBLE_PROVIDER_NAME: &str = "openai_compatible";
+pub const OPENAI_COMPATIBLE_PROVIDER_NAME: &str = "openai_compatible";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CompatibleBaseUrl(Url);

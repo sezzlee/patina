@@ -17,6 +17,7 @@ pub use api_key::{
     ApiKey, ApiKeyProvider, BuildError, OpenAiRunProvider, build_api_key_provider,
     build_worker_api_key_provider, build_worker_openai_provider,
 };
+pub use openai_compatible::OPENAI_COMPATIBLE_PROVIDER_NAME;
 mod limits;
 pub mod provider_key;
 mod rate_limits;

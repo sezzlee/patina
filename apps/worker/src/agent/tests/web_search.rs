@@ -24,13 +24,29 @@ fn native_search_skip_rules() {
         })
     );
     assert!(native_web_search_param(&cached_domains, "chatgpt_codex", "gpt-5.4", false).is_some());
-    for provider in ["anthropic", "claude", "google", "gemini", "antigravity"] {
+    for provider in [
+        "anthropic",
+        "claude",
+        "google",
+        "gemini",
+        "antigravity",
+        patina_providers::OPENAI_COMPATIBLE_PROVIDER_NAME,
+    ] {
         assert_eq!(
             native_web_search_param(&cached_domains, provider, "any-model", false),
             None,
             "{provider} has no cached search, so a cached cap turns native search off"
         );
     }
+    assert_eq!(
+        native_web_search_param(
+            &live,
+            patina_providers::OPENAI_COMPATIBLE_PROVIDER_NAME,
+            "any-model",
+            false
+        ),
+        None
+    );
     assert!(native_web_search_param(&live, "claude", "claude-sonnet-4-5", true).is_some());
 
     for provider in ["google", "gemini", "antigravity"] {

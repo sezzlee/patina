@@ -301,9 +301,11 @@ pub(crate) fn is_observation(message: &Message) -> bool {
             .as_concat_text()
             .starts_with("Resources at decision. ")
 }
+pub(crate) const NAME: &str = "resources";
+
 pub(crate) fn definition() -> Result<patina_tools::Definition, patina_tools::CatalogError> {
     patina_tools::Definition::new(
-        "resources".into(),
+        NAME.into(),
         "Inspect this execution's limits, balances, time and outstanding allocations.".into(),
         serde_json::json!({"type":"object","properties":{},"additionalProperties":false})
             .as_object()
