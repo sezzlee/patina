@@ -5,7 +5,11 @@ import type {
   LiveWorker,
 } from '@sezzlee/patina-contracts/admin';
 
-export type ToolGroup = 'sandbox' | 'web' | 'mcp';
+export const MAX_APPS = 4;
+
+const TOOL_GROUPS = ['sandbox', 'web', 'mcp'] as const;
+
+export type ToolGroup = (typeof TOOL_GROUPS)[number];
 
 const SANDBOX_TOOLS: ReadonlySet<string> = new Set([
   'read',
@@ -33,14 +37,6 @@ export type RunActivity =
   | { readonly kind: 'workflow' }
   | { readonly kind: 'none' };
 
-export type ToolTarget =
-  | {
-      readonly kind: 'named';
-      readonly name: string;
-      readonly group: ToolGroup | null;
-    }
-  | { readonly kind: 'box'; readonly group: 'sandbox' };
-
 export type RunTarget =
   | {
       readonly kind: 'model';
@@ -50,7 +46,7 @@ export type RunTarget =
   | {
       readonly kind: 'tool';
       readonly nodeId: string;
-      readonly tool: ToolTarget;
+      readonly group: ToolGroup;
     }
   | { readonly kind: 'none' };
 
@@ -65,37 +61,44 @@ export type FlowApp = {
   readonly id: string;
   readonly name: string;
   readonly activeCount: number;
+  readonly slot: number;
 };
 
 export type HeldGroup = {
   readonly reason: LiveHeldReason | null;
   readonly runs: readonly FlowRun[];
+  readonly scopes: readonly LiveProviderScope[];
+};
+
+export type FlowWorkerRow = {
+  readonly entry: FlowRun;
+  readonly row: number;
 };
 
 export type FlowWorker = {
   readonly worker: LiveWorker;
-  readonly runs: readonly FlowRun[];
+  readonly rows: readonly FlowWorkerRow[];
+  readonly reservedRows: number;
 };
 
-export type TargetNode =
-  | {
-      readonly kind: 'model';
-      readonly id: string;
-      readonly model: string | null;
-      readonly count: number;
-    }
-  | {
-      readonly kind: 'tool';
-      readonly id: string;
-      readonly tool: ToolTarget;
-      readonly count: number;
-    };
-
-export type ModelAccountEdge = {
-  readonly modelId: string;
-  readonly scopeId: string;
+export type ToolTargetNode = {
+  readonly kind: 'tool';
+  readonly id: string;
+  readonly group: ToolGroup;
   readonly count: number;
 };
+
+export type ModelTargetNode = {
+  readonly kind: 'model';
+  readonly id: string;
+  readonly model: string | null;
+  readonly count: number;
+  readonly scopes: readonly LiveProviderScope[];
+  readonly slot: number;
+  readonly idle: boolean;
+};
+
+export type TargetNode = ToolTargetNode | ModelTargetNode;
 
 export type FlowCounts = {
   readonly waiting: number;
@@ -106,35 +109,47 @@ export type FlowCounts = {
   readonly cancelled: number;
 };
 
+export type RememberedModelHint = {
+  readonly id: string;
+  readonly model: string | null;
+  readonly slot: number;
+  readonly scopeIds: readonly string[];
+};
+
+export type FlowGraphMemoryHints = {
+  readonly appSlots: readonly (string | null)[];
+  readonly heldOrder: readonly (LiveHeldReason | null)[];
+  readonly workerRows: ReadonlyMap<string, ReadonlyMap<string, number>>;
+  readonly reservedWorkerRows: ReadonlyMap<string, number>;
+  readonly models: readonly RememberedModelHint[];
+};
+
 export type FlowGraphInput = {
   readonly runs: Iterable<LiveBoardRun>;
   readonly workers: readonly LiveWorker[];
   readonly providerScopes: readonly LiveProviderScope[];
+  readonly memory?: FlowGraphMemoryHints;
 };
 
 export type FlowGraph = {
   readonly apps: readonly FlowApp[];
+  readonly moreApps: number;
   readonly queue: readonly FlowRun[];
   readonly heldGroups: readonly HeldGroup[];
   readonly parked: readonly FlowRun[];
   readonly workers: readonly FlowWorker[];
   readonly targets: readonly TargetNode[];
-  readonly accounts: readonly LiveProviderScope[];
-  readonly idleAccountCount: number;
-  readonly modelAccountEdges: readonly ModelAccountEdge[];
   readonly results: readonly FlowRun[];
   readonly runsById: ReadonlyMap<string, FlowRun>;
   readonly counts: FlowCounts;
 };
 
-const BOX_TOOL_NODE_ID = 'tool:box';
-
 function modelNodeId(model: string | null): string {
   return model === null ? 'model:unknown' : `model:named:${model}`;
 }
 
-function namedToolNodeId(name: string): string {
-  return `tool:named:${name}`;
+function toolNodeId(group: ToolGroup): string {
+  return `tool:${group}`;
 }
 
 // Application gateway tools and external MCP tools share the `mcp_` prefix in
@@ -150,7 +165,7 @@ function toolOf(run: LiveBoardRun): ToolGroup | undefined {
   return undefined;
 }
 
-function activityOf(run: LiveBoardRun): RunActivity {
+export function activityOf(run: LiveBoardRun): RunActivity {
   switch (run.state) {
     case 'queued':
     case 'held':
@@ -192,7 +207,7 @@ function activityOf(run: LiveBoardRun): RunActivity {
   }
 }
 
-function placementOf(
+export function placementOf(
   run: LiveBoardRun,
   workerIds: ReadonlySet<string>,
 ): RunPlacement {
@@ -219,7 +234,7 @@ function placementOf(
   }
 }
 
-function targetOf(
+export function targetOf(
   run: LiveBoardRun,
   placement: RunPlacement,
   activity: RunActivity,
@@ -232,21 +247,11 @@ function targetOf(
       return { kind: 'model', nodeId: modelNodeId(model), model };
     }
     case 'tool': {
-      if (run.activity?.kind === 'box') {
-        return {
-          kind: 'tool',
-          nodeId: BOX_TOOL_NODE_ID,
-          tool: { kind: 'box', group: 'sandbox' },
-        };
-      }
-      const name = run.activity?.kind === 'tool' ? run.activity.name : null;
-      if (name === null || name.length === 0) {
-        return { kind: 'none' };
-      }
+      if (activity.group === null) return { kind: 'none' };
       return {
         kind: 'tool',
-        nodeId: namedToolNodeId(name),
-        tool: { kind: 'named', name, group: activity.group },
+        nodeId: toolNodeId(activity.group),
+        group: activity.group,
       };
     }
     case 'subagent':
@@ -260,19 +265,6 @@ function targetOf(
   }
 }
 
-function incrementNested(
-  outer: Map<string, Map<string, number>>,
-  first: string,
-  second: string,
-): void {
-  let inner = outer.get(first);
-  if (inner === undefined) {
-    inner = new Map<string, number>();
-    outer.set(first, inner);
-  }
-  inner.set(second, (inner.get(second) ?? 0) + 1);
-}
-
 function compareQueued(a: FlowRun, b: FlowRun): number {
   return (
     a.run.queuedAt.localeCompare(b.run.queuedAt) ||
@@ -280,12 +272,15 @@ function compareQueued(a: FlowRun, b: FlowRun): number {
   );
 }
 
-function compareStarted(a: FlowRun, b: FlowRun): number {
+export function compareRunStarted(a: LiveBoardRun, b: LiveBoardRun): number {
   return (
-    (a.run.startedAt ?? a.run.queuedAt).localeCompare(
-      b.run.startedAt ?? b.run.queuedAt,
-    ) || a.run.runId.localeCompare(b.run.runId)
+    (a.startedAt ?? a.queuedAt).localeCompare(b.startedAt ?? b.queuedAt) ||
+    a.runId.localeCompare(b.runId)
   );
+}
+
+function compareStarted(a: FlowRun, b: FlowRun): number {
+  return compareRunStarted(a.run, b.run);
 }
 
 function compareFinished(a: FlowRun, b: FlowRun): number {
@@ -295,9 +290,12 @@ function compareFinished(a: FlowRun, b: FlowRun): number {
   );
 }
 
-function compareHeldGroup(a: HeldGroup, b: HeldGroup): number {
-  if (b.runs.length !== a.runs.length) {
-    return b.runs.length - a.runs.length;
+export function compareHeldReason(
+  a: { readonly reason: LiveHeldReason | null; readonly count: number },
+  b: { readonly reason: LiveHeldReason | null; readonly count: number },
+): number {
+  if (b.count !== a.count) {
+    return b.count - a.count;
   }
   if (a.reason === b.reason) return 0;
   if (a.reason === null) return 1;
@@ -305,27 +303,80 @@ function compareHeldGroup(a: HeldGroup, b: HeldGroup): number {
   return a.reason.localeCompare(b.reason);
 }
 
-type MutableTargetNode =
-  | {
-      readonly kind: 'model';
-      readonly id: string;
-      readonly model: string | null;
-      count: number;
+function compareHeldGroup(a: HeldGroup, b: HeldGroup): number {
+  return compareHeldReason(
+    { reason: a.reason, count: a.runs.length },
+    { reason: b.reason, count: b.runs.length },
+  );
+}
+
+export function compareAppPriority(
+  a: {
+    readonly id: string;
+    readonly name: string;
+    readonly activeCount: number;
+  },
+  b: {
+    readonly id: string;
+    readonly name: string;
+    readonly activeCount: number;
+  },
+): number {
+  return (
+    b.activeCount - a.activeCount ||
+    a.name.localeCompare(b.name) ||
+    a.id.localeCompare(b.id)
+  );
+}
+
+function isProviderHeldReason(reason: LiveHeldReason | null): boolean {
+  return (
+    reason === 'provider_scope_cooling_down' || reason === 'provider_scope_full'
+  );
+}
+
+function collectHeldScopes(
+  reason: LiveHeldReason | null,
+  groupRuns: readonly FlowRun[],
+  scopesById: ReadonlyMap<string, LiveProviderScope>,
+): readonly LiveProviderScope[] {
+  if (!isProviderHeldReason(reason)) return [];
+  const seen = new Set<string>();
+  const scopes: LiveProviderScope[] = [];
+  for (const { run } of groupRuns) {
+    for (const scopeId of run.providerScopeIds) {
+      if (seen.has(scopeId)) continue;
+      const scope = scopesById.get(scopeId);
+      if (scope === undefined) continue;
+      seen.add(scopeId);
+      scopes.push(scope);
     }
-  | {
-      readonly kind: 'tool';
-      readonly id: string;
-      readonly tool: ToolTarget;
-      count: number;
-    };
+  }
+  return scopes;
+}
+
+function resolveScopes(
+  scopeIds: readonly string[],
+  scopesById: ReadonlyMap<string, LiveProviderScope>,
+): readonly LiveProviderScope[] {
+  const scopes: LiveProviderScope[] = [];
+  for (const scopeId of scopeIds) {
+    const scope = scopesById.get(scopeId);
+    if (scope !== undefined) {
+      scopes.push(scope);
+    }
+  }
+  return scopes;
+}
 
 export function buildFlowGraph({
   runs,
   workers,
   providerScopes,
+  memory,
 }: FlowGraphInput): FlowGraph {
   const workerIds = new Set(workers.map(({ instanceId }) => instanceId));
-  const scopeIds = new Set(providerScopes.map(({ id }) => id));
+  const scopesById = new Map(providerScopes.map((scope) => [scope.id, scope]));
 
   const queue: FlowRun[] = [];
   const heldByReason = new Map<LiveHeldReason | null, FlowRun[]>();
@@ -424,71 +475,126 @@ export function buildFlowGraph({
   parked.sort(compareStarted);
   results.sort(compareFinished);
 
-  const heldGroups: HeldGroup[] = [...heldByReason.entries()]
-    .map(([reason, groupRuns]) => {
+  const heldGroups: HeldGroup[] = [];
+  if (memory !== undefined) {
+    const added = new Set<LiveHeldReason | null>();
+    for (const reason of memory.heldOrder) {
+      const groupRuns = heldByReason.get(reason);
+      if (groupRuns === undefined) continue;
+      added.add(reason);
       groupRuns.sort(compareQueued);
-      return { reason, runs: groupRuns };
-    })
-    .sort(compareHeldGroup);
+      heldGroups.push({
+        reason,
+        runs: groupRuns,
+        scopes: collectHeldScopes(reason, groupRuns, scopesById),
+      });
+    }
+    const remaining: HeldGroup[] = [];
+    for (const [reason, groupRuns] of heldByReason.entries()) {
+      if (added.has(reason)) continue;
+      groupRuns.sort(compareQueued);
+      remaining.push({
+        reason,
+        runs: groupRuns,
+        scopes: collectHeldScopes(reason, groupRuns, scopesById),
+      });
+    }
+    remaining.sort(compareHeldGroup);
+    heldGroups.push(...remaining);
+  } else {
+    for (const [reason, groupRuns] of heldByReason.entries()) {
+      groupRuns.sort(compareQueued);
+      heldGroups.push({
+        reason,
+        runs: groupRuns,
+        scopes: collectHeldScopes(reason, groupRuns, scopesById),
+      });
+    }
+    heldGroups.sort(compareHeldGroup);
+  }
 
   const flowWorkers: FlowWorker[] = workers.map((worker) => {
     const list = byWorker.get(worker.instanceId) ?? [];
     list.sort(compareStarted);
-    return { worker, runs: list };
+    const rememberedRows = memory?.workerRows.get(worker.instanceId);
+    const rows: FlowWorkerRow[] = [];
+    if (rememberedRows !== undefined) {
+      const occupied = new Set<number>();
+      const unassigned: FlowRun[] = [];
+      for (const entry of list) {
+        const assigned = rememberedRows.get(entry.run.runId);
+        if (assigned !== undefined) {
+          rows.push({ entry, row: assigned });
+          occupied.add(assigned);
+        } else {
+          unassigned.push(entry);
+        }
+      }
+      let nextFree = 0;
+      for (const entry of unassigned) {
+        while (occupied.has(nextFree)) nextFree += 1;
+        rows.push({ entry, row: nextFree });
+        occupied.add(nextFree);
+        nextFree += 1;
+      }
+      rows.sort((a, b) => a.row - b.row);
+    } else {
+      for (let row = 0; row < list.length; row += 1) {
+        const entry = list[row];
+        if (entry !== undefined) {
+          rows.push({ entry, row });
+        }
+      }
+    }
+    const maxNeeded =
+      rows.length === 0 ? 0 : Math.max(...rows.map(({ row }) => row)) + 1;
+    const reservedRows = Math.max(
+      maxNeeded,
+      memory?.reservedWorkerRows.get(worker.instanceId) ?? 0,
+    );
+    return { worker, rows, reservedRows };
   });
 
-  // Register targets in top-to-bottom run row order so lines cross as little
-  // as possible between the Runs and Models/Tools columns.
-  const targets: MutableTargetNode[] = [];
-  const targetById = new Map<string, MutableTargetNode>();
-  const targetIndexById = new Map<string, number>();
-  const modelScopeCounts = new Map<string, Map<string, number>>();
-  const scopeFirstTargetIndex = new Map<string, number>();
+  const toolCounts: Record<ToolGroup, number> = {
+    sandbox: 0,
+    web: 0,
+    mcp: 0,
+  };
+  const activeModels = new Map<
+    string,
+    {
+      readonly model: string | null;
+      count: number;
+      readonly scopeIds: string[];
+      readonly seenScopes: Set<string>;
+    }
+  >();
 
-  for (const { runs: workerRuns } of flowWorkers) {
-    for (const entry of workerRuns) {
+  for (const { rows } of flowWorkers) {
+    for (const { entry } of rows) {
       switch (entry.target.kind) {
+        case 'tool':
+          toolCounts[entry.target.group] += 1;
+          break;
         case 'model': {
           const { nodeId, model } = entry.target;
-          let node = targetById.get(nodeId);
-          let targetIndex = targetIndexById.get(nodeId);
-          if (node === undefined || targetIndex === undefined) {
-            node = { kind: 'model', id: nodeId, model, count: 1 };
-            targetIndex = targets.length;
-            targets.push(node);
-            targetById.set(nodeId, node);
-            targetIndexById.set(nodeId, targetIndex);
-          } else {
-            node.count += 1;
-          }
-
-          const seenScopes = new Set<string>();
-          for (const scopeId of entry.run.providerScopeIds) {
-            if (!scopeIds.has(scopeId) || seenScopes.has(scopeId)) continue;
-            seenScopes.add(scopeId);
-            incrementNested(modelScopeCounts, nodeId, scopeId);
-            const prevIndex = scopeFirstTargetIndex.get(scopeId);
-            if (prevIndex === undefined || targetIndex < prevIndex) {
-              scopeFirstTargetIndex.set(scopeId, targetIndex);
-            }
-          }
-          break;
-        }
-        case 'tool': {
-          const { nodeId, tool } = entry.target;
-          const existing = targetById.get(nodeId);
-          if (existing === undefined) {
-            const node: MutableTargetNode = {
-              kind: 'tool',
-              id: nodeId,
-              tool,
-              count: 1,
+          let info = activeModels.get(nodeId);
+          if (info === undefined) {
+            info = {
+              model,
+              count: 0,
+              scopeIds: [],
+              seenScopes: new Set<string>(),
             };
-            targetIndexById.set(nodeId, targets.length);
-            targets.push(node);
-            targetById.set(nodeId, node);
-          } else {
-            existing.count += 1;
+            activeModels.set(nodeId, info);
+          }
+          info.count += 1;
+          for (const scopeId of entry.run.providerScopeIds) {
+            if (!scopesById.has(scopeId) || info.seenScopes.has(scopeId)) {
+              continue;
+            }
+            info.seenScopes.add(scopeId);
+            info.scopeIds.push(scopeId);
           }
           break;
         }
@@ -502,64 +608,125 @@ export function buildFlowGraph({
     }
   }
 
-  const drawnScopes: { scope: LiveProviderScope; order: number }[] = [];
-  let idleAccountCount = 0;
+  const toolTargets: ToolTargetNode[] = TOOL_GROUPS.map((group) => ({
+    kind: 'tool',
+    id: toolNodeId(group),
+    group,
+    count: toolCounts[group],
+  }));
 
-  for (let index = 0; index < providerScopes.length; index += 1) {
-    const scope = providerScopes[index];
-    if (scope === undefined) continue;
-    const isConnected = scopeFirstTargetIndex.has(scope.id);
-    const isCooling = scope.cooldownUntil !== null;
-    const isInUse = scope.permitsInUse > 0;
-    if (isConnected || isCooling || isInUse) {
-      drawnScopes.push({ scope, order: index });
-    } else {
-      idleAccountCount += 1;
+  const modelTargets: ModelTargetNode[] = [];
+  if (memory !== undefined) {
+    const addedModelIds = new Set<string>();
+    const occupiedSlots = new Set<number>();
+    for (const hint of memory.models) {
+      addedModelIds.add(hint.id);
+      occupiedSlots.add(hint.slot);
+      const active = activeModels.get(hint.id);
+      const count = active?.count ?? 0;
+      const mergedScopeIds = [...hint.scopeIds];
+      const seen = new Set(mergedScopeIds);
+      if (active !== undefined) {
+        for (const scopeId of active.scopeIds) {
+          if (!seen.has(scopeId)) {
+            seen.add(scopeId);
+            mergedScopeIds.push(scopeId);
+          }
+        }
+      }
+      modelTargets.push({
+        kind: 'model',
+        id: hint.id,
+        model: hint.model,
+        count,
+        scopes: resolveScopes(mergedScopeIds, scopesById),
+        slot: hint.slot,
+        idle: count === 0,
+      });
+    }
+    let nextSlot = 0;
+    for (const [id, active] of activeModels.entries()) {
+      if (addedModelIds.has(id)) continue;
+      while (occupiedSlots.has(nextSlot)) nextSlot += 1;
+      occupiedSlots.add(nextSlot);
+      modelTargets.push({
+        kind: 'model',
+        id,
+        model: active.model,
+        count: active.count,
+        scopes: resolveScopes(active.scopeIds, scopesById),
+        slot: nextSlot,
+        idle: false,
+      });
+      nextSlot += 1;
+    }
+    modelTargets.sort((a, b) => a.slot - b.slot);
+  } else {
+    let slot = 0;
+    for (const [id, active] of activeModels.entries()) {
+      modelTargets.push({
+        kind: 'model',
+        id,
+        model: active.model,
+        count: active.count,
+        scopes: resolveScopes(active.scopeIds, scopesById),
+        slot,
+        idle: false,
+      });
+      slot += 1;
     }
   }
 
-  drawnScopes.sort((a, b) => {
-    const rankA = scopeFirstTargetIndex.get(a.scope.id) ?? Infinity;
-    const rankB = scopeFirstTargetIndex.get(b.scope.id) ?? Infinity;
-    return rankA - rankB || a.order - b.order;
-  });
+  const targets: TargetNode[] = [...toolTargets, ...modelTargets];
 
-  const accounts: LiveProviderScope[] = drawnScopes.map(({ scope }) => scope);
+  const sortedApps = [...appsById.values()].sort(compareAppPriority);
 
-  const modelAccountEdges: ModelAccountEdge[] = [];
-  for (const target of targets) {
-    if (target.kind !== 'model') continue;
-    const byScope = modelScopeCounts.get(target.id);
-    if (byScope === undefined) continue;
-    for (const scope of accounts) {
-      const count = byScope.get(scope.id);
-      if (count !== undefined && count > 0) {
-        modelAccountEdges.push({
-          modelId: target.id,
-          scopeId: scope.id,
-          count,
-        });
+  const apps: FlowApp[] = [];
+  if (memory !== undefined) {
+    const drawnIds = new Set<string>();
+    for (
+      let slot = 0;
+      slot < Math.min(memory.appSlots.length, MAX_APPS);
+      slot += 1
+    ) {
+      const appId = memory.appSlots[slot];
+      if (appId === null || appId === undefined) continue;
+      const app = appsById.get(appId);
+      if (app === undefined) continue;
+      drawnIds.add(appId);
+      apps.push({ ...app, slot });
+    }
+    for (let slot = 0; slot < MAX_APPS; slot += 1) {
+      if (apps.some((a) => a.slot === slot)) continue;
+      const next = sortedApps.find((a) => !drawnIds.has(a.id));
+      if (next === undefined) break;
+      drawnIds.add(next.id);
+      apps.push({ ...next, slot });
+    }
+    apps.sort((a, b) => a.slot - b.slot);
+  } else {
+    for (
+      let slot = 0;
+      slot < Math.min(sortedApps.length, MAX_APPS);
+      slot += 1
+    ) {
+      const app = sortedApps[slot];
+      if (app !== undefined) {
+        apps.push({ ...app, slot });
       }
     }
   }
 
-  const apps: FlowApp[] = [...appsById.values()].sort(
-    (a, b) =>
-      b.activeCount - a.activeCount ||
-      a.name.localeCompare(b.name) ||
-      a.id.localeCompare(b.id),
-  );
+  const moreApps = Math.max(appsById.size - apps.length, 0);
 
   return {
     apps,
+    moreApps,
     queue,
     heldGroups,
     parked,
     workers: flowWorkers,
     targets,
-    accounts,
-    idleAccountCount,
-    modelAccountEdges,
     results,
     runsById,
     counts: {

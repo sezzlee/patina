@@ -91,9 +91,10 @@ test('groups applications by applicationId when two applications share a name', 
   });
 
   assert.deepEqual(graph.apps, [
-    { id: 'app-b', name: 'Shared', activeCount: 2 },
-    { id: 'app-a', name: 'Shared', activeCount: 1 },
+    { id: 'app-b', name: 'Shared', activeCount: 2, slot: 0 },
+    { id: 'app-a', name: 'Shared', activeCount: 1, slot: 1 },
   ]);
+  assert.equal(graph.moreApps, 0);
 });
 
 test('parks in-slot runs with a null workerId instead of queuing them', () => {
@@ -150,7 +151,11 @@ test('parks in-slot runs with a null workerId instead of queuing them', () => {
   assert.equal(graph.counts.waiting, 1);
   assert.equal(graph.counts.held, 1);
   assert.equal(graph.counts.parked, 2);
-  assert.equal(graph.targets.length, 0);
+  assert.deepEqual(graph.targets, [
+    { kind: 'tool', id: 'tool:sandbox', group: 'sandbox', count: 0 },
+    { kind: 'tool', id: 'tool:web', group: 'web', count: 0 },
+    { kind: 'tool', id: 'tool:mcp', group: 'mcp', count: 0 },
+  ]);
 });
 
 test('parks an in-slot run whose workerId is not in the worker list', () => {
@@ -175,11 +180,14 @@ test('parks an in-slot run whose workerId is not in the worker list', () => {
   assert.equal(graph.queue.length, 0);
   assert.equal(graph.parked.length, 1);
   assert.equal(graph.counts.parked, 1);
-  assert.equal(graph.targets.length, 0);
-  assert.equal(graph.modelAccountEdges.length, 0);
+  assert.equal(graph.targets.filter(({ kind }) => kind === 'model').length, 0);
 });
 
-test('groups held and preparing_box runs by heldReason, largest first, outside the queue', () => {
+test('groups held and preparing_box runs by heldReason, attaches affected scopes only for provider holds', () => {
+  const scopeCool = makeScope('scope-cool', {
+    cooldownUntil: '2026-01-01T00:05:00Z',
+  });
+  const scopeFull = makeScope('scope-full', { permitsInUse: 4 });
   const graph = buildFlowGraph({
     runs: [
       makeRun({
@@ -191,18 +199,21 @@ test('groups held and preparing_box runs by heldReason, largest first, outside t
         runId: 'r-null',
         state: 'held',
         heldReason: null,
+        providerScopeIds: ['scope-cool'],
         queuedAt: '2026-01-01T00:00:02Z',
       }),
       makeRun({
         runId: 'r-cool-1',
         state: 'held',
         heldReason: 'provider_scope_cooling_down',
+        providerScopeIds: ['scope-cool', 'scope-unlisted'],
         queuedAt: '2026-01-01T00:00:03Z',
       }),
       makeRun({
         runId: 'r-box-1',
         state: 'preparing_box',
         heldReason: 'box_preparation_in_progress',
+        providerScopeIds: ['scope-full'],
         queuedAt: '2026-01-01T00:00:04Z',
       }),
       makeRun({
@@ -214,12 +225,13 @@ test('groups held and preparing_box runs by heldReason, largest first, outside t
       makeRun({
         runId: 'r-full-1',
         state: 'held',
-        heldReason: 'box_capacity_full',
+        heldReason: 'provider_scope_full',
+        providerScopeIds: ['scope-full', 'scope-full'],
         queuedAt: '2026-01-01T00:00:06Z',
       }),
     ],
     workers: [],
-    providerScopes: [],
+    providerScopes: [scopeCool, scopeFull],
   });
 
   assert.deepEqual(
@@ -227,15 +239,28 @@ test('groups held and preparing_box runs by heldReason, largest first, outside t
     ['r-queued'],
   );
   assert.deepEqual(
-    graph.heldGroups.map(({ reason, runs }) => ({
+    graph.heldGroups.map(({ reason, runs, scopes }) => ({
       reason,
       runIds: runs.map(({ run }) => run.runId),
+      scopeIds: scopes.map(({ id }) => id),
     })),
     [
-      { reason: 'box_preparation_in_progress', runIds: ['r-box-1', 'r-box-2'] },
-      { reason: 'box_capacity_full', runIds: ['r-full-1'] },
-      { reason: 'provider_scope_cooling_down', runIds: ['r-cool-1'] },
-      { reason: null, runIds: ['r-null'] },
+      {
+        reason: 'box_preparation_in_progress',
+        runIds: ['r-box-1', 'r-box-2'],
+        scopeIds: [],
+      },
+      {
+        reason: 'provider_scope_cooling_down',
+        runIds: ['r-cool-1'],
+        scopeIds: ['scope-cool'],
+      },
+      {
+        reason: 'provider_scope_full',
+        runIds: ['r-full-1'],
+        scopeIds: ['scope-full'],
+      },
+      { reason: null, runIds: ['r-null'], scopeIds: [] },
     ],
   );
   assert.equal(graph.counts.waiting, 1);
@@ -268,11 +293,14 @@ test('classifies running subagent and workflow runs without targeting a model or
   assert.deepEqual(graph.runsById.get('r-wf')?.activity, { kind: 'workflow' });
   assert.deepEqual(graph.runsById.get('r-sub')?.target, { kind: 'none' });
   assert.deepEqual(graph.runsById.get('r-wf')?.target, { kind: 'none' });
-  assert.equal(graph.targets.length, 0);
-  assert.equal(graph.modelAccountEdges.length, 0);
+  assert.deepEqual(graph.targets, [
+    { kind: 'tool', id: 'tool:sandbox', group: 'sandbox', count: 0 },
+    { kind: 'tool', id: 'tool:web', group: 'web', count: 0 },
+    { kind: 'tool', id: 'tool:mcp', group: 'mcp', count: 0 },
+  ]);
 });
 
-test('shares one model node across runs on the same model while giving each tool its own node', () => {
+test('always emits three fixed tool boxes first, counts box in workspace, drops unknown tool targets, and shares model nodes', () => {
   const graph = buildFlowGraph({
     runs: [
       makeRun({
@@ -348,53 +376,44 @@ test('shares one model node across runs on the same model while giving each tool
   });
 
   assert.deepEqual(graph.targets, [
+    { kind: 'tool', id: 'tool:sandbox', group: 'sandbox', count: 2 },
+    { kind: 'tool', id: 'tool:web', group: 'web', count: 1 },
+    { kind: 'tool', id: 'tool:mcp', group: 'mcp', count: 1 },
     {
       kind: 'model',
       id: 'model:named:claude-opus-4-6',
       model: 'claude-opus-4-6',
       count: 2,
+      scopes: [],
+      slot: 0,
+      idle: false,
     },
     {
       kind: 'model',
       id: 'model:unknown',
       model: null,
       count: 1,
-    },
-    {
-      kind: 'tool',
-      id: 'tool:named:bash',
-      tool: { kind: 'named', name: 'bash', group: 'sandbox' },
-      count: 1,
-    },
-    {
-      kind: 'tool',
-      id: 'tool:named:web_fetch',
-      tool: { kind: 'named', name: 'web_fetch', group: 'web' },
-      count: 1,
-    },
-    {
-      kind: 'tool',
-      id: 'tool:named:mcp_github_list',
-      tool: { kind: 'named', name: 'mcp_github_list', group: 'mcp' },
-      count: 1,
-    },
-    {
-      kind: 'tool',
-      id: 'tool:named:custom_local_tool',
-      tool: { kind: 'named', name: 'custom_local_tool', group: null },
-      count: 1,
-    },
-    {
-      kind: 'tool',
-      id: 'tool:box',
-      tool: { kind: 'box', group: 'sandbox' },
-      count: 1,
+      scopes: [],
+      slot: 1,
+      idle: false,
     },
   ]);
+  assert.deepEqual(graph.runsById.get('r-7')?.activity, {
+    kind: 'tool',
+    group: null,
+  });
+  assert.deepEqual(graph.runsById.get('r-7')?.target, { kind: 'none' });
+  assert.deepEqual(graph.runsById.get('r-8')?.target, {
+    kind: 'tool',
+    nodeId: 'tool:sandbox',
+    group: 'sandbox',
+  });
   assert.deepEqual(graph.runsById.get('r-9')?.target, { kind: 'none' });
 });
 
-test('connects a model node to every listed scope a run holds', () => {
+test('attaches unique listed provider scopes to the model node in first-seen order', () => {
+  const scopeOwn = makeScope('scope-own');
+  const scopeShared = makeScope('scope-shared');
   const graph = buildFlowGraph({
     runs: [
       makeRun({
@@ -412,52 +431,21 @@ test('connects a model node to every listed scope a run holds', () => {
       }),
     ],
     workers: [makeWorker('w1')],
-    providerScopes: [makeScope('scope-own'), makeScope('scope-shared')],
+    providerScopes: [scopeOwn, scopeShared],
   });
 
-  assert.deepEqual(graph.modelAccountEdges, [
-    {
-      modelId: 'model:named:claude-opus-4-6',
-      scopeId: 'scope-own',
-      count: 1,
-    },
-    {
-      modelId: 'model:named:claude-opus-4-6',
-      scopeId: 'scope-shared',
-      count: 1,
-    },
-  ]);
-});
-
-test('counts unused scopes as idle while drawing connected, cooling, or in-use scopes', () => {
-  const graph = buildFlowGraph({
-    runs: [
-      makeRun({
-        runId: 'r-model',
-        state: 'running',
-        workerId: 'w1',
-        model: 'gpt-5',
-        providerScopeIds: ['scope-connected'],
-        activity: { kind: 'model_call', name: null },
-      }),
-    ],
-    workers: [makeWorker('w1')],
-    providerScopes: [
-      makeScope('scope-idle', { permitsInUse: 0, cooldownUntil: null }),
-      makeScope('scope-cooling', {
-        permitsInUse: 0,
-        cooldownUntil: '2026-01-01T00:05:00Z',
-      }),
-      makeScope('scope-in-use', { permitsInUse: 2, cooldownUntil: null }),
-      makeScope('scope-connected', { permitsInUse: 0, cooldownUntil: null }),
-    ],
-  });
-
-  assert.deepEqual(
-    graph.accounts.map(({ id }) => id),
-    ['scope-connected', 'scope-cooling', 'scope-in-use'],
+  const modelNode = graph.targets.find(
+    (target) => target.id === 'model:named:claude-opus-4-6',
   );
-  assert.equal(graph.idleAccountCount, 1);
+  assert.deepEqual(modelNode, {
+    kind: 'model',
+    id: 'model:named:claude-opus-4-6',
+    model: 'claude-opus-4-6',
+    count: 1,
+    scopes: [scopeOwn, scopeShared],
+    slot: 0,
+    idle: false,
+  });
 });
 
 test('counts succeeded, failed and cancelled runs separately across all finished runs', () => {

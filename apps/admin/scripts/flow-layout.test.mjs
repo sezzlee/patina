@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { buildFlowGraph } from '../src/components/live/flow-graph.ts';
-import { layoutFlow } from '../src/components/live/flow-layout.ts';
+import {
+  FLOW_COLUMNS,
+  layoutFlow,
+  MAX_FINISHED,
+} from '../src/components/live/flow-layout.ts';
 
 function makeRun(overrides) {
   return {
@@ -68,7 +72,7 @@ function boxesOverlap(a, b) {
 }
 
 function allNodeBoxes(layout) {
-  const boxes = [
+  return [
     ...layout.apps.map(({ app, box }) => ({ name: `app:${app.id}`, box })),
     { name: 'queue', box: layout.queue },
     ...layout.held.map(({ group, box }) => ({
@@ -90,19 +94,13 @@ function allNodeBoxes(layout) {
       name: `target:${target.id}`,
       box,
     })),
-    ...layout.accounts.map(({ scope, box }) => ({
-      name: `account:${scope.id}`,
-      box,
-    })),
     { name: 'results', box: layout.results },
   ];
-  return boxes;
 }
 
-test('lays out a busy board with no overlapping boxes and all elements inside height', () => {
+test('lays out a busy board with no overlapping boxes, tools above models, fixed top results and clear bracket route', () => {
   const runs = [
-    // Queued runs across 5 applications (triggers moreApps)
-    ...Array.from({ length: 12 }, (_, i) =>
+    ...Array.from({ length: 14 }, (_, i) =>
       makeRun({
         runId: `q-${String(i)}`,
         applicationId: `app-${String((i % 5) + 1)}`,
@@ -111,16 +109,17 @@ test('lays out a busy board with no overlapping boxes and all elements inside he
         queuedAt: `2026-01-01T00:00:${String(i).padStart(2, '0')}Z`,
       }),
     ),
-    // Held runs grouped by 3 reasons including null and preparing_box
     makeRun({
       runId: 'h-1',
       state: 'held',
       heldReason: 'provider_scope_cooling_down',
+      providerScopeIds: ['scope-cooling'],
     }),
     makeRun({
       runId: 'h-2',
       state: 'held',
       heldReason: 'provider_scope_cooling_down',
+      providerScopeIds: ['scope-cooling'],
     }),
     makeRun({
       runId: 'h-3',
@@ -130,9 +129,8 @@ test('lays out a busy board with no overlapping boxes and all elements inside he
     makeRun({
       runId: 'h-4',
       state: 'held',
-      heldReason: null,
+      heldReason: 'no_compatible_worker',
     }),
-    // Parked runs
     makeRun({
       runId: 'p-1',
       state: 'needs_attention',
@@ -143,7 +141,6 @@ test('lays out a busy board with no overlapping boxes and all elements inside he
       state: 'waiting_approval',
       workerId: 'w-missing',
     }),
-    // Worker 1 (draining) with 3 runs
     makeRun({
       runId: 'w1-r1',
       applicationId: 'app-1',
@@ -173,8 +170,6 @@ test('lays out a busy board with no overlapping boxes and all elements inside he
       startedAt: '2026-01-01T00:00:03Z',
       activity: { kind: 'subagent', name: null },
     }),
-    // Worker 2 has 0 runs (stays visible)
-    // Worker 3 with 5 runs (unknown model, tools, box, waiting_approval, needs_attention)
     makeRun({
       runId: 'w3-r1',
       applicationId: 'app-1',
@@ -221,8 +216,7 @@ test('lays out a busy board with no overlapping boxes and all elements inside he
       workerId: 'w3',
       startedAt: '2026-01-01T00:00:08Z',
     }),
-    // Finished runs
-    ...Array.from({ length: 15 }, (_, i) =>
+    ...Array.from({ length: MAX_FINISHED + 3 }, (_, i) =>
       makeRun({
         runId: `fin-${String(i)}`,
         state: 'finished',
@@ -247,8 +241,6 @@ test('lays out a busy board with no overlapping boxes and all elements inside he
       permitsInUse: 0,
       cooldownUntil: '2026-01-01T00:10:00Z',
     }),
-    makeScope('scope-idle-1', { permitsInUse: 0, cooldownUntil: null }),
-    makeScope('scope-idle-2', { permitsInUse: 0, cooldownUntil: null }),
   ];
 
   const graph = buildFlowGraph({ runs, workers, providerScopes });
@@ -260,8 +252,47 @@ test('lays out a busy board with no overlapping boxes and all elements inside he
   assert.equal(layout.held.length, 3);
   assert.notEqual(layout.parked, undefined);
   assert.equal(layout.moreApps, 1);
-  assert.notEqual(layout.idleAccountsY, undefined);
-  assert.notEqual(layout.workersToResultsPath, undefined);
+  assert.notEqual(layout.workersToResults, undefined);
+
+  assert.ok(
+    Math.floor((layout.queue.w - 24) / 7.2) >=
+      'No compatible job processor'.length,
+    'queue column cuts "No compatible job processor"',
+  );
+
+  // Unknown tool must produce no active edge.
+  assert.equal(
+    layout.activeEdges.some(({ runId }) => runId === 'w3-r3'),
+    false,
+  );
+
+  // Three fixed tool boxes come first, models follow below them.
+  assert.deepEqual(
+    layout.targets.slice(0, 3).map(({ target }) => target.id),
+    ['tool:sandbox', 'tool:web', 'tool:mcp'],
+  );
+  const lastToolBottom = layout.targets[2].box.y + layout.targets[2].box.h;
+  for (const { target, box } of layout.targets.slice(3)) {
+    assert.equal(target.kind, 'model');
+    assert.ok(box.y > lastToolBottom, 'model box sits above tool boxes');
+  }
+
+  // Results box sits at the top of the last column and contains all MAX_FINISHED dots.
+  assert.equal(layout.results.x, FLOW_COLUMNS.results.x);
+  assert.equal(layout.results.y, 36);
+  const finishedDots = layout.drawnRuns.filter(
+    ({ entry }) => entry.placement.kind === 'results',
+  );
+  assert.equal(finishedDots.length, MAX_FINISHED);
+  for (const { at } of finishedDots) {
+    assert.ok(
+      at.x >= layout.results.x &&
+        at.x <= layout.results.x + layout.results.w &&
+        at.y >= layout.results.y &&
+        at.y <= layout.results.y + layout.results.h,
+      'finished dot overflows results box',
+    );
+  }
 
   const boxes = allNodeBoxes(layout);
   for (const { name, box } of boxes) {
@@ -309,34 +340,55 @@ test('lays out a busy board with no overlapping boxes and all elements inside he
     ...layout.workers.map(({ box }) => box.y + box.h),
     ...layout.runRows.map(({ box }) => box.y + box.h),
     ...layout.targets.map(({ box }) => box.y + box.h),
+    layout.results.y + layout.results.h,
   );
   assert.ok(
-    layout.results.y + 26 > betweenBottom,
-    'workers-to-results route crosses intermediate columns',
+    layout.workersToResults.routeY > betweenBottom,
+    'workers-to-results route crosses a box',
+  );
+  assert.ok(
+    layout.workersToResults.routeY < layout.height,
+    'workers-to-results route falls outside canvas height',
   );
 });
 
-test('lays out an empty board without NaN and omits the workers-to-results line', () => {
-  const graph = buildFlowGraph({
+test('lays out an empty board with fixed tools and results, no NaN, and omits the workers-to-results line', () => {
+  const emptyGraph = buildFlowGraph({
     runs: [],
     workers: [],
     providerScopes: [],
   });
-  const layout = layoutFlow(graph);
+  const emptyLayout = layoutFlow(emptyGraph);
 
-  assert.ok(Number.isFinite(layout.width) && layout.width > 0);
-  assert.ok(Number.isFinite(layout.height) && layout.height > 0);
-  assert.equal(layout.held.length, 0);
-  assert.equal(layout.parked, undefined);
-  assert.equal(layout.workers.length, 0);
-  assert.equal(layout.runRows.length, 0);
-  assert.equal(layout.targets.length, 0);
-  assert.equal(layout.accounts.length, 0);
-  assert.equal(layout.idleAccountsY, undefined);
-  assert.equal(layout.workersToResultsPath, undefined);
-  assert.equal(layout.drawnRuns.length, 0);
+  const fullResultsGraph = buildFlowGraph({
+    runs: Array.from({ length: MAX_FINISHED }, (_, i) =>
+      makeRun({
+        runId: `fin-${String(i)}`,
+        state: 'finished',
+        outcome: 'succeeded',
+        finishedAt: `2026-01-01T00:00:${String(i).padStart(2, '0')}Z`,
+      }),
+    ),
+    workers: [],
+    providerScopes: [],
+  });
+  const fullResultsLayout = layoutFlow(fullResultsGraph);
 
-  for (const { name, box } of allNodeBoxes(layout)) {
+  assert.ok(Number.isFinite(emptyLayout.width) && emptyLayout.width > 0);
+  assert.ok(Number.isFinite(emptyLayout.height) && emptyLayout.height > 0);
+  assert.equal(emptyLayout.held.length, 0);
+  assert.equal(emptyLayout.parked, undefined);
+  assert.equal(emptyLayout.workers.length, 0);
+  assert.equal(emptyLayout.runRows.length, 0);
+  assert.deepEqual(
+    emptyLayout.targets.map(({ target }) => target.id),
+    ['tool:sandbox', 'tool:web', 'tool:mcp'],
+  );
+  assert.equal(emptyLayout.workersToResults, undefined);
+  assert.equal(emptyLayout.drawnRuns.length, 0);
+  assert.deepEqual(emptyLayout.results, fullResultsLayout.results);
+
+  for (const { name, box } of allNodeBoxes(emptyLayout)) {
     assert.ok(
       Number.isFinite(box.x) &&
         Number.isFinite(box.y) &&
@@ -344,6 +396,6 @@ test('lays out an empty board without NaN and omits the workers-to-results line'
         Number.isFinite(box.h),
       `${name} has non-finite coordinates`,
     );
-    assert.ok(box.y + box.h <= layout.height, `${name} exceeds height`);
+    assert.ok(box.y + box.h <= emptyLayout.height, `${name} exceeds height`);
   }
 });
