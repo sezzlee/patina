@@ -8,9 +8,11 @@ COPY apps/worker/ apps/worker/
 COPY apps/launcher/ apps/launcher/
 COPY apps/runner/ apps/runner/
 COPY vendor/ vendor/
+# The touch keeps an older checkout from reusing newer artifacts, as in deploy/api/Dockerfile.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
-    cargo build --locked -j 2 -p patina-api -p patina-worker --features patina-worker/eval-fixture \
+    find crates apps vendor -type f -exec touch {} + \
+    && cargo build --locked -j 2 -p patina-api -p patina-worker --features patina-worker/eval-fixture \
       --bin patina-api --bin patina-worker \
     && install -D -m 0755 -t /out target/debug/patina-api target/debug/patina-worker
 
