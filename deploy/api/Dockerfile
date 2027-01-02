@@ -9,10 +9,13 @@ COPY apps/worker/ apps/worker/
 COPY apps/launcher/ apps/launcher/
 COPY apps/runner/ apps/runner/
 COPY vendor/ vendor/
+# Cargo compares modification times, and COPY keeps the ones from the checkout. Without the touch, an
+# older checkout reuses artifacts that a newer commit left in the shared target cache.
 RUN --mount=type=cache,id=patina-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=patina-cargo-git,target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,id=patina-release,target=/src/target,sharing=locked \
-    cargo build --locked --release \
+    find crates apps vendor -type f -exec touch {} + \
+    && cargo build --locked --release \
       -p patina-api -p patina-worker -p patina-store \
       --bin patina-api --bin patina-worker --bin patina-migrate --bin execution-readiness \
     && install -D -m 0755 -t /out \
