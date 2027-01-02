@@ -399,3 +399,95 @@ test('lays out an empty board with fixed tools and results, no NaN, and omits th
     assert.ok(box.y + box.h <= emptyLayout.height, `${name} exceeds height`);
   }
 });
+
+function edgeEndPoint(d) {
+  const parts = d.trim().split(/\s+/);
+  return {
+    x: Number(parts[parts.length - 2]),
+    y: Number(parts[parts.length - 1]),
+  };
+}
+
+test('spreads multiple lines entering one model across its left edge in run row order', () => {
+  const workers = [makeWorker('w1'), makeWorker('w2')];
+  const runs = [
+    makeRun({
+      runId: 'r-top',
+      state: 'running',
+      workerId: 'w1',
+      startedAt: '2026-01-01T00:00:01Z',
+      model: 'claude-opus-4-6',
+      activity: { kind: 'model_call', name: null },
+    }),
+    makeRun({
+      runId: 'r-mid',
+      state: 'running',
+      workerId: 'w1',
+      startedAt: '2026-01-01T00:00:02Z',
+      model: 'claude-opus-4-6',
+      activity: { kind: 'model_call', name: null },
+    }),
+    makeRun({
+      runId: 'r-bot',
+      state: 'running',
+      workerId: 'w2',
+      startedAt: '2026-01-01T00:00:03Z',
+      model: 'claude-opus-4-6',
+      activity: { kind: 'model_call', name: null },
+    }),
+    makeRun({
+      runId: 'r-single',
+      state: 'running',
+      workerId: 'w2',
+      startedAt: '2026-01-01T00:00:04Z',
+      model: 'gpt-5',
+      activity: { kind: 'model_call', name: null },
+    }),
+  ];
+
+  const layout = layoutFlow(
+    buildFlowGraph({ runs, workers, providerScopes: [] }),
+  );
+  const sharedModel = layout.targets.find(
+    ({ target }) => target.id === 'model:named:claude-opus-4-6',
+  );
+  assert.notEqual(sharedModel, undefined);
+
+  const rowOrder = ['r-top', 'r-mid', 'r-bot'];
+  const rowYs = rowOrder.map(
+    (id) => layout.runRows.find(({ entry }) => entry.run.runId === id)?.box.y,
+  );
+  assert.ok(rowYs[0] < rowYs[1] && rowYs[1] < rowYs[2]);
+
+  const endPoints = rowOrder.map((id) => {
+    const edge = layout.activeEdges.find(({ runId }) => runId === id);
+    assert.notEqual(edge, undefined);
+    return edgeEndPoint(edge.d);
+  });
+
+  for (const pt of endPoints) {
+    assert.equal(pt.x, sharedModel.box.x);
+    assert.ok(
+      pt.y > sharedModel.box.y && pt.y < sharedModel.box.y + sharedModel.box.h,
+      'entry point falls outside model box height',
+    );
+  }
+  assert.ok(
+    endPoints[0].y < endPoints[1].y && endPoints[1].y < endPoints[2].y,
+    'entry points are not strictly ordered by run row vertical order',
+  );
+
+  // Single line keeps the default entry point.
+  const singleModel = layout.targets.find(
+    ({ target }) => target.id === 'model:named:gpt-5',
+  );
+  const singleEdge = layout.activeEdges.find(
+    ({ runId }) => runId === 'r-single',
+  );
+  assert.notEqual(singleModel, undefined);
+  assert.notEqual(singleEdge, undefined);
+  assert.deepEqual(edgeEndPoint(singleEdge.d), {
+    x: singleModel.box.x,
+    y: singleModel.box.y + Math.min(singleModel.box.h / 2, 26),
+  });
+});

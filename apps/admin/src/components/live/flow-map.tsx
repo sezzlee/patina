@@ -104,7 +104,7 @@ export function FlowMap({ board }: { board: LiveBoardState }) {
         aria-labelledby="live-flow-map-title"
         viewBox={viewBox}
         preserveAspectRatio="xMinYMin meet"
-        className="mx-auto block w-full max-w-[1400px] min-w-[1150px] text-[11px]"
+        className="mx-auto block w-full max-w-[1445px] min-w-[1187px] text-[11px]"
         onMouseLeave={clearHover}
       >
         <title id="live-flow-map-title">{m.live_map_title()}</title>

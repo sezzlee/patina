@@ -8,7 +8,7 @@ import type {
   ToolGroup,
 } from './flow-graph.ts';
 
-const VIEW_WIDTH = 1250;
+const VIEW_WIDTH = 1290;
 export const DOT_RADIUS = 5;
 export const RUN_RING_RADIUS = 11;
 const QUEUE_DOTS_PER_ROW = 12;
@@ -17,11 +17,11 @@ export const MAX_FINISHED = 27;
 
 export const FLOW_COLUMNS = {
   app: { x: 12, w: 148 },
-  queue: { x: 186, w: 228 },
-  worker: { x: 442, w: 132 },
-  run: { x: 600, w: 204 },
-  target: { x: 832, w: 210 },
-  results: { x: 1070, w: 168 },
+  queue: { x: 186, w: 226 },
+  worker: { x: 440, w: 132 },
+  run: { x: 598, w: 204 },
+  target: { x: 878, w: 204 },
+  results: { x: 1110, w: 168 },
 } as const;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-/i;
@@ -197,11 +197,24 @@ function toolIndexOf(group: ToolGroup): number {
   }
 }
 
-function curve(from: Box, to: Box): string {
+const TARGET_ENTRY_INSET = 12;
+
+function curveTo(from: Box, to: Box, toY: number): string {
   const a = { x: from.x + from.w, y: from.y + Math.min(from.h / 2, 26) };
-  const b = { x: to.x, y: to.y + Math.min(to.h / 2, 26) };
+  const b = { x: to.x, y: toY };
   const mid = (a.x + b.x) / 2;
   return `M${String(a.x)} ${String(a.y)} C${String(mid)} ${String(a.y)} ${String(mid)} ${String(b.y)} ${String(b.x)} ${String(b.y)}`;
+}
+
+function curve(from: Box, to: Box): string {
+  return curveTo(from, to, to.y + Math.min(to.h / 2, 26));
+}
+
+function targetEntryY(box: Box, index: number, total: number): number {
+  if (total <= 1) return box.y + Math.min(box.h / 2, 26);
+  const inset = Math.min(TARGET_ENTRY_INSET, box.h / 4);
+  const span = box.h - inset * 2;
+  return Math.round((box.y + inset + (index / (total - 1)) * span) * 10) / 10;
 }
 
 function verticalLine(from: Box, to: Box): string {
@@ -483,15 +496,43 @@ export function layoutFlow(
     }
   }
 
+  const rowsByTargetId = new Map<string, RunRowBox[]>();
+  for (const row of runRows) {
+    const { target } = row.entry;
+    if (target.kind === 'none') continue;
+    let group = rowsByTargetId.get(target.nodeId);
+    if (group === undefined) {
+      group = [];
+      rowsByTargetId.set(target.nodeId, group);
+    }
+    group.push(row);
+  }
+
+  const entryYByRunId = new Map<string, number>();
+  for (const [targetId, group] of rowsByTargetId.entries()) {
+    const targetBox = targetBoxById.get(targetId);
+    if (targetBox === undefined) continue;
+    const ordered = [...group].sort((a, b) => a.box.y - b.box.y);
+    for (let index = 0; index < ordered.length; index += 1) {
+      const row = ordered[index];
+      if (row === undefined) continue;
+      entryYByRunId.set(
+        row.entry.run.runId,
+        targetEntryY(targetBox, index, ordered.length),
+      );
+    }
+  }
+
   const activeEdges: ActiveEdge[] = [];
   for (const row of runRows) {
     const { target } = row.entry;
     if (target.kind === 'none') continue;
     const targetBox = targetBoxById.get(target.nodeId);
-    if (targetBox !== undefined) {
+    const entryY = entryYByRunId.get(row.entry.run.runId);
+    if (targetBox !== undefined && entryY !== undefined) {
       activeEdges.push({
         key: `r-t-${row.entry.run.runId}`,
-        d: curve(row.box, targetBox),
+        d: curveTo(row.box, targetBox, entryY),
         runId: row.entry.run.runId,
         targetId: target.nodeId,
       });
