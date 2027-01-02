@@ -7,7 +7,18 @@ import type {
 import { useNavigate } from '@tanstack/react-router';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { useMemo, useState } from 'react';
-import { formatCooldownOpensIn } from '@/components/live/live-format';
+import {
+  buildFlowGraph,
+  TOOL_GROUPS,
+  type FlowGraph,
+  type FlowRun,
+  type RunActivity,
+  type ToolGroup,
+} from '@/components/live/flow-graph';
+import {
+  formatCooldownOpensIn,
+  heldReasonTitle,
+} from '@/components/live/live-format';
 import type { LiveBoardState } from '@/hooks/use-live-board';
 import { useLiveNow } from '@/hooks/use-live-clock';
 import { cn } from '@/lib/utils';
@@ -32,56 +43,33 @@ const SLOT_STEP = 46;
 const SLOT_R = 15;
 const MAX_FINISHED = 27;
 
-const IN_SLOT: ReadonlySet<LiveBoardRun['state']> = new Set([
-  'running',
-  'waiting_input',
-  'waiting_approval',
-  'waiting',
-  'needs_attention',
-]);
-
-type Tool = 'sandbox' | 'web' | 'mcp';
-
-const SANDBOX_TOOLS = new Set([
-  'read',
-  'grep',
-  'glob',
-  'write',
-  'edit',
-  'bash',
-  'job_status',
-  'job_wait',
-  'job_stop',
-]);
-
-// Application gateway tools and external MCP tools share the `mcp_` prefix in
-// the worker, so the map can only tell them apart as "connected tools".
-function toolOf(run: LiveBoardRun): Tool | undefined {
-  const activity = run.activity;
-  if (activity === null) return undefined;
-  if (activity.kind === 'box') return 'sandbox';
-  if (activity.kind !== 'tool' || activity.name === null) return undefined;
-  if (activity.name.startsWith('mcp_')) return 'mcp';
-  if (activity.name.startsWith('web_')) return 'web';
-  if (SANDBOX_TOOLS.has(activity.name)) return 'sandbox';
-  return undefined;
-}
-
 type Box = { x: number; y: number; w: number; h: number };
 type Point = { x: number; y: number };
 
+type DrawnRun = {
+  readonly entry: FlowRun;
+  readonly at: Point;
+};
+
 type Layout = {
   height: number;
-  apps: { name: string; box: Box; count: number }[];
+  graph: FlowGraph;
+  apps: { id: string; name: string; box: Box; count: number }[];
+  appBoxes: ReadonlyMap<string, Box>;
   moreApps: number;
   results: Box;
   queue: Box;
-  workers: { worker: LiveWorker; label: string; box: Box; slots: Point[] }[];
+  parked: Box | undefined;
+  workers: {
+    worker: LiveWorker;
+    label: string;
+    box: Box;
+    slots: Point[];
+    used: number;
+  }[];
   providers: { scope: LiveProviderScope; box: Box }[];
-  tools: { tool: Tool; box: Box }[];
-  dots: Map<string, Point>;
-  activeModel: Map<string, number>;
-  activeTool: Map<string, number>;
+  tools: { tool: ToolGroup; box: Box }[];
+  drawnRuns: readonly DrawnRun[];
 };
 
 function dotGrid(box: Box, top: number, index: number): Point {
@@ -95,51 +83,21 @@ function rows(count: number, perRow: number): number {
   return Math.max(1, Math.ceil(count / perRow));
 }
 
-function layout(board: LiveBoardState): Layout {
-  const runs = [...board.runs.values()];
-  const queued = runs
-    .filter((run) => run.state !== 'finished' && !IN_SLOT.has(run.state))
-    .sort((a, b) => a.queuedAt.localeCompare(b.queuedAt));
-  const finished = runs
-    .filter((run) => run.state === 'finished')
-    .sort((a, b) => (b.finishedAt ?? '').localeCompare(a.finishedAt ?? ''))
-    .slice(0, MAX_FINISHED);
-  const workerIds = new Set(board.workers.map(({ instanceId }) => instanceId));
-  const slotted = new Map<string, LiveBoardRun[]>();
-  for (const run of runs) {
-    if (!IN_SLOT.has(run.state)) continue;
-    const owner =
-      run.workerId !== null && workerIds.has(run.workerId)
-        ? run.workerId
-        : undefined;
-    if (owner === undefined) {
-      queued.push(run);
-      continue;
-    }
-    const list = slotted.get(owner) ?? [];
-    list.push(run);
-    slotted.set(owner, list);
-  }
+function layout(
+  runs: ReadonlyMap<string, LiveBoardRun>,
+  workerList: readonly LiveWorker[],
+  providerScopes: readonly LiveProviderScope[],
+): Layout {
+  const graph = buildFlowGraph({
+    runs: runs.values(),
+    workers: workerList,
+    providerScopes,
+  });
 
-  const appCounts = new Map<string, number>();
-  for (const run of runs) {
-    if (run.state === 'finished') continue;
-    appCounts.set(
-      run.applicationName,
-      (appCounts.get(run.applicationName) ?? 0) + 1,
-    );
-  }
-  for (const run of finished) {
-    if (!appCounts.has(run.applicationName))
-      appCounts.set(run.applicationName, 0);
-  }
-  const appNames = [...appCounts.keys()].sort(
-    (a, b) =>
-      (appCounts.get(b) ?? 0) - (appCounts.get(a) ?? 0) || a.localeCompare(b),
-  );
-  const apps = appNames.slice(0, MAX_APPS).map((name, index) => ({
-    name,
-    count: appCounts.get(name) ?? 0,
+  const apps = graph.apps.slice(0, MAX_APPS).map((app, index) => ({
+    id: app.id,
+    name: app.name,
+    count: app.activeCount,
     box: {
       x: COL.app.x,
       y: TOP + index * (APP_H + GAP),
@@ -147,18 +105,25 @@ function layout(board: LiveBoardState): Layout {
       h: APP_H,
     },
   }));
+  const appBoxes = new Map(apps.map(({ id, box }) => [id, box]));
   const appsBottom = TOP + Math.max(apps.length, 1) * (APP_H + GAP);
 
-  const queueH = 64 + rows(queued.length, DOTS_PER_ROW) * DOT_STEP;
+  const queueH = 64 + rows(graph.queue.length, DOTS_PER_ROW) * DOT_STEP;
   const queue: Box = { x: COL.queue.x, y: TOP, w: COL.queue.w, h: queueH };
+  const parked: Box | undefined =
+    graph.parked.length === 0
+      ? undefined
+      : {
+          x: COL.queue.x,
+          y: queue.y + queue.h + GAP,
+          w: COL.queue.w,
+          h: 64 + rows(graph.parked.length, DOTS_PER_ROW) * DOT_STEP,
+        };
 
   let workerY = TOP;
-  const workers = board.workers.map((worker, index) => {
-    const total = Math.max(
-      worker.slots,
-      slotted.get(worker.instanceId)?.length ?? 0,
-      1,
-    );
+  const workers = workerList.map((worker, index) => {
+    const slotted = graph.byWorker.get(worker.instanceId) ?? [];
+    const total = Math.max(worker.slots, slotted.length, 1);
     const h = 52 + rows(total, SLOT_COLS) * SLOT_STEP;
     const box = { x: COL.worker.x, y: workerY, w: COL.worker.w, h };
     workerY += h + GAP;
@@ -174,23 +139,25 @@ function layout(board: LiveBoardState): Layout {
           : worker.name,
       box,
       slots,
+      used: slotted.length,
     };
   });
 
   let destY = TOP;
-  const providers = board.providerScopes.map((scope) => {
+  const providers = providerScopes.map((scope) => {
     const box = { x: COL.dest.x, y: destY, w: COL.dest.w, h: 52 };
     destY += 52 + GAP;
     return { scope, box };
   });
   destY += 10;
-  const tools = (['sandbox', 'web', 'mcp'] as const).map((tool) => {
+  const tools = TOOL_GROUPS.map((tool) => {
     const box = { x: COL.dest.x, y: destY, w: COL.dest.w, h: 46 };
     destY += 46 + GAP;
     return { tool, box };
   });
 
-  const resultsH = 56 + rows(finished.length, DOTS_PER_ROW) * DOT_STEP;
+  const drawnFinished = graph.results.slice(0, MAX_FINISHED);
+  const resultsH = 72 + rows(drawnFinished.length, DOTS_PER_ROW) * DOT_STEP;
   const results: Box = {
     x: COL.app.x,
     y: appsBottom + 18,
@@ -198,51 +165,44 @@ function layout(board: LiveBoardState): Layout {
     h: resultsH,
   };
 
-  const dots = new Map<string, Point>();
-  queued.forEach((run, index) => {
-    dots.set(run.runId, dotGrid(queue, 58, index));
+  const drawnRuns: DrawnRun[] = [];
+  graph.queue.forEach((entry, index) => {
+    drawnRuns.push({ entry, at: dotGrid(queue, 58, index) });
   });
-  finished.forEach((run, index) => {
-    dots.set(run.runId, dotGrid(results, 50, index));
+  if (parked !== undefined) {
+    graph.parked.forEach((entry, index) => {
+      drawnRuns.push({ entry, at: dotGrid(parked, 58, index) });
+    });
+  }
+  drawnFinished.forEach((entry, index) => {
+    drawnRuns.push({ entry, at: dotGrid(results, 66, index) });
   });
-  const activeModel = new Map<string, number>();
-  const activeTool = new Map<string, number>();
-  const scopeIds = new Set(board.providerScopes.map(({ id }) => id));
   for (const { worker, slots } of workers) {
-    const list = (slotted.get(worker.instanceId) ?? []).sort((a, b) =>
-      (a.startedAt ?? a.queuedAt).localeCompare(b.startedAt ?? b.queuedAt),
-    );
-    list.forEach((run, index) => {
+    const list = graph.byWorker.get(worker.instanceId) ?? [];
+    list.forEach((entry, index) => {
       const slot = slots[index];
-      if (slot !== undefined) dots.set(run.runId, slot);
-      const tool = toolOf(run);
-      if (tool !== undefined) {
-        const key = `${worker.instanceId}:${tool}`;
-        activeTool.set(key, (activeTool.get(key) ?? 0) + 1);
-      } else if (run.state === 'running') {
-        const scope = run.providerScopeIds.find((id) => scopeIds.has(id));
-        if (scope !== undefined) {
-          const key = `${worker.instanceId}:${scope}`;
-          activeModel.set(key, (activeModel.get(key) ?? 0) + 1);
-        }
-      }
+      if (slot !== undefined) drawnRuns.push({ entry, at: slot });
     });
   }
 
+  const queueBottom =
+    parked === undefined ? queue.y + queue.h : parked.y + parked.h;
   const height =
-    Math.max(results.y + results.h, queue.y + queue.h, workerY, destY) + 12;
+    Math.max(results.y + results.h, queueBottom, workerY, destY) + 12;
+
   return {
     height,
+    graph,
     apps,
-    moreApps: Math.max(appNames.length - MAX_APPS, 0),
+    appBoxes,
+    moreApps: Math.max(graph.apps.length - MAX_APPS, 0),
     results,
     queue,
+    parked,
     workers,
     providers,
     tools,
-    dots,
-    activeModel,
-    activeTool,
+    drawnRuns,
   };
 }
 
@@ -257,32 +217,21 @@ export function FlowMap({ board }: { board: LiveBoardState }) {
   const reduceMotion = useReducedMotion();
   const navigate = useNavigate();
   const nowMs = useLiveNow(board.connection === 'live');
-  const view = useMemo(() => layout(board), [board]);
+  const view = useMemo(
+    () => layout(board.runs, board.workers, board.providerScopes),
+    [board.runs, board.workers, board.providerScopes],
+  );
   // Runs already on the board when the stream (re)connects are placed where
   // they are; only runs that arrive afterwards fly in from their application.
   const seen = useInitialRuns(board);
-  const runs = useMemo(
-    () => [...board.runs.values()].filter((run) => view.dots.has(run.runId)),
-    [board.runs, view],
-  );
-  const entry = view.apps[0]?.box ?? view.queue;
 
-  const toolLabel = {
+  const toolLabel: Record<ToolGroup, readonly [string, string]> = {
     sandbox: [m.live_map_sandbox(), m.live_map_sandbox_hint()],
     web: [m.live_map_web(), m.live_map_web_hint()],
     mcp: [m.live_map_mcp(), m.live_map_mcp_hint()],
-  } as const;
+  };
 
-  const waiting = runs.filter((run) => run.state === 'queued').length;
-  const held = runs.filter(
-    (run) => run.state === 'held' || run.state === 'preparing_box',
-  ).length;
-  const succeeded = runs.filter(
-    (run) => run.state === 'finished' && run.outcome === 'succeeded',
-  ).length;
-  const failed = runs.filter(
-    (run) => run.state === 'finished' && run.outcome !== 'succeeded',
-  ).length;
+  const { counts } = view.graph;
 
   return (
     <div className="overflow-x-auto rounded-xl border bg-card/40">
@@ -303,13 +252,13 @@ export function FlowMap({ board }: { board: LiveBoardState }) {
             {m.live_map_workers()}
           </text>
           <text x={COL.dest.x} y={20}>
-            {m.live_map_providers()}
+            {m.live_board_providers()}
           </text>
         </g>
 
         <g fill="none" className="stroke-border" strokeWidth={1.25}>
-          {view.apps.map(({ name, box }) => (
-            <path key={`a-${name}`} d={curve(box, view.queue)} />
+          {view.apps.map(({ id, box }) => (
+            <path key={`a-${id}`} d={curve(box, view.queue)} />
           ))}
           {view.workers.map(({ worker, box }) => (
             <g key={`w-${worker.instanceId}`}>
@@ -319,8 +268,9 @@ export function FlowMap({ board }: { board: LiveBoardState }) {
                   key={scope.id}
                   d={curve(box, target)}
                   active={
-                    view.activeModel.get(`${worker.instanceId}:${scope.id}`) ??
-                    0
+                    view.graph.activeModelEdges
+                      .get(worker.instanceId)
+                      ?.get(scope.id) ?? 0
                   }
                   cooling={scope.cooldownUntil !== null}
                   animate={!reduceMotion}
@@ -331,7 +281,9 @@ export function FlowMap({ board }: { board: LiveBoardState }) {
                   key={tool}
                   d={curve(box, target)}
                   active={
-                    view.activeTool.get(`${worker.instanceId}:${tool}`) ?? 0
+                    view.graph.activeToolEdges
+                      .get(worker.instanceId)
+                      ?.get(tool) ?? 0
                   }
                   cooling={false}
                   animate={!reduceMotion}
@@ -341,8 +293,8 @@ export function FlowMap({ board }: { board: LiveBoardState }) {
           ))}
         </g>
 
-        {view.apps.map(({ name, box, count }) => (
-          <Node key={name} box={box} title={name}>
+        {view.apps.map(({ id, name, box, count }) => (
+          <Node key={id} box={box} title={name}>
             <text
               x={box.x + 12}
               y={box.y + 38}
@@ -368,7 +320,15 @@ export function FlowMap({ board }: { board: LiveBoardState }) {
             y={view.results.y + 36}
             className="fill-muted-foreground"
           >
-            {m.live_map_results_counts({ ok: succeeded, failed })}
+            <tspan x={view.results.x + 12}>
+              {m.live_map_results_counts({
+                ok: counts.succeeded,
+                failed: counts.failed,
+              })}
+            </tspan>
+            <tspan x={view.results.x + 12} dy={14}>
+              {m.live_map_results_cancelled({ count: counts.cancelled })}
+            </tspan>
           </text>
         </Node>
 
@@ -378,41 +338,50 @@ export function FlowMap({ board }: { board: LiveBoardState }) {
             y={view.queue.y + 36}
             className="fill-muted-foreground"
           >
-            {m.live_map_queue_counts({ waiting, held })}
+            {m.live_map_queue_counts({
+              waiting: counts.waiting,
+              held: counts.held,
+            })}
           </text>
         </Node>
 
-        {view.workers.map(({ worker, label, box, slots }) => {
-          const used = runs.filter(
-            (run) =>
-              run.workerId === worker.instanceId && IN_SLOT.has(run.state),
-          ).length;
-          return (
-            <Node key={worker.instanceId} box={box} title={label}>
-              <text
-                x={box.x + 12}
-                y={box.y + 36}
-                className="fill-muted-foreground"
-              >
-                {m.live_board_slot_usage({
-                  used,
-                  total: Math.max(worker.slots, 0),
-                })}
-              </text>
-              {slots.map((slot, index) => (
-                <circle
-                  // A slot is identified by its position in the worker.
-                  key={index}
-                  cx={slot.x}
-                  cy={slot.y}
-                  r={SLOT_R}
-                  className="fill-muted/40 stroke-border"
-                  strokeDasharray="3 3"
-                />
-              ))}
-            </Node>
-          );
-        })}
+        {view.parked === undefined ? null : (
+          <Node box={view.parked} title={m.live_map_parked()}>
+            <text
+              x={view.parked.x + 12}
+              y={view.parked.y + 36}
+              className="fill-muted-foreground"
+            >
+              {m.live_map_parked_count({ count: counts.parked })}
+            </text>
+          </Node>
+        )}
+
+        {view.workers.map(({ worker, label, box, slots, used }) => (
+          <Node key={worker.instanceId} box={box} title={label}>
+            <text
+              x={box.x + 12}
+              y={box.y + 36}
+              className="fill-muted-foreground"
+            >
+              {m.live_board_slot_usage({
+                used,
+                total: Math.max(worker.slots, 0),
+              })}
+            </text>
+            {slots.map((slot, index) => (
+              <circle
+                // A slot is identified by its position in the worker.
+                key={index}
+                cx={slot.x}
+                cy={slot.y}
+                r={SLOT_R}
+                className="fill-muted/40 stroke-border"
+                strokeDasharray="3 3"
+              />
+            ))}
+          </Node>
+        ))}
 
         {view.providers.map(({ scope, box }) => {
           const cooling = formatCooldownOpensIn(scope.cooldownUntil, nowMs);
@@ -461,14 +430,19 @@ export function FlowMap({ board }: { board: LiveBoardState }) {
         ))}
 
         <AnimatePresence initial={false}>
-          {runs.map((run) => {
-            const at = view.dots.get(run.runId);
-            if (at === undefined) return null;
-            const slotted = IN_SLOT.has(run.state);
-            const from = {
-              x: entry.x + entry.w,
-              y: entry.y + Math.min(entry.h / 2, 26),
-            };
+          {view.drawnRuns.map(({ entry, at }) => {
+            const { run, placement, activity } = entry;
+            const appBox = view.appBoxes.get(run.applicationId);
+            const from =
+              appBox === undefined
+                ? {
+                    x: view.queue.x,
+                    y: view.queue.y + Math.min(view.queue.h / 2, 26),
+                  }
+                : {
+                    x: appBox.x + appBox.w,
+                    y: appBox.y + Math.min(appBox.h / 2, 26),
+                  };
             return (
               <motion.g
                 key={run.runId}
@@ -496,13 +470,17 @@ export function FlowMap({ board }: { board: LiveBoardState }) {
                   {m.live_map_dot({
                     app: run.applicationName,
                     model: run.model ?? run.profileId ?? '',
-                    state: stateWord(run),
+                    state: stateWord(run, activity),
                   })}
                 </title>
-                {slotted ? (
-                  <SlotActivity run={run} animate={!reduceMotion} />
+                {placement.kind === 'worker' ? (
+                  <SlotActivity
+                    run={run}
+                    activity={activity}
+                    animate={!reduceMotion}
+                  />
                 ) : (
-                  <circle r={DOT} className={dotClass(run)} />
+                  <circle r={DOT} className={dotClass(run, activity)} />
                 )}
               </motion.g>
             );
@@ -590,12 +568,14 @@ function FlowEdge({
 
 function SlotActivity({
   run,
+  activity,
   animate,
 }: {
   run: LiveBoardRun;
+  activity: RunActivity;
   animate: boolean;
 }) {
-  const thinking = run.state === 'running' && toolOf(run) === undefined;
+  const thinking = activity.kind === 'model';
   const waitingForPerson =
     run.state === 'waiting_input' || run.state === 'waiting_approval';
   return (
@@ -623,7 +603,7 @@ function SlotActivity({
       ) : null}
       <motion.circle
         r={DOT + 1}
-        className={dotClass(run)}
+        className={dotClass(run, activity)}
         animate={
           animate && waitingForPerson
             ? { opacity: [1, 0.3, 1] }
@@ -635,14 +615,22 @@ function SlotActivity({
   );
 }
 
-function dotClass(run: LiveBoardRun): string {
+function dotClass(run: LiveBoardRun, activity: RunActivity): string {
   switch (run.state) {
     case 'finished':
-      return run.outcome === 'succeeded'
-        ? 'fill-status-live'
-        : run.outcome === 'failed'
-          ? 'fill-destructive'
-          : 'fill-muted-foreground';
+      switch (run.outcome) {
+        case 'succeeded':
+          return 'fill-status-live';
+        case 'failed':
+          return 'fill-destructive';
+        case 'cancelled':
+        case null:
+          return 'fill-muted-foreground';
+        default: {
+          const _exhaustive: never = run.outcome;
+          return _exhaustive;
+        }
+      }
     case 'held':
     case 'preparing_box':
       return 'fill-status-warn';
@@ -655,37 +643,99 @@ function dotClass(run: LiveBoardRun): string {
     case 'waiting':
       return 'fill-status-info';
     case 'running':
-      return toolOf(run) === undefined ? 'fill-primary' : 'fill-status-live';
+      switch (activity.kind) {
+        case 'model':
+          return 'fill-primary';
+        case 'tool':
+        case 'subagent':
+        case 'workflow':
+          return 'fill-status-live';
+        case 'none':
+          return 'fill-status-info';
+        default: {
+          const _exhaustive: never = activity;
+          return _exhaustive;
+        }
+      }
+    default: {
+      const _exhaustive: never = run.state;
+      return _exhaustive;
+    }
   }
 }
 
-function stateWord(run: LiveBoardRun): string {
+function stateWord(run: LiveBoardRun, activity: RunActivity): string {
   switch (run.state) {
     case 'queued':
       return m.live_board_state_queued();
     case 'held':
     case 'preparing_box':
-      return m.live_board_state_held();
-    case 'running': {
-      const activity = run.activity;
-      if (activity?.kind === 'tool')
-        return m.live_board_activity_tool({ name: activity.name ?? '' });
-      return m.live_board_activity_model();
-    }
+      return run.heldReason === null
+        ? m.live_board_state_held()
+        : heldReasonTitle(run.heldReason);
+    case 'running':
+      switch (activity.kind) {
+        case 'model':
+          return m.live_board_activity_model();
+        case 'tool':
+          return run.activity?.kind === 'box'
+            ? m.live_board_activity_box()
+            : m.live_board_activity_tool({ name: run.activity?.name ?? '' });
+        case 'subagent':
+          return m.live_board_activity_subagent();
+        case 'workflow':
+          return m.live_board_activity_workflow();
+        case 'none':
+          return run.activity?.kind === 'input'
+            ? m.live_board_state_input()
+            : m.live_board_activity_starting();
+        default: {
+          const _exhaustive: never = activity;
+          return _exhaustive;
+        }
+      }
     case 'waiting_input':
       return m.live_board_state_input();
     case 'waiting_approval':
       return m.live_board_state_approval();
     case 'waiting':
-      return m.live_board_activity_box();
+      switch (activity.kind) {
+        case 'subagent':
+          return m.live_board_activity_subagent();
+        case 'workflow':
+          return m.live_board_activity_workflow();
+        case 'tool':
+          return run.activity?.kind === 'tool'
+            ? m.live_board_activity_tool({ name: run.activity.name ?? '' })
+            : m.live_board_activity_box();
+        case 'model':
+        case 'none':
+          return m.live_board_activity_box();
+        default: {
+          const _exhaustive: never = activity;
+          return _exhaustive;
+        }
+      }
     case 'needs_attention':
       return m.live_board_state_attention();
     case 'finished':
-      return run.outcome === 'succeeded'
-        ? m.live_board_succeeded()
-        : run.outcome === 'failed'
-          ? m.live_board_failed({ code: run.failureCode ?? '' })
-          : m.live_board_cancelled();
+      switch (run.outcome) {
+        case 'succeeded':
+          return m.live_board_succeeded();
+        case 'failed':
+          return m.live_board_failed({ code: run.failureCode ?? '' });
+        case 'cancelled':
+        case null:
+          return m.live_board_cancelled();
+        default: {
+          const _exhaustive: never = run.outcome;
+          return _exhaustive;
+        }
+      }
+    default: {
+      const _exhaustive: never = run.state;
+      return _exhaustive;
+    }
   }
 }
 
